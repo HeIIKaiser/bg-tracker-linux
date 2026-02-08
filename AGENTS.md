@@ -6,6 +6,7 @@
 - After each improvement or feature YOU MUST let the user test the implementation. 
 - You must always document your changes to the docs. 
 - You must have an open-issues.md for tracking issues. 
+- Implementation happens only in ./battlegrounds-tracker
 - You always MUST create tasklists for yourself to not lose track of your current task. 
     - You can add tasks to the list for later but then add them to the open-issues.md
 - You MUST maintain a tasks.md file in the project root to track current implementation progress.

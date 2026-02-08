@@ -93,9 +93,24 @@ fn handle_event(state: &mut GameState, event: LogEvent) {
                     }
                 }
                 GameTag::PlayerLeaderboardPlace => {
-                    if value == 1 || value >= 5 {
-                        // Game might be ending (top 1 or bottom 4)
-                        info!("Leaderboard place: {}", value);
+                    // Only log significant placements (1st place or eliminated 5-8)
+                    // and only for local player to reduce spam
+                    if let Some(local_id) = state.local_player_id()
+                        && entity_id == local_id
+                        && (value == 1 || value >= 5)
+                    {
+                        info!("Your placement: {}", value);
+                    }
+                }
+                GameTag::BoardVisualState => {
+                    // Board visual state changes indicate phase transitions
+                    // 1 = Shop/Recruit phase, 2 = Combat phase
+                    if value == 2 && state.phase() != BgPhase::Combat {
+                        state.set_phase(BgPhase::Combat);
+                        info!("Phase: Combat");
+                    } else if value == 1 && state.phase() == BgPhase::Combat {
+                        state.set_phase(BgPhase::Recruit);
+                        info!("Phase: Recruit");
                     }
                 }
                 GameTag::Damage => {
@@ -124,14 +139,20 @@ fn handle_event(state: &mut GameState, event: LogEvent) {
 
         LogEvent::FullEntity { entity_id, card_id, tags } => {
             // First: Check for Battlegrounds indicator (before borrowing entity)
+            // BG heroes can have various prefixes:
+            // - TB_BaconShop_HERO_* (classic)
+            // - BG##_HERO_* (newer seasonal/expansion heroes)
             let is_bg_hero = card_id
                 .as_ref()
-                .map(|cid| cid.starts_with("TB_BaconShop_Hero"))
+                .map(|cid| {
+                    (cid.starts_with("TB_BaconShop_HERO") || cid.starts_with("BG"))
+                        && cid.contains("HERO")
+                })
                 .unwrap_or(false);
             
             let is_bg_card = card_id
                 .as_ref()
-                .map(|cid| cid.contains("BaconShop") || cid.contains("TB_BaconShop"))
+                .map(|cid| cid.contains("BaconShop") || cid.contains("TB_BaconShop") || cid.starts_with("BG"))
                 .unwrap_or(false);
 
             if is_bg_card && !state.is_battlegrounds() {
@@ -139,9 +160,14 @@ fn handle_event(state: &mut GameState, event: LogEvent) {
                 info!("Detected Battlegrounds game");
             }
 
-            // Extract controller tag to link hero to player
+            // Extract controller and zone tags to link hero to player
             let controller = tags.iter()
                 .find(|(tag, _)| *tag == GameTag::Controller)
+                .map(|(_, value)| *value);
+            
+            // Zone 1 = PLAY in Hearthstone
+            let zone = tags.iter()
+                .find(|(tag, _)| *tag == GameTag::Zone)
                 .map(|(_, value)| *value);
 
             // Now we can safely borrow entity mutably
@@ -153,23 +179,30 @@ fn handle_event(state: &mut GameState, event: LogEvent) {
                 entity.set_tag(*tag, *value);
             }
             
-            // Link hero entity to player if this is a BG hero
-            if is_bg_hero
-                && let Some(controller_id) = controller
-            {
-                // Find the player with matching controller/player_id
-                // In BG, player entities have entity_id = controller_id + 1
-                // (GameEntity=1, Player1=2, Player2=3, etc.)
-                let player_entity_id = controller_id + 1;
-                if let Some(player) = state.player_by_entity_mut(player_entity_id) {
-                    player.hero_entity_id = Some(entity_id);
-                    player.hero_card_id = card_id.clone();
-                    info!(
-                        "Linked hero {} to {} (entity {})",
-                        card_id.as_deref().unwrap_or("unknown"),
-                        player.name,
-                        player.entity_id
-                    );
+            // Link hero entity to player if this is a BG hero in PLAY zone
+            // Zone 1 = PLAY zone (active heroes)
+            if is_bg_hero && let Some(controller_id) = controller {
+                // Only link heroes that are in PLAY zone (zone == 1) or for player 1 initially
+                // During hero selection, heroes may not be in PLAY yet
+                let in_play = zone == Some(1);
+                let is_local_player = controller_id == 1;
+                
+                if in_play || is_local_player {
+                    // Find the player with matching controller/player_id
+                    // In BG, player entities have entity_id = controller_id + 1
+                    // (GameEntity=1, Player1=2, Player2=3, etc.)
+                    let player_entity_id = controller_id + 1;
+                    if let Some(player) = state.player_by_entity_mut(player_entity_id) {
+                        player.hero_entity_id = Some(entity_id);
+                        player.hero_card_id = card_id.clone();
+                        info!(
+                            "Linked hero {} (id={}) to {} (entity {})",
+                            card_id.as_deref().unwrap_or("unknown"),
+                            entity_id,
+                            player.name,
+                            player.entity_id
+                        );
+                    }
                 }
             }
         }
@@ -208,13 +241,9 @@ fn handle_event(state: &mut GameState, event: LogEvent) {
             state.add_player(player);
         }
 
-        LogEvent::BlockStart { block_type, .. } => {
-            // Combat blocks indicate combat phase
-            if block_type == "ATTACK"
-                && state.phase() != BgPhase::Combat {
-                    state.set_phase(BgPhase::Combat);
-                    info!("Phase: Combat");
-                }
+        LogEvent::BlockStart { .. } => {
+            // Block tracking could be used for future features
+            // Combat phase is now detected via BOARD_VISUAL_STATE tag
         }
 
         LogEvent::BlockEnd => {

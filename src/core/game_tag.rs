@@ -66,6 +66,8 @@ pub enum GameTag {
     NumMinionsPlayerKilledThisTurn,
     /// Bacon dummy flag
     BaconDummy,
+    /// Board visual state (1 = Shop/Recruit, 2 = Combat)
+    BoardVisualState,
     /// Unknown tag (stores the raw tag ID)
     Unknown(i32),
 }
@@ -102,6 +104,7 @@ impl GameTag {
             "PLAYER_LEADERBOARD_PLACE" => Self::PlayerLeaderboardPlace,
             "NUM_MINIONS_PLAYER_KILLED_THIS_TURN" => Self::NumMinionsPlayerKilledThisTurn,
             "BACON_DUMMY" => Self::BaconDummy,
+            "BOARD_VISUAL_STATE" => Self::BoardVisualState,
             _ => Self::Unknown(0), // Will be overwritten if numeric
         }
     }
@@ -132,6 +135,7 @@ impl GameTag {
             12 => Self::Premium,
             2128 => Self::PlayerTechLevel,
             2062 => Self::PlayerLeaderboardPlace,
+            478 => Self::BoardVisualState,
             _ => Self::Unknown(id),
         }
     }
