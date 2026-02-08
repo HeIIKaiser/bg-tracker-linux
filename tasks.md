@@ -1,0 +1,75 @@
+# Tasks - Battlegrounds Tracker Linux
+
+## Current Phase: Phase 1 - Foundation
+
+### Current Task: 1.5 Integration Testing
+
+## Phase 1: Foundation (Log parsing + basic game state)
+
+### 1.1 Project Setup
+- [x] Install Rust toolchain
+- [x] Initialize Cargo.toml with dependencies
+- [x] Create module structure (core/, services/, etc.)
+- [x] Setup logging (tracing crate)
+- [ ] Add CI with cargo test, clippy, fmt
+
+### 1.2 Log Watching
+- [x] Implement LogWatcherService
+- [x] Handle log rotation
+- [x] Test with mock file changes
+- [ ] Add integration test with real Power.log
+
+### 1.3 Log Parser
+- [x] Define LogEvent enum
+- [x] Implement regex patterns
+- [x] Handle CREATE_GAME
+- [x] Handle TAG_CHANGE
+- [x] Handle FULL_ENTITY / SHOW_ENTITY
+- [x] Handle BLOCK_START / BLOCK_END
+- [x] Unit tests for each event type
+
+### 1.4 Entity System
+- [x] Define Entity struct
+- [x] Define GameTag enum
+- [x] Implement EntityManager
+- [x] Implement tag queries
+- [x] Unit tests for entity operations
+
+### 1.5 Game State
+- [x] Define GameState struct
+- [x] Define BgPhase enum
+- [x] Implement phase detection logic
+- [x] Wire up to LogParser events
+- [ ] Integration test: full game parsing
+
+### Review
+- [x] Review code against rust-skills/SKILLS.md
+
+---
+
+## Phase 1 Acceptance Criteria
+- [x] Can detect game start/end
+- [x] Can track current turn number
+- [x] Can identify hero selection phase
+- [x] Can track player health changes
+- [x] Can detect combat start/end
+- [ ] Unit test coverage > 80%
+
+## Completed Today (Feb 08 2026)
+- Fixed borrow checker error in main.rs (FullEntity match arm)
+- Fixed all compiler warnings via cargo clippy --fix
+- All 22 tests passing
+- Completed rust-skills/SKILLS.md code review
+  - Added PartialEq derive to Entity struct
+  - Added safety comments for unwrap() calls
+  - Changed bare unwrap() to expect() with explanations
+- Implemented player health tracking (main.rs handle_event)
+  - Hero entity linking via CONTROLLER tag
+  - Damage/Armor tracking via TagChange events
+- Added 6 unit tests for BgPlayer health tracking (28 total tests now)
+  - test_bg_player_effective_health
+  - test_bg_player_set_damage_returns_health
+  - test_bg_player_set_armor_returns_health
+  - test_player_by_hero_entity
+  - test_player_by_hero_entity_mut
+  - test_player_by_entity_mut

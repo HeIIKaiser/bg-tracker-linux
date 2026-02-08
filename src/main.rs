@@ -1,0 +1,236 @@
+//! Battlegrounds Tracker - Main Entry Point
+//!
+//! A native Linux application for tracking Hearthstone Battlegrounds games.
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+use tracing::{info, Level};
+use tracing_subscriber::FmtSubscriber;
+
+use battlegrounds_tracker::services::log_watcher::LogWatcher;
+use battlegrounds_tracker::services::log_parser::LogParser;
+use battlegrounds_tracker::core::game_state::{BgPlayer, GameState};
+use battlegrounds_tracker::LogEvent;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    // Initialize logging
+    FmtSubscriber::builder()
+        .with_max_level(Level::DEBUG)
+        .with_target(false)
+        .with_thread_ids(false)
+        .with_file(false)
+        .with_line_number(false)
+        .init();
+
+    info!("Battlegrounds Tracker starting...");
+
+    // Determine log path
+    let log_path = std::env::args()
+        .nth(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(LogWatcher::default_log_path);
+
+    info!("Watching log file: {:?}", log_path);
+
+    // Create components
+    let watcher = LogWatcher::new(&log_path);
+    let mut parser = LogParser::new();
+    let mut game_state = GameState::new();
+
+    // Start watching
+    let mut rx = watcher.watch().await?;
+
+    info!("Watching for log changes... Press Ctrl+C to exit.");
+
+    while let Some(line) = rx.recv().await {
+        if let Some(event) = parser.parse_line(&line) {
+            handle_event(&mut game_state, event);
+        }
+    }
+
+    Ok(())
+}
+
+fn handle_event(state: &mut GameState, event: LogEvent) {
+    use battlegrounds_tracker::core::game_state::BgPhase;
+    use battlegrounds_tracker::core::game_tag::GameTag;
+
+    match event {
+        LogEvent::CreateGame { game_entity_id } => {
+            info!("=== NEW GAME STARTED ===");
+            state.reset();
+            state.set_game_entity_id(game_entity_id);
+        }
+
+        LogEvent::TagChange { entity_id, tag, value } => {
+            // Update entity tag
+            let entity = state.entities_mut().get_or_create(entity_id);
+            entity.set_tag(tag, value);
+
+            // Handle game state changes
+            match tag {
+                GameTag::Turn => {
+                    state.set_turn(value);
+                    info!("Turn: {}", value);
+                }
+                GameTag::Step => {
+                    // Step values indicate game phase transitions
+                    // 1 = BEGIN_MULLIGAN (Hero Selection in BG)
+                    // 5 = MAIN_READY
+                    // etc.
+                    if value == 1 && state.turn() == 0 {
+                        state.set_phase(BgPhase::HeroSelection);
+                        info!("Phase: Hero Selection");
+                    }
+                }
+                GameTag::CurrentPlayer => {
+                    if state.phase() == BgPhase::HeroSelection && value > 0 {
+                        // Transitioning out of hero selection
+                        state.set_phase(BgPhase::Recruit);
+                        info!("Phase: Recruit");
+                    }
+                }
+                GameTag::PlayerLeaderboardPlace => {
+                    if value == 1 || value >= 5 {
+                        // Game might be ending (top 1 or bottom 4)
+                        info!("Leaderboard place: {}", value);
+                    }
+                }
+                GameTag::Damage => {
+                    // Check if this entity is a player's hero
+                    if let Some(player) = state.player_by_hero_entity_mut(entity_id) {
+                        let new_health = player.set_damage(value);
+                        info!(
+                            "{} took damage: {} (health: {})",
+                            player.name, value, new_health
+                        );
+                    }
+                }
+                GameTag::Armor => {
+                    // Check if this entity is a player's hero
+                    if let Some(player) = state.player_by_hero_entity_mut(entity_id) {
+                        let new_health = player.set_armor(value);
+                        info!(
+                            "{} armor changed: {} (health: {})",
+                            player.name, value, new_health
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        LogEvent::FullEntity { entity_id, card_id, tags } => {
+            // First: Check for Battlegrounds indicator (before borrowing entity)
+            let is_bg_hero = card_id
+                .as_ref()
+                .map(|cid| cid.starts_with("TB_BaconShop_Hero"))
+                .unwrap_or(false);
+            
+            let is_bg_card = card_id
+                .as_ref()
+                .map(|cid| cid.contains("BaconShop") || cid.contains("TB_BaconShop"))
+                .unwrap_or(false);
+
+            if is_bg_card && !state.is_battlegrounds() {
+                state.set_battlegrounds(true);
+                info!("Detected Battlegrounds game");
+            }
+
+            // Extract controller tag to link hero to player
+            let controller = tags.iter()
+                .find(|(tag, _)| *tag == GameTag::Controller)
+                .map(|(_, value)| *value);
+
+            // Now we can safely borrow entity mutably
+            let entity = state.entities_mut().get_or_create(entity_id);
+            if let Some(ref cid) = card_id {
+                entity.set_card_id(cid);
+            }
+            for (tag, value) in &tags {
+                entity.set_tag(*tag, *value);
+            }
+            
+            // Link hero entity to player if this is a BG hero
+            if is_bg_hero
+                && let Some(controller_id) = controller
+            {
+                // Find the player with matching controller/player_id
+                // In BG, player entities have entity_id = controller_id + 1
+                // (GameEntity=1, Player1=2, Player2=3, etc.)
+                let player_entity_id = controller_id + 1;
+                if let Some(player) = state.player_by_entity_mut(player_entity_id) {
+                    player.hero_entity_id = Some(entity_id);
+                    player.hero_card_id = card_id.clone();
+                    info!(
+                        "Linked hero {} to {} (entity {})",
+                        card_id.as_deref().unwrap_or("unknown"),
+                        player.name,
+                        player.entity_id
+                    );
+                }
+            }
+        }
+
+        LogEvent::ShowEntity { entity_id, card_id, tags } => {
+            let entity = state.entities_mut().get_or_create(entity_id);
+            entity.set_card_id(&card_id);
+            for (tag, value) in tags {
+                entity.set_tag(tag, value);
+            }
+        }
+
+        LogEvent::Player { entity_id, player_id, name } => {
+            info!("Player {}: entity_id={}", player_id, entity_id);
+            
+            // Create a BgPlayer for this player
+            let player_name = if name.is_empty() {
+                format!("Player {}", player_id)
+            } else {
+                name
+            };
+            
+            let mut player = BgPlayer {
+                entity_id,
+                name: player_name,
+                ..Default::default()
+            };
+            
+            // Mark as local player if player_id is 1 (typically the local player)
+            // This heuristic may need refinement based on actual log patterns
+            if player_id == 1 {
+                player.is_local = true;
+                state.set_local_player_id(entity_id);
+            }
+            
+            state.add_player(player);
+        }
+
+        LogEvent::BlockStart { block_type, .. } => {
+            // Combat blocks indicate combat phase
+            if block_type == "ATTACK"
+                && state.phase() != BgPhase::Combat {
+                    state.set_phase(BgPhase::Combat);
+                    info!("Phase: Combat");
+                }
+        }
+
+        LogEvent::BlockEnd => {
+            // Could track block nesting here
+        }
+
+        LogEvent::GameEntity { entity_id, tags } => {
+            state.set_game_entity_id(entity_id);
+            let entity = state.entities_mut().get_or_create(entity_id);
+            for (tag, value) in tags {
+                entity.set_tag(tag, value);
+            }
+        }
+
+        LogEvent::Unknown(_) => {
+            // Ignore unknown events
+        }
+    }
+}

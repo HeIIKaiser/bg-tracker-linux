@@ -1,0 +1,172 @@
+//! Game tags used by Hearthstone entities.
+//!
+//! Tags are key-value pairs that define entity properties.
+//! This module contains only the BG-relevant subset of tags.
+
+use std::fmt;
+
+/// Game tags relevant to Battlegrounds tracking.
+///
+/// These tags are parsed from Power.log and used to track
+/// entity state changes during gameplay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GameTag {
+    /// Entity ID
+    EntityId,
+    /// Card database ID
+    CardId,
+    /// Zone the entity is in (hand, play, deck, etc.)
+    Zone,
+    /// Position within the zone
+    ZonePosition,
+    /// Controller (player) of the entity
+    Controller,
+    /// Current health
+    Health,
+    /// Maximum health
+    MaxHealth,
+    /// Attack value
+    Atk,
+    /// Current armor
+    Armor,
+    /// Damage taken (health = base_health - damage)
+    Damage,
+    /// Current turn number
+    Turn,
+    /// Game state/step
+    Step,
+    /// Next step in the game
+    NextStep,
+    /// Current player
+    CurrentPlayer,
+    /// Player ID
+    PlayerId,
+    /// Whether entity has taunt
+    Taunt,
+    /// Whether entity has divine shield
+    DivineShield,
+    /// Whether entity has windfury
+    Windfury,
+    /// Whether entity has poisonous
+    Poisonous,
+    /// Whether entity has reborn
+    Reborn,
+    /// Whether entity is golden (premium)
+    Premium,
+    /// Battlegrounds player hero card ID
+    PlayerHeroCardId,
+    /// Battlegrounds player tech level (tavern tier)
+    PlayerTechLevel,
+    /// Battlegrounds player triple reward count
+    PlayerTripleRewardCount,
+    /// Battlegrounds player leaderboard place
+    PlayerLeaderboardPlace,
+    /// Number of minions player has killed
+    NumMinionsPlayerKilledThisTurn,
+    /// Bacon dummy flag
+    BaconDummy,
+    /// Unknown tag (stores the raw tag ID)
+    Unknown(i32),
+}
+
+impl GameTag {
+    /// Parse a tag from its string name (as seen in logs).
+    #[must_use]
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "ENTITY_ID" => Self::EntityId,
+            "CARDTYPE" | "CARD_ID" => Self::CardId,
+            "ZONE" => Self::Zone,
+            "ZONE_POSITION" => Self::ZonePosition,
+            "CONTROLLER" => Self::Controller,
+            "HEALTH" => Self::Health,
+            "MAX_HEALTH" => Self::MaxHealth,
+            "ATK" => Self::Atk,
+            "ARMOR" => Self::Armor,
+            "DAMAGE" => Self::Damage,
+            "TURN" => Self::Turn,
+            "STEP" => Self::Step,
+            "NEXT_STEP" => Self::NextStep,
+            "CURRENT_PLAYER" => Self::CurrentPlayer,
+            "PLAYER_ID" => Self::PlayerId,
+            "TAUNT" => Self::Taunt,
+            "DIVINE_SHIELD" => Self::DivineShield,
+            "WINDFURY" => Self::Windfury,
+            "POISONOUS" => Self::Poisonous,
+            "REBORN" => Self::Reborn,
+            "PREMIUM" => Self::Premium,
+            "PLAYER_HERO_CARD_ID" => Self::PlayerHeroCardId,
+            "PLAYER_TECH_LEVEL" => Self::PlayerTechLevel,
+            "PLAYER_TRIPLE_REWARD_COUNT" => Self::PlayerTripleRewardCount,
+            "PLAYER_LEADERBOARD_PLACE" => Self::PlayerLeaderboardPlace,
+            "NUM_MINIONS_PLAYER_KILLED_THIS_TURN" => Self::NumMinionsPlayerKilledThisTurn,
+            "BACON_DUMMY" => Self::BaconDummy,
+            _ => Self::Unknown(0), // Will be overwritten if numeric
+        }
+    }
+
+    /// Parse a tag from its numeric ID.
+    #[must_use]
+    pub fn from_id(id: i32) -> Self {
+        match id {
+            53 => Self::EntityId,
+            48 => Self::Zone,
+            49 => Self::ZonePosition,
+            50 => Self::Controller,
+            45 => Self::Health,
+            271 => Self::MaxHealth,
+            47 => Self::Atk,
+            292 => Self::Armor,
+            44 => Self::Damage,
+            20 => Self::Turn,
+            89 => Self::Step,
+            198 => Self::NextStep,
+            23 => Self::CurrentPlayer,
+            30 => Self::PlayerId,
+            190 => Self::Taunt,
+            194 => Self::DivineShield,
+            189 => Self::Windfury,
+            363 => Self::Poisonous,
+            463 => Self::Reborn,
+            12 => Self::Premium,
+            2128 => Self::PlayerTechLevel,
+            2062 => Self::PlayerLeaderboardPlace,
+            _ => Self::Unknown(id),
+        }
+    }
+}
+
+impl fmt::Display for GameTag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown(id) => write!(f, "Unknown({id})"),
+            _ => write!(f, "{self:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tag_from_name() {
+        assert_eq!(GameTag::from_name("ZONE"), GameTag::Zone);
+        assert_eq!(GameTag::from_name("HEALTH"), GameTag::Health);
+        assert_eq!(GameTag::from_name("TAUNT"), GameTag::Taunt);
+    }
+
+    #[test]
+    fn test_tag_from_id() {
+        assert_eq!(GameTag::from_id(48), GameTag::Zone);
+        assert_eq!(GameTag::from_id(45), GameTag::Health);
+        assert_eq!(GameTag::from_id(190), GameTag::Taunt);
+    }
+
+    #[test]
+    fn test_unknown_tag() {
+        assert!(matches!(GameTag::from_name("NONEXISTENT"), GameTag::Unknown(_)));
+        assert!(matches!(GameTag::from_id(99999), GameTag::Unknown(99999)));
+    }
+}
