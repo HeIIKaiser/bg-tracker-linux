@@ -2,7 +2,7 @@
 
 ## Current Phase: Phase 2 - GTK4 Overlay System (IN PROGRESS)
 
-### Current Task: Phase 2.4 Mid-Game Start Support (Tasks 8.1-8.5)
+### Current Task: Phase 2.5 Hearthstone Window Detection (Tasks 9.1-9.5)
 
 ## Phase 1: Foundation (Log parsing + basic game state)
 
@@ -139,23 +139,23 @@
 - [x] Task 7.5: Update project tasks.md with Phase 2 completion status
 - [x] Fixed turn counter off-by-one bug (commit 5fc8144)
 
-### 2.4 Mid-Game Start Support (PENDING)
+### 2.4 Mid-Game Start Support (COMPLETE)
 Read existing log file to reconstruct game state when tracker starts mid-game.
 
-- [ ] Task 8.1: Add `read_existing_log()` function to LogWatcher
+- [x] Task 8.1: Add `read_existing_log()` function to LogWatcher
   - Read entire file from start (not just tail)
   - Find most recent `CREATE_GAME` marker
   - Return lines from that point forward
-- [ ] Task 8.2: Parse historical lines to reconstruct GameState
+- [x] Task 8.2: Parse historical lines to reconstruct GameState
   - Process all events from CREATE_GAME to current position
   - Rebuild entity states, turn count, phase, players
-- [ ] Task 8.3: Sync UI with reconstructed state
+- [x] Task 8.3: Sync UI with reconstructed state
   - Send appropriate UiMessages to bring UI up to date
   - Handle case where no game is in progress
-- [ ] Task 8.4: Add startup mode flag
+- [x] Task 8.4: Add startup mode flag
   - `--from-start` or similar to force reading from beginning
   - Default behavior: try to find current game, then watch for new lines
-- [ ] Task 8.5: Unit tests for mid-game reconstruction
+- [x] Task 8.5: Unit tests for mid-game reconstruction
   - Test with fixture log at various game states
   - Test with no active game in log
 
