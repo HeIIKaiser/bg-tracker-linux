@@ -170,7 +170,120 @@ mod tests {
 
     #[test]
     fn test_unknown_tag() {
-        assert!(matches!(GameTag::from_name("NONEXISTENT"), GameTag::Unknown(_)));
+        assert!(matches!(
+            GameTag::from_name("NONEXISTENT"),
+            GameTag::Unknown(_)
+        ));
         assert!(matches!(GameTag::from_id(99999), GameTag::Unknown(99999)));
+    }
+}
+
+#[cfg(test)]
+mod from_name_tests {
+    use super::*;
+
+    #[test]
+    fn test_all_tag_names() {
+        assert_eq!(GameTag::from_name("ENTITY_ID"), GameTag::EntityId);
+        assert_eq!(GameTag::from_name("CARDTYPE"), GameTag::CardId);
+        assert_eq!(GameTag::from_name("CARD_ID"), GameTag::CardId);
+        assert_eq!(GameTag::from_name("ZONE_POSITION"), GameTag::ZonePosition);
+        assert_eq!(GameTag::from_name("CONTROLLER"), GameTag::Controller);
+        assert_eq!(GameTag::from_name("MAX_HEALTH"), GameTag::MaxHealth);
+        assert_eq!(GameTag::from_name("ATK"), GameTag::Atk);
+        assert_eq!(GameTag::from_name("ARMOR"), GameTag::Armor);
+        assert_eq!(GameTag::from_name("DAMAGE"), GameTag::Damage);
+        assert_eq!(GameTag::from_name("TURN"), GameTag::Turn);
+        assert_eq!(GameTag::from_name("STEP"), GameTag::Step);
+        assert_eq!(GameTag::from_name("NEXT_STEP"), GameTag::NextStep);
+        assert_eq!(GameTag::from_name("CURRENT_PLAYER"), GameTag::CurrentPlayer);
+        assert_eq!(GameTag::from_name("PLAYER_ID"), GameTag::PlayerId);
+        assert_eq!(GameTag::from_name("DIVINE_SHIELD"), GameTag::DivineShield);
+        assert_eq!(GameTag::from_name("WINDFURY"), GameTag::Windfury);
+        assert_eq!(GameTag::from_name("POISONOUS"), GameTag::Poisonous);
+        assert_eq!(GameTag::from_name("REBORN"), GameTag::Reborn);
+        assert_eq!(GameTag::from_name("PREMIUM"), GameTag::Premium);
+        assert_eq!(
+            GameTag::from_name("PLAYER_HERO_CARD_ID"),
+            GameTag::PlayerHeroCardId
+        );
+        assert_eq!(
+            GameTag::from_name("PLAYER_TECH_LEVEL"),
+            GameTag::PlayerTechLevel
+        );
+        assert_eq!(
+            GameTag::from_name("PLAYER_TRIPLE_REWARD_COUNT"),
+            GameTag::PlayerTripleRewardCount
+        );
+        assert_eq!(
+            GameTag::from_name("PLAYER_LEADERBOARD_PLACE"),
+            GameTag::PlayerLeaderboardPlace
+        );
+        assert_eq!(
+            GameTag::from_name("NUM_MINIONS_PLAYER_KILLED_THIS_TURN"),
+            GameTag::NumMinionsPlayerKilledThisTurn
+        );
+        assert_eq!(GameTag::from_name("BACON_DUMMY"), GameTag::BaconDummy);
+        assert_eq!(
+            GameTag::from_name("BOARD_VISUAL_STATE"),
+            GameTag::BoardVisualState
+        );
+    }
+}
+
+#[cfg(test)]
+mod from_id_tests {
+    use super::*;
+
+    #[test]
+    fn test_all_tag_ids() {
+        assert_eq!(GameTag::from_id(53), GameTag::EntityId);
+        assert_eq!(GameTag::from_id(49), GameTag::ZonePosition);
+        assert_eq!(GameTag::from_id(50), GameTag::Controller);
+        assert_eq!(GameTag::from_id(271), GameTag::MaxHealth);
+        assert_eq!(GameTag::from_id(47), GameTag::Atk);
+        assert_eq!(GameTag::from_id(292), GameTag::Armor);
+        assert_eq!(GameTag::from_id(44), GameTag::Damage);
+        assert_eq!(GameTag::from_id(20), GameTag::Turn);
+        assert_eq!(GameTag::from_id(89), GameTag::Step);
+        assert_eq!(GameTag::from_id(198), GameTag::NextStep);
+        assert_eq!(GameTag::from_id(23), GameTag::CurrentPlayer);
+        assert_eq!(GameTag::from_id(30), GameTag::PlayerId);
+        assert_eq!(GameTag::from_id(194), GameTag::DivineShield);
+        assert_eq!(GameTag::from_id(189), GameTag::Windfury);
+        assert_eq!(GameTag::from_id(363), GameTag::Poisonous);
+        assert_eq!(GameTag::from_id(463), GameTag::Reborn);
+        assert_eq!(GameTag::from_id(12), GameTag::Premium);
+        assert_eq!(GameTag::from_id(2128), GameTag::PlayerTechLevel);
+        assert_eq!(GameTag::from_id(2062), GameTag::PlayerLeaderboardPlace);
+        assert_eq!(GameTag::from_id(478), GameTag::BoardVisualState);
+    }
+
+    #[test]
+    fn test_unknown_id_preserves_value() {
+        let tag = GameTag::from_id(12345);
+        match tag {
+            GameTag::Unknown(id) => assert_eq!(id, 12345),
+            other => panic!("Expected Unknown(12345), got {:?}", other),
+        }
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    #[test]
+    fn test_display_known_tag() {
+        assert_eq!(format!("{}", GameTag::Zone), "Zone");
+        assert_eq!(format!("{}", GameTag::Health), "Health");
+        assert_eq!(format!("{}", GameTag::Taunt), "Taunt");
+        assert_eq!(format!("{}", GameTag::DivineShield), "DivineShield");
+    }
+
+    #[test]
+    fn test_display_unknown_tag() {
+        assert_eq!(format!("{}", GameTag::Unknown(999)), "Unknown(999)");
+        assert_eq!(format!("{}", GameTag::Unknown(0)), "Unknown(0)");
     }
 }

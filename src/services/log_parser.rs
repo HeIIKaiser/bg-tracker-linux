@@ -515,3 +515,256 @@ mod game_entity_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod multi_line_entity_tests {
+    use super::*;
+
+    #[test]
+    fn test_full_entity_with_tags() {
+        let mut parser = LogParser::new();
+
+        // First line starts the FULL_ENTITY block
+        let line1 = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     FULL_ENTITY - Creating ID=42 CardID=TB_BaconShop_HERO_01";
+        let result1 = parser.parse_line(line1);
+        assert!(
+            result1.is_none(),
+            "FULL_ENTITY should not emit immediately, it waits for tags"
+        );
+
+        // Add some tag lines
+        let tag1 =
+            "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -         tag=ZONE value=PLAY";
+        let result2 = parser.parse_line(tag1);
+        assert!(result2.is_none(), "Tag lines should accumulate");
+
+        let tag2 =
+            "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -         tag=HEALTH value=40";
+        let result3 = parser.parse_line(tag2);
+        assert!(result3.is_none(), "Tag lines should accumulate");
+
+        // End with a different line (e.g., TAG_CHANGE) to flush the entity
+        let line_end = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     TAG_CHANGE Entity=1 tag=TURN value=1";
+        let result4 = parser.parse_line(line_end);
+
+        // Should emit the FULL_ENTITY event
+        match result4 {
+            Some(LogEvent::FullEntity {
+                entity_id,
+                card_id,
+                tags,
+            }) => {
+                assert_eq!(entity_id, 42);
+                assert_eq!(card_id, Some("TB_BaconShop_HERO_01".to_string()));
+                assert_eq!(tags.len(), 2);
+                assert!(tags.contains(&(GameTag::Zone, 1))); // PLAY = 1
+                assert!(tags.contains(&(GameTag::Health, 40)));
+            }
+            other => panic!("Expected FullEntity, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_full_entity_without_card_id() {
+        let mut parser = LogParser::new();
+
+        // FULL_ENTITY without CardID
+        let line1 =
+            "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     FULL_ENTITY - Creating ID=99";
+        let result1 = parser.parse_line(line1);
+        assert!(result1.is_none());
+
+        // End the entity block
+        let line_end = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     BLOCK_END";
+        let result2 = parser.parse_line(line_end);
+
+        match result2 {
+            Some(LogEvent::FullEntity {
+                entity_id,
+                card_id,
+                tags,
+            }) => {
+                assert_eq!(entity_id, 99);
+                assert!(card_id.is_none());
+                assert!(tags.is_empty());
+            }
+            other => panic!("Expected FullEntity, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_show_entity_with_tags() {
+        let mut parser = LogParser::new();
+
+        // SHOW_ENTITY line
+        let line1 = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     SHOW_ENTITY - Updating Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id=123 zone=DECK zonePos=0 cardId= player=1] CardID=CS2_092";
+        let result1 = parser.parse_line(line1);
+        assert!(result1.is_none(), "SHOW_ENTITY should not emit immediately");
+
+        // Add tags
+        let tag1 = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -         tag=ATK value=5";
+        let result2 = parser.parse_line(tag1);
+        assert!(result2.is_none());
+
+        let tag2 =
+            "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -         tag=HEALTH value=3";
+        let result3 = parser.parse_line(tag2);
+        assert!(result3.is_none());
+
+        // End with different line
+        let line_end = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     BLOCK_END";
+        let result4 = parser.parse_line(line_end);
+
+        match result4 {
+            Some(LogEvent::ShowEntity {
+                entity_id,
+                card_id,
+                tags,
+            }) => {
+                assert_eq!(entity_id, 123);
+                assert_eq!(card_id, "CS2_092");
+                assert_eq!(tags.len(), 2);
+                assert!(tags.contains(&(GameTag::Atk, 5)));
+                assert!(tags.contains(&(GameTag::Health, 3)));
+            }
+            other => panic!("Expected ShowEntity, got {:?}", other),
+        }
+    }
+}
+
+#[cfg(test)]
+mod extract_content_tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_content_game_state() {
+        let line = "D 12:34:56.7890123 GameState.DebugPrintPower() -     TAG_CHANGE Entity=1 tag=ZONE value=PLAY";
+        let content = LogParser::extract_content(line);
+        assert_eq!(content, Some("TAG_CHANGE Entity=1 tag=ZONE value=PLAY"));
+    }
+
+    #[test]
+    fn test_extract_content_power_task_list() {
+        let line = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     BLOCK_START BlockType=PLAY Entity=5";
+        let content = LogParser::extract_content(line);
+        assert_eq!(content, Some("BLOCK_START BlockType=PLAY Entity=5"));
+    }
+
+    #[test]
+    fn test_extract_content_without_dash() {
+        // Some lines might use ") " instead of " - "
+        let line = "D 12:34:56.7890123 GameState.DebugPrintPower() CREATE_GAME";
+        let content = LogParser::extract_content(line);
+        assert_eq!(content, Some("CREATE_GAME"));
+    }
+
+    #[test]
+    fn test_extract_content_no_prefix() {
+        let line = "Some random line without Power prefix";
+        let content = LogParser::extract_content(line);
+        assert!(content.is_none());
+    }
+}
+
+#[cfg(test)]
+mod parse_value_tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_value_zones() {
+        assert_eq!(LogParser::parse_value("PLAY"), 1);
+        assert_eq!(LogParser::parse_value("HAND"), 2);
+        assert_eq!(LogParser::parse_value("DECK"), 3);
+        assert_eq!(LogParser::parse_value("GRAVEYARD"), 4);
+        assert_eq!(LogParser::parse_value("SETASIDE"), 5);
+        assert_eq!(LogParser::parse_value("SECRET"), 6);
+        assert_eq!(LogParser::parse_value("REMOVEDFROMGAME"), 7);
+    }
+
+    #[test]
+    fn test_parse_value_booleans() {
+        assert_eq!(LogParser::parse_value("True"), 1);
+        assert_eq!(LogParser::parse_value("true"), 1);
+        assert_eq!(LogParser::parse_value("TRUE"), 1);
+        assert_eq!(LogParser::parse_value("False"), 0);
+        assert_eq!(LogParser::parse_value("false"), 0);
+        assert_eq!(LogParser::parse_value("FALSE"), 0);
+    }
+
+    #[test]
+    fn test_parse_value_numbers() {
+        assert_eq!(LogParser::parse_value("0"), 0);
+        assert_eq!(LogParser::parse_value("1"), 1);
+        assert_eq!(LogParser::parse_value("-5"), -5);
+        assert_eq!(LogParser::parse_value("12345"), 12345);
+    }
+
+    #[test]
+    fn test_parse_value_unknown() {
+        assert_eq!(LogParser::parse_value("UNKNOWN_VALUE"), 0);
+        assert_eq!(LogParser::parse_value("SomeRandomString"), 0);
+    }
+}
+
+#[cfg(test)]
+mod game_entity_block_tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_game_entity_line() {
+        let mut parser = LogParser::new();
+        let line = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     GameEntity EntityID=1";
+
+        let event = parser.parse_line(line);
+        match event {
+            Some(LogEvent::GameEntity { entity_id, tags }) => {
+                assert_eq!(entity_id, 1);
+                assert!(tags.is_empty());
+            }
+            other => panic!("Expected GameEntity, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_parse_player_entity() {
+        let mut parser = LogParser::new();
+        let line = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     Player EntityID=2 PlayerID=1 GameAccountId=[hi=144115198130930503 lo=123456789]";
+
+        let event = parser.parse_line(line);
+        match event {
+            Some(LogEvent::Player {
+                entity_id,
+                player_id,
+                name,
+            }) => {
+                assert_eq!(entity_id, 2);
+                assert_eq!(player_id, 1);
+                assert!(name.is_empty()); // Name is not in the log line
+            }
+            other => panic!("Expected Player, got {:?}", other),
+        }
+    }
+}
+
+#[cfg(test)]
+mod block_start_tests {
+    use super::*;
+
+    #[test]
+    fn test_block_start_with_numeric_entity() {
+        let mut parser = LogParser::new();
+        let line = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     BLOCK_START BlockType=ATTACK Entity=42";
+
+        let event = parser.parse_line(line);
+        match event {
+            Some(LogEvent::BlockStart {
+                block_type,
+                entity_id,
+            }) => {
+                assert_eq!(block_type, "ATTACK");
+                assert_eq!(entity_id, 42);
+            }
+            other => panic!("Expected BlockStart, got {:?}", other),
+        }
+    }
+}
