@@ -264,13 +264,16 @@ fn handle_event(
             // Handle game state changes
             match tag {
                 GameTag::Turn => {
-                    state.set_turn(value);
-                    info!("Turn: {}", value);
+                    // Only update if turn actually changed (avoid duplicate events)
+                    if value != state.turn() {
+                        state.set_turn(value);
+                        info!("Turn: {}", value);
 
-                    // Notify UI of turn change
-                    let _ = ui_tx.send_blocking(UiMessage::TurnChanged(
-                        u32::try_from(value).unwrap_or(0),
-                    ));
+                        // Notify UI of turn change
+                        let _ = ui_tx.send_blocking(UiMessage::TurnChanged(
+                            u32::try_from(value).unwrap_or(0),
+                        ));
+                    }
                 }
                 GameTag::Step => {
                     // Step values indicate game phase transitions

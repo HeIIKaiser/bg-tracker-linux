@@ -126,11 +126,53 @@
 - [x] Task 7.1: Wire up channel receiver to update ViewModel and panels
 - [x] Task 7.2: Connect game state changes to channel sender
 
-### 2.3 Manual Testing (PENDING)
-- [ ] Task 7.3: Manual test - overlay appears on Wayland with transparency
-- [ ] Task 7.4: Manual test - turn counter updates in real-time during game
+### 2.3 Manual Testing (IN PROGRESS)
+- [x] Task 7.3: Manual test - overlay appears on Wayland with transparency
+- [x] Task 7.4: Manual test - turn counter updates in real-time during game
 - [ ] Task 7.5: Update project tasks.md with Phase 2 completion status
+
+### 2.4 Mid-Game Start Support (PENDING)
+Read existing log file to reconstruct game state when tracker starts mid-game.
+
+- [ ] Task 8.1: Add `read_existing_log()` function to LogWatcher
+  - Read entire file from start (not just tail)
+  - Find most recent `CREATE_GAME` marker
+  - Return lines from that point forward
+- [ ] Task 8.2: Parse historical lines to reconstruct GameState
+  - Process all events from CREATE_GAME to current position
+  - Rebuild entity states, turn count, phase, players
+- [ ] Task 8.3: Sync UI with reconstructed state
+  - Send appropriate UiMessages to bring UI up to date
+  - Handle case where no game is in progress
+- [ ] Task 8.4: Add startup mode flag
+  - `--from-start` or similar to force reading from beginning
+  - Default behavior: try to find current game, then watch for new lines
+- [ ] Task 8.5: Unit tests for mid-game reconstruction
+  - Test with fixture log at various game states
+  - Test with no active game in log
+
+### 2.5 Hearthstone Window Detection (PENDING)
+Detect when Hearthstone is running/focused to show/hide overlay appropriately.
+
+- [ ] Task 9.1: Research window detection approaches
+  - Wayland: foreign-toplevel-management protocol (compositor-specific)
+  - X11/XWayland: Use `xdotool` or similar to find window
+  - Fallback: Check for Hearthstone process via `/proc`
+- [ ] Task 9.2: Implement process detection (simplest approach)
+  - Check if `Hearthstone.exe` or `wine` process running
+  - Poll periodically (every 1-2 seconds)
+- [ ] Task 9.3: Auto-show/hide overlay based on Hearthstone state
+  - Show overlay when Hearthstone detected
+  - Hide overlay when Hearthstone not running
+  - Add config option to disable auto-hide
+- [ ] Task 9.4: (Optional) Window focus detection
+  - Only show overlay when Hearthstone window is focused
+  - More complex, may require compositor-specific code
+- [ ] Task 9.5: Unit/integration tests
+  - Mock process detection for testing
+  - Test show/hide state transitions
 
 ### Commits
 - 5cb702b: feat(ui): implement GTK4 overlay system (Tasks 1-6)
 - 7c179f1: feat(ui): integrate GTK4 app with tokio runtime (Task 2.5)
+- 7e94059: fix(ui): make overlay click-through using empty input region
