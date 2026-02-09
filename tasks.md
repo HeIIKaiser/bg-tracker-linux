@@ -55,7 +55,7 @@
 - [x] Can detect combat start/end
 - [ ] Unit test coverage > 80%
 
-## Completed Today (Feb 08 2026)
+## Completed (Feb 08 2026)
 - Fixed borrow checker error in main.rs (FullEntity match arm)
 - Fixed all compiler warnings via cargo clippy --fix
 - All 22 tests passing
@@ -73,3 +73,17 @@
   - test_player_by_hero_entity
   - test_player_by_hero_entity_mut
   - test_player_by_entity_mut
+
+## Completed (Feb 09 2026)
+- Fixed GameEntity TAG_CHANGE parsing (regex and unwrap_or(1))
+  - Updated regex to match `Entity=GameEntity` (not just numeric or [bracket] entities)
+  - Added unwrap_or(1) to map GameEntity to entity_id 1
+- Fixed trim_start() for log line content extraction
+- Added debug logging for important tag changes (Step, BoardVisualState, etc.)
+- Added 2 unit tests for GameEntity parsing (30 total tests now)
+  - test_parse_game_entity_tag_change
+  - test_parse_board_visual_state
+- Verified phase detection now works:
+  - Phase: Hero Selection (STEP=BEGIN_MULLIGAN)
+  - Phase: Combat (BOARD_VISUAL_STATE=2)
+  - Phase: Recruit (BOARD_VISUAL_STATE=1)

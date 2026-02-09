@@ -27,9 +27,7 @@ pub type Result<T> = std::result::Result<T, ParseError>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum LogEvent {
     /// A new game has started.
-    CreateGame {
-        game_entity_id: EntityId,
-    },
+    CreateGame { game_entity_id: EntityId },
 
     /// A new entity has been created.
     FullEntity {
@@ -106,8 +104,9 @@ lazy_static! {
 
     // TAG_CHANGE Entity=[entityName=GameEntity id=1 zone=PLAY zonePos=0 cardId= player=1] tag=STEP value=BEGIN_MULLIGAN
     // TAG_CHANGE Entity=2 tag=MULLIGAN_STATE value=DONE
+    // TAG_CHANGE Entity=GameEntity tag=STEP value=BEGIN_MULLIGAN  (named entity without brackets)
     static ref TAG_CHANGE_RE: Regex = Regex::new(
-        r"TAG_CHANGE Entity=(?:\[.*?id=(\d+).*?\]|(\d+)) tag=(\w+) value=(\S+)"
+        r"TAG_CHANGE Entity=(?:\[.*?id=(\d+).*?\]|(\d+)|GameEntity) tag=(\w+) value=(\S+)"
     ).unwrap();
 
     // BLOCK_START BlockType=TRIGGER Entity=[entityName=BaconShopBob id=3 zone=PLAY zonePos=0 cardId=TB_BaconShop_HERO_PH player=1]
@@ -167,7 +166,7 @@ impl LogParser {
 
         // Check if we're accumulating a multi-line entity
         if let Some(ref mut pending) = self.current_entity {
-            if content.starts_with("    tag=") {
+            if content.starts_with("tag=") {
                 // This is a tag line for the current entity
                 if let Some((tag, value)) = Self::parse_tag_line(content) {
                     pending.tags.push((tag, value));
@@ -218,13 +217,16 @@ impl LogParser {
     fn extract_content(line: &str) -> Option<&str> {
         // PowerTaskList lines look like:
         // D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     TAG_CHANGE Entity=...
+        // Note: There are typically 4 leading spaces after " - " that we need to trim
         if let Some(idx) = line.find("PowerTaskList") {
             // Find the content after the method call
             if let Some(dash_idx) = line[idx..].find(" - ") {
-                return Some(&line[idx + dash_idx + 3..]);
+                let content = &line[idx + dash_idx + 3..];
+                return Some(content.trim_start());
             }
             if let Some(paren_idx) = line[idx..].find(") ") {
-                return Some(&line[idx + paren_idx + 2..]);
+                let content = &line[idx + paren_idx + 2..];
+                return Some(content.trim_start());
             }
         }
         None
@@ -235,10 +237,12 @@ impl LogParser {
 
         // TAG_CHANGE (most common)
         if let Some(caps) = TAG_CHANGE_RE.captures(content) {
+            // Entity can be: [...]id=X[...], numeric ID, or "GameEntity" (which is always entity 1)
             let entity_id: EntityId = caps
                 .get(1)
                 .or_else(|| caps.get(2))
-                .and_then(|m| m.as_str().parse().ok())?;
+                .and_then(|m| m.as_str().parse().ok())
+                .unwrap_or(1); // GameEntity case - always entity_id 1
             let tag_name = caps.get(3)?.as_str();
             let value_str = caps.get(4)?.as_str();
             let value = Self::parse_value(value_str);
@@ -434,7 +438,9 @@ mod tests {
 
         assert!(parser.parse_line("").is_none());
         assert!(parser.parse_line("Some other log line").is_none());
-        assert!(parser.parse_line("D 12:34:56 Zone.ChangeZone() - ...").is_none());
+        assert!(parser
+            .parse_line("D 12:34:56 Zone.ChangeZone() - ...")
+            .is_none());
     }
 
     #[test]
@@ -444,5 +450,52 @@ mod tests {
         assert_eq!(LogParser::parse_value("PLAY"), 1);
         assert_eq!(LogParser::parse_value("True"), 1);
         assert_eq!(LogParser::parse_value("False"), 0);
+    }
+}
+
+#[cfg(test)]
+mod game_entity_tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_game_entity_tag_change() {
+        let mut parser = LogParser::new();
+
+        // Test GameEntity (named entity without brackets)
+        let line = "D 20:45:39.4166022 PowerTaskList.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STEP value=BEGIN_MULLIGAN";
+        let event = parser.parse_line(line);
+
+        match event {
+            Some(LogEvent::TagChange {
+                entity_id,
+                tag,
+                value: _,
+            }) => {
+                assert_eq!(entity_id, 1, "GameEntity should map to entity_id 1");
+                assert_eq!(tag, GameTag::Step);
+            }
+            other => panic!("Expected TagChange, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_parse_board_visual_state() {
+        let mut parser = LogParser::new();
+
+        let line = "D 20:46:57.5953666 PowerTaskList.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=BOARD_VISUAL_STATE value=2";
+        let event = parser.parse_line(line);
+
+        match event {
+            Some(LogEvent::TagChange {
+                entity_id,
+                tag,
+                value,
+            }) => {
+                assert_eq!(entity_id, 1, "GameEntity should map to entity_id 1");
+                assert_eq!(tag, GameTag::BoardVisualState);
+                assert_eq!(value, 2);
+            }
+            other => panic!("Expected TagChange, got {:?}", other),
+        }
     }
 }
