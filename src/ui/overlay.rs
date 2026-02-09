@@ -3,6 +3,7 @@
 //! Creates a transparent, click-through overlay window that displays
 //! on top of the game without capturing input.
 
+use gdk4::prelude::SurfaceExt;
 use gtk4::prelude::*;
 use gtk4::{ApplicationWindow, CssProvider};
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
@@ -50,6 +51,12 @@ impl OverlayWindow {
         // Apply transparent CSS
         Self::apply_transparent_style(&window);
 
+        // Set up click-through behavior after window is realized
+        // We need to set an empty input region so clicks pass through
+        window.connect_realize(|win| {
+            Self::make_click_through(win);
+        });
+
         Some(Self { window })
     }
 
@@ -59,6 +66,21 @@ impl OverlayWindow {
             || std::env::var("XDG_SESSION_TYPE")
                 .map(|s| s == "wayland")
                 .unwrap_or(false)
+    }
+
+    /// Make the window click-through by setting an empty input region.
+    ///
+    /// This must be called after the window is realized so we have access
+    /// to the underlying GDK surface.
+    fn make_click_through(window: &ApplicationWindow) {
+        if let Some(surface) = window.surface() {
+            // Create an empty region - no area will receive input
+            let empty_region = cairo::Region::create();
+            surface.set_input_region(&empty_region);
+            tracing::debug!("Set empty input region for click-through");
+        } else {
+            tracing::warn!("Could not get surface for click-through setup");
+        }
     }
 
     /// Apply CSS for transparent background.

@@ -41,6 +41,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "cairo-rs",
+ "gdk4",
  "glib",
  "gtk4",
  "gtk4-layer-shell",
