@@ -87,3 +87,9 @@
   - Phase: Hero Selection (STEP=BEGIN_MULLIGAN)
   - Phase: Combat (BOARD_VISUAL_STATE=2)
   - Phase: Recruit (BOARD_VISUAL_STATE=1)
+- Implemented automatic log path discovery (fix-log-path-discovery change)
+  - Added `find_newest_log_folder()` to find newest Hearthstone_* session folder
+  - Added `get_logs_base_paths()` for known install paths (Bottles, Steam/Proton)
+  - Updated `default_log_path()` to auto-discover logs
+  - Added 5 new unit tests (35 total tests now)
+  - Tracker now works without CLI argument, auto-finds newest session

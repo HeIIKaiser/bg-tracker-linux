@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use tracing::{info, Level};
+use tracing::{debug, info, Level};
 use tracing_subscriber::FmtSubscriber;
 
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
@@ -44,9 +44,30 @@ async fn main() -> Result<()> {
 
     info!("Watching for log changes... Press Ctrl+C to exit.");
 
+    let mut lines_received = 0u64;
+    let mut events_parsed = 0u64;
+    let mut last_report = std::time::Instant::now();
+
     while let Some(line) = rx.recv().await {
+        lines_received += 1;
+
+        // Debug: Log every 100th line to see what we're receiving
+        if lines_received <= 5 || lines_received.is_multiple_of(100) {
+            debug!("Line {}: {}", lines_received, &line[..line.len().min(120)]);
+        }
+
         if let Some(event) = parser.parse_line(&line) {
+            events_parsed += 1;
             handle_event(&mut game_state, event);
+        }
+
+        // Periodic stats report
+        if last_report.elapsed().as_secs() >= 10 {
+            debug!(
+                "Stats: {} lines received, {} events parsed",
+                lines_received, events_parsed
+            );
+            last_report = std::time::Instant::now();
         }
     }
 
@@ -65,6 +86,22 @@ fn handle_event(state: &mut GameState, event: LogEvent) {
         }
 
         LogEvent::TagChange { entity_id, tag, value } => {
+            // DEBUG: Log important tag changes at INFO level to diagnose issues
+            match tag {
+                GameTag::Turn | GameTag::Step | GameTag::CurrentPlayer | 
+                GameTag::BoardVisualState | GameTag::Damage | GameTag::Armor |
+                GameTag::PlayerLeaderboardPlace => {
+                    info!("[TAG] entity={} {:?}={}", entity_id, tag, value);
+                }
+                GameTag::Unknown(id) => {
+                    // Log unknown tags with IDs that might be BG-related
+                    if matches!(id, 89 | 478 | 20 | 23 | 44 | 292 | 2062 | 2128) {
+                        info!("[TAG] entity={} Unknown({})={}", entity_id, id, value);
+                    }
+                }
+                _ => {}
+            }
+            
             // Update entity tag
             let entity = state.entities_mut().get_or_create(entity_id);
             entity.set_tag(tag, value);
