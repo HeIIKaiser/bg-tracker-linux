@@ -2,7 +2,7 @@
 
 ## Current Phase: Phase 2 - GTK4 Overlay System (IN PROGRESS)
 
-### Current Task: Manual Testing (Tasks 7.3-7.5)
+### Current Task: Phase 2.4 Mid-Game Start Support (Tasks 8.1-8.5)
 
 ## Phase 1: Foundation (Log parsing + basic game state)
 
@@ -133,10 +133,11 @@
 - [x] Task 7.1: Wire up channel receiver to update ViewModel and panels
 - [x] Task 7.2: Connect game state changes to channel sender
 
-### 2.3 Manual Testing (IN PROGRESS)
+### 2.3 Manual Testing (COMPLETE)
 - [x] Task 7.3: Manual test - overlay appears on Wayland with transparency
 - [x] Task 7.4: Manual test - turn counter updates in real-time during game
-- [ ] Task 7.5: Update project tasks.md with Phase 2 completion status
+- [x] Task 7.5: Update project tasks.md with Phase 2 completion status
+- [x] Fixed turn counter off-by-one bug (commit 5fc8144)
 
 ### 2.4 Mid-Game Start Support (PENDING)
 Read existing log file to reconstruct game state when tracker starts mid-game.
@@ -183,3 +184,4 @@ Detect when Hearthstone is running/focused to show/hide overlay appropriately.
 - 5cb702b: feat(ui): implement GTK4 overlay system (Tasks 1-6)
 - 7c179f1: feat(ui): integrate GTK4 app with tokio runtime (Task 2.5)
 - 7e94059: fix(ui): make overlay click-through using empty input region
+- 5fc8144: fix(turn-counter): fix off-by-one bug in turn counting
