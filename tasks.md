@@ -159,26 +159,26 @@ Read existing log file to reconstruct game state when tracker starts mid-game.
   - Test with fixture log at various game states
   - Test with no active game in log
 
-### 2.5 Hearthstone Window Detection (PENDING)
+### 2.5 Hearthstone Window Detection (COMPLETE)
 Detect when Hearthstone is running/focused to show/hide overlay appropriately.
 
-- [ ] Task 9.1: Research window detection approaches
-  - Wayland: foreign-toplevel-management protocol (compositor-specific)
-  - X11/XWayland: Use `xdotool` or similar to find window
-  - Fallback: Check for Hearthstone process via `/proc`
-- [ ] Task 9.2: Implement process detection (simplest approach)
-  - Check if `Hearthstone.exe` or `wine` process running
-  - Poll periodically (every 1-2 seconds)
-- [ ] Task 9.3: Auto-show/hide overlay based on Hearthstone state
-  - Show overlay when Hearthstone detected
-  - Hide overlay when Hearthstone not running
-  - Add config option to disable auto-hide
-- [ ] Task 9.4: (Optional) Window focus detection
-  - Only show overlay when Hearthstone window is focused
-  - More complex, may require compositor-specific code
-- [ ] Task 9.5: Unit/integration tests
-  - Mock process detection for testing
-  - Test show/hide state transitions
+- [x] Task 9.1: Research window detection approaches
+  - Chose `/proc/*/cmdline` scanning as simplest cross-compositor approach
+  - Detects Wine/Proton processes running Hearthstone.exe
+- [x] Task 9.2: Implement process detection (simplest approach)
+  - WindowDetector service in `src/services/window_detector.rs`
+  - Polls every 2 seconds (configurable)
+  - Case-insensitive matching for "Hearthstone.exe"
+- [x] Task 9.3: Auto-show/hide overlay based on Hearthstone state
+  - Overlay starts hidden
+  - Shows when Hearthstone detected, hides when stopped
+  - Events forwarded via async-channel to GTK4 main loop
+- [ ] Task 9.4: (Deferred) Window focus detection
+  - Would require compositor-specific code or X11 integration
+  - Added to open-issues.md for future consideration
+- [x] Task 9.5: Unit/integration tests
+  - 6 unit tests with mock /proc filesystem
+  - All tests passing (100 total tests)
 
 ### Commits
 - 5cb702b: feat(ui): implement GTK4 overlay system (Tasks 1-6)

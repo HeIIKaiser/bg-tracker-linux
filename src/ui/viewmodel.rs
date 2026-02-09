@@ -29,6 +29,10 @@ pub enum UiMessage {
         /// Whether a game is currently active after catchup.
         is_game_active: bool,
     },
+    /// Hearthstone process started running.
+    HearthstoneRunning,
+    /// Hearthstone process stopped.
+    HearthstoneStopped,
 }
 
 /// Shared game state for UI display.
@@ -89,6 +93,10 @@ impl GameViewModel {
             | UiMessage::RecruitStarted => {
                 // Phase changes don't affect current state fields
                 // Future: Could track current phase here
+            }
+            UiMessage::HearthstoneRunning | UiMessage::HearthstoneStopped => {
+                // Window visibility is handled directly in main.rs
+                // These don't affect the game viewmodel state
             }
             UiMessage::CatchupComplete {
                 turn,

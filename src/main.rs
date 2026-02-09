@@ -20,6 +20,7 @@ use battlegrounds_tracker::core::game_state::{BgPhase, BgPlayer, GameState};
 use battlegrounds_tracker::core::game_tag::GameTag;
 use battlegrounds_tracker::services::log_parser::LogParser;
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
+use battlegrounds_tracker::services::window_detector::{WindowDetector, WindowDetectorEvent};
 use battlegrounds_tracker::ui::panels::turn_counter::TurnCounterPanel;
 use battlegrounds_tracker::ui::{
     BgTrackerApp, GameViewModel, OverlayWindow, PanelContainer, UiMessage,
@@ -52,6 +53,9 @@ fn main() -> glib::ExitCode {
     // Create async channel for UI updates
     let (tx, rx) = battlegrounds_tracker::ui::viewmodel::create_ui_channel();
 
+    // Clone tx for window detector
+    let window_tx = tx.clone();
+
     // Spawn tokio runtime on a background thread
     let _bg_thread = thread::spawn(move || {
         // Create a new tokio runtime for this thread
@@ -61,6 +65,26 @@ fn main() -> glib::ExitCode {
             .expect("Failed to create tokio runtime");
 
         rt.block_on(async move {
+            // Spawn window detector
+            let window_detector = WindowDetector::new();
+            let window_rx = window_detector.watch();
+
+            // Forward window detector events to UI channel
+            let window_tx_clone = window_tx.clone();
+            tokio::spawn(async move {
+                while let Ok(event) = window_rx.recv().await {
+                    let ui_message = match event {
+                        WindowDetectorEvent::HearthstoneRunning => UiMessage::HearthstoneRunning,
+                        WindowDetectorEvent::HearthstoneStopped => UiMessage::HearthstoneStopped,
+                    };
+                    if window_tx_clone.send(ui_message).await.is_err() {
+                        break; // UI channel closed
+                    }
+                }
+                debug!("Window detector forwarding loop ended");
+            });
+
+            // Run log watcher
             if let Err(e) = run_log_watcher(log_path, tx).await {
                 warn!("Log watcher error: {}", e);
             }
@@ -89,7 +113,7 @@ fn main() -> glib::ExitCode {
 
         // Create overlay window (only on Wayland)
         let overlay = match OverlayWindow::new(gtk_app) {
-            Some(o) => o,
+            Some(o) => std::rc::Rc::new(o),
             None => {
                 warn!("Could not create overlay (requires Wayland). Running in headless mode.");
                 return;
@@ -107,18 +131,34 @@ fn main() -> glib::ExitCode {
         // Set panel container as overlay child
         overlay.set_child(Some(panel_container.widget()));
 
-        // Show the overlay
+        // Start overlay hidden - it will be shown when Hearthstone is detected
+        // Note: We need to call show() first to realize the window, then hide()
         overlay.show();
-        info!("Overlay window displayed");
+        overlay.hide();
+        info!("Overlay window created (hidden until Hearthstone detected)");
 
         // Clone for the message handler closure
         let handler_viewmodel = Arc::clone(&activate_viewmodel);
+        let handler_overlay = std::rc::Rc::clone(&overlay);
 
         // Set up message receiver in the glib main context
         let rx_clone = rx.clone();
         glib::spawn_future_local(async move {
             while let Ok(message) = rx_clone.recv().await {
                 debug!("UI received message: {:?}", message);
+
+                // Handle overlay visibility based on Hearthstone state
+                match &message {
+                    UiMessage::HearthstoneRunning => {
+                        info!("Hearthstone detected - showing overlay");
+                        handler_overlay.show();
+                    }
+                    UiMessage::HearthstoneStopped => {
+                        info!("Hearthstone stopped - hiding overlay");
+                        handler_overlay.hide();
+                    }
+                    _ => {}
+                }
 
                 // Update viewmodel
                 handler_viewmodel.handle_message(&message);
