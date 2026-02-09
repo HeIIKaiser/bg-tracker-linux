@@ -365,6 +365,7 @@ impl LogParser {
 
         // Handle known string values
         match s {
+            // Zone values
             "PLAY" => 1,
             "HAND" => 2,
             "DECK" => 3,
@@ -372,6 +373,20 @@ impl LogParser {
             "SETASIDE" => 5,
             "SECRET" => 6,
             "REMOVEDFROMGAME" => 7,
+            // Step values (game phases)
+            "BEGIN_MULLIGAN" => 1,
+            "MAIN_BEGIN" => 2,
+            "MAIN_READY" => 5,
+            "MAIN_START_TRIGGERS" => 6,
+            "MAIN_START" => 7,
+            "MAIN_ACTION" => 8,
+            "MAIN_COMBAT" => 9,
+            "MAIN_END" => 10,
+            "MAIN_CLEANUP" => 11,
+            "MAIN_NEXT" => 12,
+            "FINAL_WRAPUP" => 13,
+            "FINAL_GAMEOVER" => 14,
+            // Boolean values
             "True" | "true" | "TRUE" => 1,
             "False" | "false" | "FALSE" => 0,
             _ => 0,
@@ -703,6 +718,20 @@ mod parse_value_tests {
     fn test_parse_value_unknown() {
         assert_eq!(LogParser::parse_value("UNKNOWN_VALUE"), 0);
         assert_eq!(LogParser::parse_value("SomeRandomString"), 0);
+    }
+
+    #[test]
+    fn test_parse_value_step_phases() {
+        // These are the critical STEP values for BG phase detection
+        assert_eq!(LogParser::parse_value("BEGIN_MULLIGAN"), 1);
+        assert_eq!(LogParser::parse_value("MAIN_READY"), 5);
+        assert_eq!(LogParser::parse_value("MAIN_START_TRIGGERS"), 6);
+        assert_eq!(LogParser::parse_value("MAIN_START"), 7);
+        assert_eq!(LogParser::parse_value("MAIN_ACTION"), 8);
+        assert_eq!(LogParser::parse_value("MAIN_END"), 10);
+        assert_eq!(LogParser::parse_value("MAIN_CLEANUP"), 11);
+        assert_eq!(LogParser::parse_value("MAIN_NEXT"), 12);
+        assert_eq!(LogParser::parse_value("FINAL_GAMEOVER"), 14);
     }
 }
 

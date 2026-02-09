@@ -4,21 +4,24 @@ Tracking issues and tasks for the Battlegrounds Tracker Linux port.
 
 ## Critical Issues
 
-### 1. Turn Counter Off-By-One Bug
-**Status:** Awaiting Testing  
-**Description:** Turn counter shows incorrect turn number. User reports:
-- First shopping phase shows Turn 0 (should be Turn 1)
-- First combat phase switches to Turn 1 (should still show Turn 1)
-- Second shopping phase shows Turn 1 (should be Turn 2)
+### ~~1. Turn Counter Off-By-One Bug~~ (RESOLVED)
+**Status:** FIXED ✓  
+**Description:** Turn counter was showing incorrect turn number (Turn 0 in first shop instead of Turn 1).
 
-**Root Cause:** Under investigation. Enhanced debug logging has been added to track:
-- `Step` tag changes and phase transitions
-- `CurrentPlayer` changes and when they trigger turn increments
-- `BoardVisualState` changes and phase detection
+**Root Causes Found:**
+1. `parse_value()` didn't handle STEP string values like `BEGIN_MULLIGAN` and `MAIN_READY` - they returned `0` instead of their proper numeric values
+2. Turn increment logic was triggering in multiple places causing double-increments
 
-**Next Steps:** User needs to test with enhanced logging and share console output to identify where the turn increment logic is failing.
+**Fix Applied:**
+1. Added all STEP enum values to `parse_value()` (`BEGIN_MULLIGAN` → 1, `MAIN_READY` → 5, etc.)
+2. Simplified turn logic: Turn is set to 1 at game start (BEGIN_MULLIGAN), then increments only when entering recruit phase after combat (`BoardVisualState=1` from Combat phase)
 
-**Files Modified:** `src/main.rs` (added diagnostic logging around phase transitions)
+**Files Modified:**
+- `src/services/log_parser.rs` - Added Step enum parsing + unit test
+- `src/main.rs` - Simplified phase/turn detection logic
+- `tests/catchup_integration_test.rs` - Updated to match new logic
+
+---
 
 ---
 

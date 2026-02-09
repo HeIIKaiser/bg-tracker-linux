@@ -302,7 +302,7 @@ fn handle_event(
                 GameTag::Step => {
                     // Step values indicate game phase transitions
                     // 1 = BEGIN_MULLIGAN (Hero Selection in BG)
-                    // 5 = MAIN_READY
+                    // 5 = MAIN_READY (fires multiple times, not reliable for turn counting)
                     // etc.
                     info!(
                         "Step={} (current phase: {:?}, turn: {}, bg_turn: {})",
@@ -311,32 +311,25 @@ fn handle_event(
                         state.turn(),
                         state.bg_turn()
                     );
-                    if value == 1 && state.turn() == 0 {
+                    if value == 1 && state.phase() == BgPhase::None {
+                        // BEGIN_MULLIGAN = hero selection starts
                         state.set_phase(BgPhase::HeroSelection);
-                        info!("Phase: Hero Selection (Step=BEGIN_MULLIGAN detected)");
+                        // Set turn to 1 immediately - the first shop/combat cycle is Turn 1
+                        state.set_bg_turn(1);
+                        info!("Phase: Hero Selection (Turn 1 begins)");
                         let _ = ui_tx.send_blocking(UiMessage::HeroSelectionStarted);
+                        let _ = ui_tx.send_blocking(UiMessage::TurnChanged(1));
                     }
                 }
                 GameTag::CurrentPlayer => {
-                    info!(
+                    // CurrentPlayer changes happen frequently, only log at debug level
+                    debug!(
                         "CurrentPlayer={} for entity {} (phase: {:?}, bg_turn: {})",
                         value,
                         entity_id,
                         state.phase(),
                         state.bg_turn()
                     );
-                    if state.phase() == BgPhase::HeroSelection && value > 0 {
-                        // Transitioning out of hero selection into first recruit phase
-                        state.set_phase(BgPhase::Recruit);
-                        let bg_turn = state.increment_bg_turn();
-                        info!("Phase: Recruit (Turn {}) - first recruit after hero selection", bg_turn);
-                        // Safety: bg_turn starts at 0 and only increments, so it's always >= 0
-                        // and fits in u32. Using expect() since negative turn would be a bug.
-                        let ui_turn = u32::try_from(bg_turn)
-                            .expect("bg_turn should never be negative");
-                        let _ = ui_tx.send_blocking(UiMessage::TurnChanged(ui_turn));
-                        let _ = ui_tx.send_blocking(UiMessage::RecruitStarted);
-                    }
                 }
                 GameTag::PlayerLeaderboardPlace => {
                     // Only log significant placements (1st place or eliminated 5-8)
@@ -356,34 +349,27 @@ fn handle_event(
                 GameTag::BoardVisualState => {
                     // Board visual state changes indicate phase transitions
                     // 1 = Shop/Recruit phase, 2 = Combat phase
-                    info!(
-                        "BoardVisualState={} (current phase: {:?}, bg_turn: {})",
-                        value,
-                        state.phase(),
-                        state.bg_turn()
-                    );
                     if value == 2 && state.phase() != BgPhase::Combat {
+                        // Entering combat phase - turn number stays the same
                         state.set_phase(BgPhase::Combat);
                         info!("Phase: Combat (Turn {})", state.bg_turn());
                         let _ = ui_tx.send_blocking(UiMessage::CombatStarted);
                     } else if value == 1 && state.phase() == BgPhase::Combat {
-                        // Transitioning from combat back to recruit = new BG turn
-                        state.set_phase(BgPhase::Recruit);
+                        // Combat ended, returning to recruit = increment turn
+                        // Turn 1 shop → Turn 1 combat → Turn 2 shop → Turn 2 combat → etc.
                         let bg_turn = state.increment_bg_turn();
+                        state.set_phase(BgPhase::Recruit);
                         info!("Phase: Recruit (Turn {})", bg_turn);
-                        // Safety: bg_turn starts at 0 and only increments, so it's always >= 0
-                        // and fits in u32. Using expect() since negative turn would be a bug.
                         let ui_turn = u32::try_from(bg_turn)
                             .expect("bg_turn should never be negative");
                         let _ = ui_tx.send_blocking(UiMessage::TurnChanged(ui_turn));
                         let _ = ui_tx.send_blocking(UiMessage::RecruitStarted);
-                    } else if value == 1 {
-                        // Log when we see BoardVisualState=1 but don't increment
-                        // (helps diagnose if it's coming at unexpected times)
-                        info!(
-                            "BoardVisualState=1 but phase is {:?}, not incrementing turn",
-                            state.phase()
-                        );
+                    } else if value == 1 && state.phase() == BgPhase::HeroSelection {
+                        // First recruit phase after hero selection
+                        // Turn is already 1 (set during BEGIN_MULLIGAN), just update phase
+                        state.set_phase(BgPhase::Recruit);
+                        info!("Phase: Recruit (Turn {}) - first shop", state.bg_turn());
+                        let _ = ui_tx.send_blocking(UiMessage::RecruitStarted);
                     }
                 }
                 GameTag::Damage => {

@@ -100,21 +100,23 @@ fn process_event(state: &mut GameState, event: LogEvent) {
             entity.set_tag(tag, value);
 
             match tag {
-                GameTag::Step if value == 1 && state.turn() == 0 => {
-                    // BEGIN_MULLIGAN = hero selection
+                GameTag::Step if value == 1 && state.phase() == BgPhase::None => {
+                    // BEGIN_MULLIGAN = hero selection starts, Turn 1 begins
                     state.set_phase(BgPhase::HeroSelection);
-                }
-                GameTag::CurrentPlayer if state.phase() == BgPhase::HeroSelection && value > 0 => {
-                    // First current player after hero selection = recruit phase
-                    state.set_phase(BgPhase::Recruit);
-                    state.increment_bg_turn();
+                    state.set_bg_turn(1);
                 }
                 GameTag::BoardVisualState => {
                     if value == 2 && state.phase() != BgPhase::Combat {
+                        // Entering combat - turn stays the same
                         state.set_phase(BgPhase::Combat);
                     } else if value == 1 && state.phase() == BgPhase::Combat {
-                        state.set_phase(BgPhase::Recruit);
+                        // Combat ended - increment turn for next shop phase
                         state.increment_bg_turn();
+                        state.set_phase(BgPhase::Recruit);
+                    } else if value == 1 && state.phase() == BgPhase::HeroSelection {
+                        // First recruit phase after hero selection
+                        // Turn is already 1, just update phase
+                        state.set_phase(BgPhase::Recruit);
                     }
                 }
                 GameTag::Turn => {
