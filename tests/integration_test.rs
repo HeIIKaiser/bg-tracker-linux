@@ -256,7 +256,7 @@ fn test_event_order_is_logical() {
 
     assert!(create_game_idx.is_some(), "Should have CREATE_GAME event");
 
-    let idx = create_game_idx.unwrap();
+    let idx = create_game_idx.expect("CREATE_GAME index should exist (verified above)");
     assert!(
         idx < 10,
         "CREATE_GAME should be near the start of events, found at index {}",

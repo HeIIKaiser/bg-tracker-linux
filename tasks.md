@@ -17,7 +17,7 @@
 - [x] Implement LogWatcherService
 - [x] Handle log rotation
 - [x] Test with mock file changes
-- [ ] Add integration test with real Power.log
+- [x] Add integration test with real Power.log
 
 ### 1.3 Log Parser
 - [x] Define LogEvent enum
@@ -40,7 +40,7 @@
 - [x] Define BgPhase enum
 - [x] Implement phase detection logic
 - [x] Wire up to LogParser events
-- [ ] Integration test: full game parsing
+- [x] Integration test: full game parsing
 
 ### Review
 - [x] Review code against rust-skills/SKILLS.md
@@ -93,3 +93,14 @@
   - Updated `default_log_path()` to auto-discover logs
   - Added 5 new unit tests (35 total tests now)
   - Tracker now works without CLI argument, auto-finds newest session
+- Added comprehensive integration tests with real Power.log fixture
+  - Extended log_parser.rs to handle `GameState.DebugPrintPower()` lines
+  - Created tests/fixtures/power_log_bg_sample.log (~647KB, 5500 lines)
+  - Added 13 integration tests (48 total tests now):
+    - CREATE_GAME, GameEntity, Player detection
+    - FULL_ENTITY, SHOW_ENTITY, TAG_CHANGE parsing
+    - BLOCK_START/BLOCK_END detection
+    - BG phase detection (BEGIN_MULLIGAN)
+    - Player tech level tracking
+    - BG-specific content detection
+    - Event order and performance validation
