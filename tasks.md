@@ -1,8 +1,8 @@
 # Tasks - Battlegrounds Tracker Linux
 
-## Current Phase: Phase 1 - Foundation (COMPLETE)
+## Current Phase: Phase 2 - GTK4 Overlay System (IN PROGRESS)
 
-### Current Task: Phase 1 Complete - Ready for Phase 2
+### Current Task: Manual Testing (Tasks 7.3-7.5)
 
 ## Phase 1: Foundation (Log parsing + basic game state)
 
@@ -111,3 +111,26 @@
   - src/services/log_parser.rs: 100% (126/126 lines)
   - src/services/log_watcher.rs: 85% (83/98 lines)
 - Phase 1 acceptance criteria complete - ready for Phase 2 (GTK4 Overlays)
+
+## Phase 2: GTK4 Overlay System (IN PROGRESS)
+
+### 2.1 GTK4 Infrastructure (COMPLETE)
+- [x] Tasks 1.1-1.3: Dependencies and project setup
+- [x] Tasks 2.1-2.5: GTK4 application shell with tokio integration
+- [x] Tasks 3.1-3.5: ViewModel infrastructure with async-channel
+- [x] Tasks 4.1-4.4: Overlay window (Wayland via gtk4-layer-shell)
+- [x] Tasks 5.1-5.6: Panel system (Panel trait, PanelContainer, CSS)
+- [x] Tasks 6.1-6.6: Turn counter panel
+
+### 2.2 Integration (COMPLETE)
+- [x] Task 7.1: Wire up channel receiver to update ViewModel and panels
+- [x] Task 7.2: Connect game state changes to channel sender
+
+### 2.3 Manual Testing (PENDING)
+- [ ] Task 7.3: Manual test - overlay appears on Wayland with transparency
+- [ ] Task 7.4: Manual test - turn counter updates in real-time during game
+- [ ] Task 7.5: Update project tasks.md with Phase 2 completion status
+
+### Commits
+- 5cb702b: feat(ui): implement GTK4 overlay system (Tasks 1-6)
+- 7c179f1: feat(ui): integrate GTK4 app with tokio runtime (Task 2.5)
