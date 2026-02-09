@@ -112,12 +112,28 @@ fn main() -> glib::ExitCode {
     // Clone viewmodel for startup handler
     let startup_viewmodel = Arc::clone(&viewmodel);
 
-    app.connect_startup(move |_app| {
+    // Store the hold guard to keep the application alive
+    // Using a thread-local because the guard needs to live for the app's lifetime
+    thread_local! {
+        static HOLD_GUARD: std::cell::RefCell<Option<gtk4::gio::ApplicationHoldGuard>> = 
+            const { std::cell::RefCell::new(None) };
+    }
+
+    app.connect_startup(move |gtk_app| {
         info!("GTK4 application startup");
         // Load CSS for panels
         load_panel_css();
         // Viewmodel is ready
         debug!("Viewmodel initialized: turn={}", startup_viewmodel.turn());
+        
+        // Keep the application running even when no windows are open.
+        // This is essential for our use case where the overlay is hidden
+        // when Hearthstone is not running, but we still want to monitor
+        // for when it starts.
+        let guard = gtk_app.hold();
+        HOLD_GUARD.with(|g| {
+            *g.borrow_mut() = Some(guard);
+        });
     });
 
     // Clone viewmodel for activate handler
