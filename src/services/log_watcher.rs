@@ -4,6 +4,7 @@
 //! emits new lines as they are written.
 
 use std::fs;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -12,6 +13,9 @@ use tokio::fs::File;
 use tokio::io::{AsyncBufReadExt, AsyncSeekExt, BufReader, SeekFrom};
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
+
+/// Size of chunks for backward file scanning (64KB).
+const BACKWARD_SCAN_CHUNK_SIZE: usize = 64 * 1024;
 
 /// Errors that can occur while watching logs.
 #[derive(Debug, Error)]
@@ -98,6 +102,132 @@ impl LogWatcher {
             // Steam/Proton
             home_path.join(".local/share/Steam/steamapps/compatdata/477160/pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs"),
         ]
+    }
+
+    /// Finds the byte position of the most recent CREATE_GAME marker in the log file.
+    ///
+    /// Scans backward from EOF in chunks to efficiently locate the latest game start
+    /// without reading the entire file. Returns the byte position at the start of the
+    /// line containing CREATE_GAME, or None if no game is found.
+    ///
+    /// # Arguments
+    /// * `path` - Path to the Power.log file
+    ///
+    /// # Returns
+    /// * `Ok(Some(position))` - Byte position of the latest CREATE_GAME line start
+    /// * `Ok(None)` - No CREATE_GAME found in the file
+    /// * `Err(_)` - IO error occurred
+    pub fn find_latest_game_position(path: &Path) -> std::io::Result<Option<u64>> {
+        if !path.exists() {
+            debug!("Log file does not exist: {:?}", path);
+            return Ok(None);
+        }
+
+        let mut file = std::fs::File::open(path)?;
+        let file_size = file.metadata()?.len();
+
+        if file_size == 0 {
+            debug!("Log file is empty");
+            return Ok(None);
+        }
+
+        // Pattern we're looking for
+        const PATTERN: &[u8] = b"CREATE_GAME";
+
+        // Buffer for reading chunks, plus overlap for pattern spanning boundaries
+        let mut buffer = vec![0u8; BACKWARD_SCAN_CHUNK_SIZE + PATTERN.len()];
+        let mut overlap = Vec::new();
+
+        // Track the last found position (we want the latest/closest to EOF)
+        let mut last_found_position: Option<u64> = None;
+
+        // Scan backward in chunks
+        let mut chunk_end = file_size;
+
+        while chunk_end > 0 {
+            let chunk_start = chunk_end.saturating_sub(BACKWARD_SCAN_CHUNK_SIZE as u64);
+            let chunk_len = (chunk_end - chunk_start) as usize;
+
+            // Read the chunk
+            file.seek(std::io::SeekFrom::Start(chunk_start))?;
+            let _bytes_to_read = chunk_len + overlap.len().min(PATTERN.len() - 1);
+            let read_len = chunk_len.min(buffer.len());
+            file.read_exact(&mut buffer[..read_len])?;
+
+            // Combine with overlap from previous chunk (which was closer to EOF)
+            let search_data: Vec<u8> = if overlap.is_empty() {
+                buffer[..read_len].to_vec()
+            } else {
+                let mut combined = buffer[..read_len].to_vec();
+                combined.extend_from_slice(&overlap);
+                combined
+            };
+
+            // Search for CREATE_GAME pattern (find last occurrence in this chunk)
+            if let Some(rel_pos) = Self::find_pattern_reverse(&search_data, PATTERN) {
+                // Found! Now find the start of this line
+                let absolute_pos = chunk_start + rel_pos as u64;
+                let line_start = Self::find_line_start(&mut file, absolute_pos)?;
+
+                // Since we're scanning backward, the first match we find is the latest
+                if last_found_position.is_none() {
+                    last_found_position = Some(line_start);
+                    debug!(
+                        "Found CREATE_GAME at byte position {} (line starts at {})",
+                        absolute_pos, line_start
+                    );
+                    // We found the latest one, no need to continue scanning
+                    break;
+                }
+            }
+
+            // Save overlap for next iteration (start of current chunk)
+            overlap = buffer[..PATTERN.len().saturating_sub(1).min(read_len)].to_vec();
+
+            chunk_end = chunk_start;
+        }
+
+        Ok(last_found_position)
+    }
+
+    /// Find the last occurrence of a pattern in a byte slice.
+    fn find_pattern_reverse(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        if needle.is_empty() || haystack.len() < needle.len() {
+            return None;
+        }
+
+        // Search from end to beginning
+        for i in (0..=haystack.len() - needle.len()).rev() {
+            if &haystack[i..i + needle.len()] == needle {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// Find the start of the line containing the given byte position.
+    fn find_line_start(file: &mut std::fs::File, pos: u64) -> std::io::Result<u64> {
+        if pos == 0 {
+            return Ok(0);
+        }
+
+        // Read backward to find the previous newline
+        let search_start = pos.saturating_sub(1024);
+        let search_len = (pos - search_start) as usize;
+
+        file.seek(std::io::SeekFrom::Start(search_start))?;
+        let mut buf = vec![0u8; search_len];
+        file.read_exact(&mut buf)?;
+
+        // Find the last newline before our position
+        for i in (0..buf.len()).rev() {
+            if buf[i] == b'\n' {
+                return Ok(search_start + i as u64 + 1);
+            }
+        }
+
+        // No newline found, line starts at the beginning of our search or file start
+        Ok(search_start)
     }
 
     /// Finds the newest Hearthstone session folder in the given Logs directory.
@@ -192,10 +322,16 @@ impl LogWatcher {
             debug!("Watching directory: {:?}", parent);
         }
 
-        // If file exists, start reading from the end
+        // Perform mid-game catchup: find the latest game and replay events
         let mut file_pos = if path.exists() {
-            let metadata = tokio::fs::metadata(&path).await?;
-            metadata.len()
+            match Self::perform_catchup(&path, &tx).await {
+                Ok(pos) => pos,
+                Err(e) => {
+                    warn!("Catchup failed, starting from end of file: {}", e);
+                    let metadata = tokio::fs::metadata(&path).await?;
+                    metadata.len()
+                }
+            }
         } else {
             0
         };
@@ -232,6 +368,100 @@ impl LogWatcher {
             event.kind,
             EventKind::Modify(_) | EventKind::Create(_)
         ) && event.paths.iter().any(|p| p == target_path)
+    }
+
+    /// Special marker line sent after catchup completes.
+    /// The consumer should check for this and send appropriate UI messages.
+    pub const CATCHUP_COMPLETE_MARKER: &'static str = "###CATCHUP_COMPLETE###";
+
+    /// Performs mid-game catchup by finding the latest game and replaying all events.
+    ///
+    /// Returns the file position after catchup (end of file) to continue tailing from.
+    async fn perform_catchup(path: &Path, tx: &mpsc::Sender<String>) -> Result<u64> {
+        // Find the latest CREATE_GAME position
+        let catchup_start = match Self::find_latest_game_position(path) {
+            Ok(Some(pos)) => {
+                info!("Found game at position {}, performing catchup", pos);
+                pos
+            }
+            Ok(None) => {
+                info!("No game found in log, starting from end of file");
+                // Send catchup complete even when no game found
+                let _ = tx.send(Self::CATCHUP_COMPLETE_MARKER.to_string()).await;
+                let metadata = tokio::fs::metadata(path).await?;
+                return Ok(metadata.len());
+            }
+            Err(e) => {
+                warn!("Error finding game position: {}, starting from end", e);
+                // Send catchup complete even on error
+                let _ = tx.send(Self::CATCHUP_COMPLETE_MARKER.to_string()).await;
+                let metadata = tokio::fs::metadata(path).await?;
+                return Ok(metadata.len());
+            }
+        };
+
+        // Read all lines from the game start to EOF
+        let final_pos = Self::read_from_position(path, catchup_start, tx).await?;
+        info!(
+            "Catchup complete: read from {} to {} ({} bytes)",
+            catchup_start,
+            final_pos,
+            final_pos - catchup_start
+        );
+
+        // Signal catchup is complete
+        let _ = tx.send(Self::CATCHUP_COMPLETE_MARKER.to_string()).await;
+
+        Ok(final_pos)
+    }
+
+    /// Reads all lines from a given byte position to EOF.
+    ///
+    /// This is used during catchup to replay historical events.
+    async fn read_from_position(
+        path: &Path,
+        start_pos: u64,
+        tx: &mpsc::Sender<String>,
+    ) -> Result<u64> {
+        let file = File::open(path).await?;
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+
+        reader.seek(SeekFrom::Start(start_pos)).await?;
+
+        let mut line = String::new();
+        let mut current_pos = start_pos;
+        let mut lines_read = 0u64;
+        let mut lines_sent = 0u64;
+
+        loop {
+            line.clear();
+            let bytes_read = reader.read_line(&mut line).await?;
+
+            if bytes_read == 0 {
+                break;
+            }
+
+            lines_read += 1;
+            current_pos += bytes_read as u64;
+
+            // Send all complete lines (including during catchup)
+            if line.ends_with('\n') {
+                let trimmed = line.trim_end().to_string();
+                if !trimmed.is_empty() {
+                    lines_sent += 1;
+                    if tx.send(trimmed).await.is_err() {
+                        return Err(LogWatcherError::ChannelClosed);
+                    }
+                }
+            }
+        }
+
+        debug!(
+            "Read {} lines from position {}, sent {} lines",
+            lines_read, start_pos, lines_sent
+        );
+
+        Ok(current_pos)
     }
 
     async fn read_new_lines(
@@ -403,5 +633,146 @@ mod tests {
         assert!(timeout.is_ok());
         let lines = timeout.unwrap();
         assert!(lines.iter().any(|l| l.contains("New line")));
+    }
+}
+
+#[cfg(test)]
+mod backtracking_tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn test_find_latest_game_position_single_game() {
+        let mut temp_file = NamedTempFile::new().unwrap();
+        writeln!(temp_file, "D 12:34:56.789 PowerTaskList.DebugPrintPower() - CREATE_GAME").unwrap();
+        writeln!(temp_file, "D 12:34:56.790 PowerTaskList.DebugPrintPower() - GameEntity EntityID=1").unwrap();
+        writeln!(temp_file, "D 12:34:56.791 PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=1 tag=TURN value=1").unwrap();
+        temp_file.flush().unwrap();
+
+        let result = LogWatcher::find_latest_game_position(temp_file.path());
+        assert!(result.is_ok());
+        let pos = result.unwrap();
+        assert!(pos.is_some());
+        assert_eq!(pos.unwrap(), 0); // CREATE_GAME is on the first line
+    }
+
+    #[test]
+    fn test_find_latest_game_position_multiple_games() {
+        let mut temp_file = NamedTempFile::new().unwrap();
+        // First game
+        writeln!(temp_file, "D 12:34:56.789 PowerTaskList.DebugPrintPower() - CREATE_GAME").unwrap();
+        writeln!(temp_file, "D 12:34:56.790 PowerTaskList.DebugPrintPower() - GameEntity EntityID=1").unwrap();
+        let first_game_end_pos = temp_file.as_file().metadata().unwrap().len();
+        
+        // Second game (this is the one we should find)
+        writeln!(temp_file, "D 13:00:00.000 PowerTaskList.DebugPrintPower() - CREATE_GAME").unwrap();
+        writeln!(temp_file, "D 13:00:00.001 PowerTaskList.DebugPrintPower() - GameEntity EntityID=1").unwrap();
+        temp_file.flush().unwrap();
+
+        let result = LogWatcher::find_latest_game_position(temp_file.path());
+        assert!(result.is_ok());
+        let pos = result.unwrap();
+        assert!(pos.is_some());
+        // Position should be at the second CREATE_GAME, not the first
+        assert!(pos.unwrap() >= first_game_end_pos);
+    }
+
+    #[test]
+    fn test_find_latest_game_position_no_game() {
+        let mut temp_file = NamedTempFile::new().unwrap();
+        writeln!(temp_file, "D 12:34:56.789 PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=1 tag=TURN value=1").unwrap();
+        writeln!(temp_file, "D 12:34:56.790 PowerTaskList.DebugPrintPower() - BLOCK_END").unwrap();
+        temp_file.flush().unwrap();
+
+        let result = LogWatcher::find_latest_game_position(temp_file.path());
+        assert!(result.is_ok());
+        assert!(result.unwrap().is_none());
+    }
+
+    #[test]
+    fn test_find_latest_game_position_empty_file() {
+        let temp_file = NamedTempFile::new().unwrap();
+        // Don't write anything - file is empty
+
+        let result = LogWatcher::find_latest_game_position(temp_file.path());
+        assert!(result.is_ok());
+        assert!(result.unwrap().is_none());
+    }
+
+    #[test]
+    fn test_find_latest_game_position_nonexistent_file() {
+        let result = LogWatcher::find_latest_game_position(Path::new("/nonexistent/path/Power.log"));
+        assert!(result.is_ok());
+        assert!(result.unwrap().is_none());
+    }
+
+    #[test]
+    fn test_find_latest_game_position_large_file() {
+        let mut temp_file = NamedTempFile::new().unwrap();
+        
+        // Write lots of lines before the game (simulate old logs)
+        for i in 0..1000 {
+            writeln!(temp_file, "D 12:34:56.{:03} PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity={} tag=ZONE value=PLAY", i, i).unwrap();
+        }
+        
+        let create_game_pos = temp_file.as_file().metadata().unwrap().len();
+        
+        // Write CREATE_GAME near the end
+        writeln!(temp_file, "D 12:35:00.000 PowerTaskList.DebugPrintPower() - CREATE_GAME").unwrap();
+        writeln!(temp_file, "D 12:35:00.001 PowerTaskList.DebugPrintPower() - GameEntity EntityID=1").unwrap();
+        
+        // Write more lines after
+        for i in 0..100 {
+            writeln!(temp_file, "D 12:35:01.{:03} PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity={} tag=TURN value={}", i, i, i).unwrap();
+        }
+        temp_file.flush().unwrap();
+
+        let result = LogWatcher::find_latest_game_position(temp_file.path());
+        assert!(result.is_ok());
+        let pos = result.unwrap();
+        assert!(pos.is_some());
+        // Position should be near where we wrote CREATE_GAME
+        assert_eq!(pos.unwrap(), create_game_pos);
+    }
+
+    #[test]
+    fn test_find_pattern_reverse() {
+        let haystack = b"hello CREATE_GAME world CREATE_GAME end";
+        let needle = b"CREATE_GAME";
+        
+        let result = LogWatcher::find_pattern_reverse(haystack, needle);
+        assert!(result.is_some());
+        // Should find the LAST occurrence (at position 24: "hello " = 6, "CREATE_GAME world " = 18, total = 24)
+        assert_eq!(result.unwrap(), 24);
+    }
+
+    #[test]
+    fn test_find_pattern_reverse_not_found() {
+        let haystack = b"hello world";
+        let needle = b"CREATE_GAME";
+        
+        let result = LogWatcher::find_pattern_reverse(haystack, needle);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_find_pattern_reverse_at_start() {
+        let haystack = b"CREATE_GAME some more text";
+        let needle = b"CREATE_GAME";
+        
+        let result = LogWatcher::find_pattern_reverse(haystack, needle);
+        assert!(result.is_some());
+        assert_eq!(result.unwrap(), 0);
+    }
+
+    #[test]
+    fn test_find_pattern_reverse_at_end() {
+        let haystack = b"some text CREATE_GAME";
+        let needle = b"CREATE_GAME";
+        
+        let result = LogWatcher::find_pattern_reverse(haystack, needle);
+        assert!(result.is_some());
+        assert_eq!(result.unwrap(), 10);
     }
 }

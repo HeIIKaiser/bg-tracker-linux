@@ -192,6 +192,23 @@ async fn run_log_watcher(
     let mut last_report = std::time::Instant::now();
 
     while let Some(line) = rx.recv().await {
+        // Check for catchup complete marker
+        if line == LogWatcher::CATCHUP_COMPLETE_MARKER {
+            info!("Catchup complete - current state: turn={}, is_bg={}, phase={:?}",
+                game_state.bg_turn(),
+                game_state.is_battlegrounds(),
+                game_state.phase()
+            );
+            // Send CatchupComplete to UI with current state
+            let turn = u32::try_from(game_state.bg_turn()).unwrap_or(0);
+            let is_active = game_state.phase().is_in_game();
+            let _ = tx.send_blocking(UiMessage::CatchupComplete {
+                turn,
+                is_game_active: is_active,
+            });
+            continue;
+        }
+
         lines_received += 1;
 
         // Debug: Log every 100th line to see what we're receiving
@@ -224,9 +241,19 @@ fn handle_event(
 ) {
     match event {
         LogEvent::CreateGame { game_entity_id } => {
-            info!("=== NEW GAME STARTED ===");
+            info!("=== NEW GAME STARTED (entity_id={}) ===", game_entity_id);
+            info!(
+                "Before reset: phase={:?}, bg_turn={}",
+                state.phase(),
+                state.bg_turn()
+            );
             state.reset();
             state.set_game_entity_id(game_entity_id);
+            info!(
+                "After reset: phase={:?}, bg_turn={}",
+                state.phase(),
+                state.bg_turn()
+            );
 
             // Notify UI of game start
             let _ = ui_tx.send_blocking(UiMessage::GameStarted);
@@ -265,14 +292,11 @@ fn handle_event(
             match tag {
                 GameTag::Turn => {
                     // Only update if turn actually changed (avoid duplicate events)
+                    // Note: This is the raw Hearthstone TURN tag which counts each phase
+                    // (recruit + combat) separately. For BG display, use bg_turn instead.
                     if value != state.turn() {
                         state.set_turn(value);
-                        info!("Turn: {}", value);
-
-                        // Notify UI of turn change
-                        let _ = ui_tx.send_blocking(UiMessage::TurnChanged(
-                            u32::try_from(value).unwrap_or(0),
-                        ));
+                        debug!("Raw turn tag: {}", value);
                     }
                 }
                 GameTag::Step => {
@@ -280,17 +304,37 @@ fn handle_event(
                     // 1 = BEGIN_MULLIGAN (Hero Selection in BG)
                     // 5 = MAIN_READY
                     // etc.
+                    info!(
+                        "Step={} (current phase: {:?}, turn: {}, bg_turn: {})",
+                        value,
+                        state.phase(),
+                        state.turn(),
+                        state.bg_turn()
+                    );
                     if value == 1 && state.turn() == 0 {
                         state.set_phase(BgPhase::HeroSelection);
-                        info!("Phase: Hero Selection");
+                        info!("Phase: Hero Selection (Step=BEGIN_MULLIGAN detected)");
                         let _ = ui_tx.send_blocking(UiMessage::HeroSelectionStarted);
                     }
                 }
                 GameTag::CurrentPlayer => {
+                    info!(
+                        "CurrentPlayer={} for entity {} (phase: {:?}, bg_turn: {})",
+                        value,
+                        entity_id,
+                        state.phase(),
+                        state.bg_turn()
+                    );
                     if state.phase() == BgPhase::HeroSelection && value > 0 {
-                        // Transitioning out of hero selection
+                        // Transitioning out of hero selection into first recruit phase
                         state.set_phase(BgPhase::Recruit);
-                        info!("Phase: Recruit");
+                        let bg_turn = state.increment_bg_turn();
+                        info!("Phase: Recruit (Turn {}) - first recruit after hero selection", bg_turn);
+                        // Safety: bg_turn starts at 0 and only increments, so it's always >= 0
+                        // and fits in u32. Using expect() since negative turn would be a bug.
+                        let ui_turn = u32::try_from(bg_turn)
+                            .expect("bg_turn should never be negative");
+                        let _ = ui_tx.send_blocking(UiMessage::TurnChanged(ui_turn));
                         let _ = ui_tx.send_blocking(UiMessage::RecruitStarted);
                     }
                 }
@@ -312,14 +356,34 @@ fn handle_event(
                 GameTag::BoardVisualState => {
                     // Board visual state changes indicate phase transitions
                     // 1 = Shop/Recruit phase, 2 = Combat phase
+                    info!(
+                        "BoardVisualState={} (current phase: {:?}, bg_turn: {})",
+                        value,
+                        state.phase(),
+                        state.bg_turn()
+                    );
                     if value == 2 && state.phase() != BgPhase::Combat {
                         state.set_phase(BgPhase::Combat);
-                        info!("Phase: Combat");
+                        info!("Phase: Combat (Turn {})", state.bg_turn());
                         let _ = ui_tx.send_blocking(UiMessage::CombatStarted);
                     } else if value == 1 && state.phase() == BgPhase::Combat {
+                        // Transitioning from combat back to recruit = new BG turn
                         state.set_phase(BgPhase::Recruit);
-                        info!("Phase: Recruit");
+                        let bg_turn = state.increment_bg_turn();
+                        info!("Phase: Recruit (Turn {})", bg_turn);
+                        // Safety: bg_turn starts at 0 and only increments, so it's always >= 0
+                        // and fits in u32. Using expect() since negative turn would be a bug.
+                        let ui_turn = u32::try_from(bg_turn)
+                            .expect("bg_turn should never be negative");
+                        let _ = ui_tx.send_blocking(UiMessage::TurnChanged(ui_turn));
                         let _ = ui_tx.send_blocking(UiMessage::RecruitStarted);
+                    } else if value == 1 {
+                        // Log when we see BoardVisualState=1 but don't increment
+                        // (helps diagnose if it's coming at unexpected times)
+                        info!(
+                            "BoardVisualState=1 but phase is {:?}, not incrementing turn",
+                            state.phase()
+                        );
                     }
                 }
                 GameTag::Damage => {

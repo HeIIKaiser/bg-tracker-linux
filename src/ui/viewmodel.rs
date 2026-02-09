@@ -21,6 +21,14 @@ pub enum UiMessage {
     CombatStarted,
     /// Recruit phase started.
     RecruitStarted,
+    /// Mid-game catchup has completed.
+    /// Sent after all historical events have been processed and before tail mode begins.
+    CatchupComplete {
+        /// Current turn number after catchup (0 if no game active).
+        turn: u32,
+        /// Whether a game is currently active after catchup.
+        is_game_active: bool,
+    },
 }
 
 /// Shared game state for UI display.
@@ -82,6 +90,13 @@ impl GameViewModel {
                 // Phase changes don't affect current state fields
                 // Future: Could track current phase here
             }
+            UiMessage::CatchupComplete {
+                turn,
+                is_game_active,
+            } => {
+                self.set_turn(*turn);
+                self.set_game_active(*is_game_active);
+            }
         }
     }
 }
@@ -133,5 +148,17 @@ impl UiSender {
     /// Send a game ended message.
     pub fn send_game_ended(&self) -> Result<(), async_channel::SendError<UiMessage>> {
         self.send(UiMessage::GameEnded)
+    }
+
+    /// Send a catchup complete message.
+    pub fn send_catchup_complete(
+        &self,
+        turn: u32,
+        is_game_active: bool,
+    ) -> Result<(), async_channel::SendError<UiMessage>> {
+        self.send(UiMessage::CatchupComplete {
+            turn,
+            is_game_active,
+        })
     }
 }

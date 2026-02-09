@@ -27,10 +27,7 @@ impl BgPhase {
     /// Returns true if currently in an active game phase.
     #[must_use]
     pub fn is_in_game(&self) -> bool {
-        matches!(
-            self,
-            Self::HeroSelection | Self::Recruit | Self::Combat
-        )
+        matches!(self, Self::HeroSelection | Self::Recruit | Self::Combat)
     }
 }
 
@@ -85,13 +82,13 @@ impl BgPlayer {
     pub fn effective_health(&self) -> i32 {
         self.base_health - self.damage + self.armor
     }
-    
+
     /// Updates damage taken and returns the new effective health.
     pub fn set_damage(&mut self, damage: i32) -> i32 {
         self.damage = damage;
         self.effective_health()
     }
-    
+
     /// Updates armor and returns the new effective health.
     pub fn set_armor(&mut self, armor: i32) -> i32 {
         self.armor = armor;
@@ -106,8 +103,10 @@ pub struct GameState {
     is_battlegrounds: bool,
     /// Current game phase.
     phase: BgPhase,
-    /// Current turn number.
+    /// Current turn number (raw Hearthstone TURN tag - counts each phase separately).
     turn: i32,
+    /// Battlegrounds turn number (counts only recruit phases, matches in-game display).
+    bg_turn: i32,
     /// Entity manager for all game entities.
     entities: EntityManager,
     /// The local player's entity ID.
@@ -147,15 +146,33 @@ impl GameState {
         self.phase = phase;
     }
 
-    /// Returns the current turn number.
+    /// Returns the current turn number (raw Hearthstone TURN tag).
     #[must_use]
     pub fn turn(&self) -> i32 {
         self.turn
     }
 
-    /// Sets the current turn number.
+    /// Sets the current turn number (raw Hearthstone TURN tag).
     pub fn set_turn(&mut self, turn: i32) {
         self.turn = turn;
+    }
+
+    /// Returns the Battlegrounds turn number (matches in-game display).
+    /// This counts only recruit phases, not combat phases.
+    #[must_use]
+    pub fn bg_turn(&self) -> i32 {
+        self.bg_turn
+    }
+
+    /// Sets the Battlegrounds turn number.
+    pub fn set_bg_turn(&mut self, bg_turn: i32) {
+        self.bg_turn = bg_turn;
+    }
+
+    /// Increments the Battlegrounds turn number and returns the new value.
+    pub fn increment_bg_turn(&mut self) -> i32 {
+        self.bg_turn += 1;
+        self.bg_turn
     }
 
     /// Returns a reference to the entity manager.
@@ -212,21 +229,25 @@ impl GameState {
     pub fn add_player(&mut self, player: BgPlayer) {
         self.players.push(player);
     }
-    
+
     /// Returns a mutable reference to a player by entity ID.
     pub fn player_by_entity_mut(&mut self, entity_id: EntityId) -> Option<&mut BgPlayer> {
         self.players.iter_mut().find(|p| p.entity_id == entity_id)
     }
-    
+
     /// Returns a mutable reference to a player by hero entity ID.
     pub fn player_by_hero_entity_mut(&mut self, hero_entity_id: EntityId) -> Option<&mut BgPlayer> {
-        self.players.iter_mut().find(|p| p.hero_entity_id == Some(hero_entity_id))
+        self.players
+            .iter_mut()
+            .find(|p| p.hero_entity_id == Some(hero_entity_id))
     }
-    
+
     /// Returns a reference to a player by hero entity ID.
     #[must_use]
     pub fn player_by_hero_entity(&self, hero_entity_id: EntityId) -> Option<&BgPlayer> {
-        self.players.iter().find(|p| p.hero_entity_id == Some(hero_entity_id))
+        self.players
+            .iter()
+            .find(|p| p.hero_entity_id == Some(hero_entity_id))
     }
 
     /// Resets the game state for a new game.
@@ -234,6 +255,7 @@ impl GameState {
         self.is_battlegrounds = false;
         self.phase = BgPhase::None;
         self.turn = 0;
+        self.bg_turn = 0;
         self.entities.clear();
         self.local_player_id = None;
         self.game_entity_id = None;
@@ -267,6 +289,7 @@ mod tests {
         assert!(!state.is_battlegrounds());
         assert_eq!(state.phase(), BgPhase::None);
         assert_eq!(state.turn(), 0);
+        assert_eq!(state.bg_turn(), 0);
     }
 
     #[test]
@@ -276,10 +299,12 @@ mod tests {
         state.set_battlegrounds(true);
         state.set_phase(BgPhase::Recruit);
         state.set_turn(5);
+        state.set_bg_turn(3);
 
         assert!(state.is_battlegrounds());
         assert_eq!(state.phase(), BgPhase::Recruit);
         assert_eq!(state.turn(), 5);
+        assert_eq!(state.bg_turn(), 3);
         assert!(state.is_in_game());
     }
 
@@ -290,12 +315,29 @@ mod tests {
         state.set_battlegrounds(true);
         state.set_phase(BgPhase::Combat);
         state.set_turn(10);
+        state.set_bg_turn(5);
 
         state.reset();
 
         assert!(!state.is_battlegrounds());
         assert_eq!(state.phase(), BgPhase::None);
         assert_eq!(state.turn(), 0);
+        assert_eq!(state.bg_turn(), 0);
+    }
+
+    #[test]
+    fn test_bg_turn_increment() {
+        let mut state = GameState::new();
+
+        assert_eq!(state.bg_turn(), 0);
+
+        let new_turn = state.increment_bg_turn();
+        assert_eq!(new_turn, 1);
+        assert_eq!(state.bg_turn(), 1);
+
+        let new_turn = state.increment_bg_turn();
+        assert_eq!(new_turn, 2);
+        assert_eq!(state.bg_turn(), 2);
     }
 
     #[test]
@@ -319,18 +361,18 @@ mod tests {
     #[test]
     fn test_bg_player_effective_health() {
         let mut player = BgPlayer::default();
-        
+
         // Default: 40 health, 0 damage, 0 armor
         assert_eq!(player.effective_health(), 40);
-        
+
         // Take 10 damage: 40 - 10 + 0 = 30
         player.set_damage(10);
         assert_eq!(player.effective_health(), 30);
-        
+
         // Add 5 armor: 40 - 10 + 5 = 35
         player.set_armor(5);
         assert_eq!(player.effective_health(), 35);
-        
+
         // Take more damage: 40 - 25 + 5 = 20
         player.set_damage(25);
         assert_eq!(player.effective_health(), 20);
@@ -339,7 +381,7 @@ mod tests {
     #[test]
     fn test_bg_player_set_damage_returns_health() {
         let mut player = BgPlayer::default();
-        
+
         // set_damage should return the new effective health
         let health = player.set_damage(15);
         assert_eq!(health, 25); // 40 - 15 + 0 = 25
@@ -351,7 +393,7 @@ mod tests {
             damage: 20,
             ..Default::default()
         };
-        
+
         // set_armor should return the new effective health
         let health = player.set_armor(10);
         assert_eq!(health, 30); // 40 - 20 + 10 = 30
@@ -360,7 +402,7 @@ mod tests {
     #[test]
     fn test_player_by_hero_entity() {
         let mut state = GameState::new();
-        
+
         // Add two players with different hero entity IDs
         let player1 = BgPlayer {
             entity_id: 2,
@@ -374,19 +416,19 @@ mod tests {
             name: "Player2".to_string(),
             ..Default::default()
         };
-        
+
         state.add_player(player1);
         state.add_player(player2);
-        
+
         // Find by hero entity ID
         let found = state.player_by_hero_entity(100);
         assert!(found.is_some());
         assert_eq!(found.unwrap().name, "Player1");
-        
+
         let found = state.player_by_hero_entity(200);
         assert!(found.is_some());
         assert_eq!(found.unwrap().name, "Player2");
-        
+
         // Not found
         let not_found = state.player_by_hero_entity(999);
         assert!(not_found.is_none());
@@ -395,7 +437,7 @@ mod tests {
     #[test]
     fn test_player_by_hero_entity_mut() {
         let mut state = GameState::new();
-        
+
         let player = BgPlayer {
             entity_id: 2,
             hero_entity_id: Some(100),
@@ -403,13 +445,13 @@ mod tests {
             ..Default::default()
         };
         state.add_player(player);
-        
+
         // Modify player through mutable reference
         if let Some(p) = state.player_by_hero_entity_mut(100) {
             p.set_damage(15);
             p.set_armor(5);
         }
-        
+
         // Verify changes
         let player = state.player_by_hero_entity(100).unwrap();
         assert_eq!(player.damage, 15);
@@ -420,20 +462,20 @@ mod tests {
     #[test]
     fn test_player_by_entity_mut() {
         let mut state = GameState::new();
-        
+
         let player = BgPlayer {
             entity_id: 2,
             name: "Player1".to_string(),
             ..Default::default()
         };
         state.add_player(player);
-        
+
         // Find and modify by player entity ID
         if let Some(p) = state.player_by_entity_mut(2) {
             p.hero_entity_id = Some(100);
             p.hero_card_id = Some("TB_BaconShop_Hero_01".to_string());
         }
-        
+
         // Verify changes
         let player = state.player_by_entity_mut(2).unwrap();
         assert_eq!(player.hero_entity_id, Some(100));
