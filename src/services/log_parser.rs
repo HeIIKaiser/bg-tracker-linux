@@ -156,8 +156,17 @@ impl LogParser {
     pub fn parse_line(&mut self, line: &str) -> Option<LogEvent> {
         let line = line.trim();
 
-        // Skip empty lines and non-PowerTaskList lines
-        if line.is_empty() || !line.contains("PowerTaskList") {
+        // Skip empty lines and non-Power lines
+        // We parse both GameState.DebugPrintPower and PowerTaskList.DebugPrintPower
+        // GameState contains the "source of truth", PowerTaskList contains duplicates
+        if line.is_empty() {
+            return None;
+        }
+
+        let is_game_state = line.contains("GameState.DebugPrintPower");
+        let is_power_task_list = line.contains("PowerTaskList.DebugPrintPower");
+
+        if !is_game_state && !is_power_task_list {
             return None;
         }
 
@@ -215,18 +224,25 @@ impl LogParser {
     }
 
     fn extract_content(line: &str) -> Option<&str> {
-        // PowerTaskList lines look like:
+        // Power log lines look like:
         // D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     TAG_CHANGE Entity=...
-        // Note: There are typically 4 leading spaces after " - " that we need to trim
-        if let Some(idx) = line.find("PowerTaskList") {
-            // Find the content after the method call
-            if let Some(dash_idx) = line[idx..].find(" - ") {
-                let content = &line[idx + dash_idx + 3..];
-                return Some(content.trim_start());
-            }
-            if let Some(paren_idx) = line[idx..].find(") ") {
-                let content = &line[idx + paren_idx + 2..];
-                return Some(content.trim_start());
+        // D 12:34:56.7890123 GameState.DebugPrintPower() -     TAG_CHANGE Entity=...
+        // Note: There are typically leading spaces after " - " that we need to trim
+
+        // Try GameState first (primary source), then PowerTaskList
+        let prefixes = ["GameState.DebugPrintPower", "PowerTaskList.DebugPrintPower"];
+
+        for prefix in prefixes {
+            if let Some(idx) = line.find(prefix) {
+                // Find the content after the method call
+                if let Some(dash_idx) = line[idx..].find(" - ") {
+                    let content = &line[idx + dash_idx + 3..];
+                    return Some(content.trim_start());
+                }
+                if let Some(paren_idx) = line[idx..].find(") ") {
+                    let content = &line[idx + paren_idx + 2..];
+                    return Some(content.trim_start());
+                }
             }
         }
         None
