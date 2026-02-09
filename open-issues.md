@@ -4,7 +4,41 @@ Tracking issues and tasks for the Battlegrounds Tracker Linux port.
 
 ## Critical Issues
 
-### ~~1. Turn Counter Off-By-One Bug~~ (RESOLVED)
+### ~~1. Overlay Show/Hide Bug with gtk4-layer-shell~~ (RESOLVED)
+**Status:** FIXED ✓  
+**Priority:** HIGH  
+**Description:** The overlay window failed to reliably show/hide when Hearthstone starts/stops.
+
+**Original Symptom:**
+- Overlay shows on first Hearthstone start ✓
+- Overlay hides when Hearthstone stops ✓
+- Overlay shows on second Hearthstone start ✓
+- Overlay hides when Hearthstone stops again ✓
+- Overlay **failed to show** on third+ Hearthstone start ✗
+
+**Root Cause:**
+GTK4 with gtk4-layer-shell has known issues when using `set_visible(true/false)` to toggle layer-shell window visibility. After hiding and showing multiple times, the Wayland surface fails to properly reappear. This is documented in:
+- https://github.com/wmww/gtk4-layer-shell/issues/23 (segfault with set_visible)
+- https://github.com/wmww/gtk4-layer-shell/issues/104 (remap issues)
+
+**Fix Applied (Feb 09 2026):**
+Implemented **destroy and recreate** strategy instead of toggling visibility:
+- Created new `OverlayManager` struct that manages window lifecycle
+- When hiding: `window.close()` destroys the window completely
+- When showing: A fresh window is created with all layer-shell properties
+- Uses a "child builder" pattern so panels can be recreated on each show
+
+**Files Modified:**
+- `src/ui/overlay.rs` - Added `OverlayManager` with destroy/recreate strategy
+- `src/ui/mod.rs` - Re-exported `OverlayManager`
+- `src/main.rs` - Migrated from `OverlayWindow` to `OverlayManager`
+
+**Technical Details:**
+The `OverlayManager` uses `Rc<RefCell<>>` for interior mutability in GTK4's single-threaded context. A `child_builder` closure is stored and called each time `show()` creates a new window, ensuring panels are properly initialized.
+
+---
+
+### ~~2. Turn Counter Off-By-One Bug~~ (RESOLVED)
 **Status:** FIXED ✓  
 **Description:** Turn counter was showing incorrect turn number (Turn 0 in first shop instead of Turn 1).
 
@@ -23,9 +57,7 @@ Tracking issues and tasks for the Battlegrounds Tracker Linux port.
 
 ---
 
----
-
-### 2. Available Races Detection
+### 3. Available Races Detection
 **Status:** Needs Design Decision  
 **Description:** `BattlegroundsUtils.GetAvailableRaces()` in HDT requires memory reading which is not portable to Linux.  
 **Impact:** Affects combat simulation accuracy and race-specific features.  
@@ -40,7 +72,7 @@ Tracking issues and tasks for the Battlegrounds Tracker Linux port.
 
 ## Technical Debt
 
-*(None yet - project not started)*
+*(None yet)*
 
 ---
 

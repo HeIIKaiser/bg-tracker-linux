@@ -14,6 +14,6 @@ pub mod viewmodel;
 
 // Re-export main types
 pub use app::BgTrackerApp;
-pub use overlay::OverlayWindow;
+pub use overlay::{OverlayManager, OverlayWindow};
 pub use panel::{Panel, PanelContainer};
 pub use viewmodel::{GameViewModel, UiMessage};

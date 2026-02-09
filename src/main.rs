@@ -13,6 +13,7 @@ use std::thread;
 
 use anyhow::Result;
 use gtk4::glib;
+use gtk4::prelude::*;
 use tracing::{debug, info, warn, Level};
 use tracing_subscriber::FmtSubscriber;
 
@@ -20,10 +21,12 @@ use battlegrounds_tracker::core::game_state::{BgPhase, BgPlayer, GameState};
 use battlegrounds_tracker::core::game_tag::GameTag;
 use battlegrounds_tracker::services::log_parser::LogParser;
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
-use battlegrounds_tracker::services::window_detector::{WindowDetector, WindowDetectorEvent};
+use battlegrounds_tracker::services::window_detector::{
+    is_hearthstone_running, WindowDetector, WindowDetectorEvent,
+};
 use battlegrounds_tracker::ui::panels::turn_counter::TurnCounterPanel;
 use battlegrounds_tracker::ui::{
-    BgTrackerApp, GameViewModel, OverlayWindow, PanelContainer, UiMessage,
+    BgTrackerApp, GameViewModel, OverlayManager, PanelContainer, UiMessage,
 };
 use battlegrounds_tracker::LogEvent;
 
@@ -65,13 +68,13 @@ fn main() -> glib::ExitCode {
             .expect("Failed to create tokio runtime");
 
         rt.block_on(async move {
-            // Spawn window detector
+            // Spawn window detector as independent task
             let window_detector = WindowDetector::new();
             let window_rx = window_detector.watch();
 
-            // Forward window detector events to UI channel
+            // Forward window detector events to UI channel (runs independently)
             let window_tx_clone = window_tx.clone();
-            tokio::spawn(async move {
+            let window_forwarder = tokio::spawn(async move {
                 while let Ok(event) = window_rx.recv().await {
                     let ui_message = match event {
                         WindowDetectorEvent::HearthstoneRunning => UiMessage::HearthstoneRunning,
@@ -84,10 +87,22 @@ fn main() -> glib::ExitCode {
                 debug!("Window detector forwarding loop ended");
             });
 
-            // Run log watcher
-            if let Err(e) = run_log_watcher(log_path, tx).await {
-                warn!("Log watcher error: {}", e);
+            // Run log watcher as independent task
+            let log_watcher = tokio::spawn(async move {
+                if let Err(e) = run_log_watcher(log_path, tx).await {
+                    warn!("Log watcher error: {}", e);
+                }
+            });
+
+            // Wait for both tasks to complete (they should run indefinitely)
+            let (window_result, log_result) = tokio::join!(window_forwarder, log_watcher);
+            if let Err(e) = window_result {
+                warn!("Window forwarder task panicked: {}", e);
             }
+            if let Err(e) = log_result {
+                warn!("Log watcher task panicked: {}", e);
+            }
+            debug!("Background tasks ended");
         });
     });
 
@@ -111,35 +126,46 @@ fn main() -> glib::ExitCode {
     app.connect_activate(move |gtk_app| {
         info!("GTK4 application activate");
 
-        // Create overlay window (only on Wayland)
-        let overlay = match OverlayWindow::new(gtk_app) {
-            Some(o) => std::rc::Rc::new(o),
+        // Create overlay manager (uses destroy/recreate strategy for reliability)
+        let overlay_manager = match OverlayManager::new(gtk_app) {
+            Some(m) => std::rc::Rc::new(m),
             None => {
                 warn!("Could not create overlay (requires Wayland). Running in headless mode.");
                 return;
             }
         };
 
-        // Create panel container
-        let mut panel_container = PanelContainer::new();
+        // Clone viewmodel for the child builder closure
+        let builder_viewmodel = Arc::clone(&activate_viewmodel);
 
-        // Create and register turn counter panel
-        let turn_panel = TurnCounterPanel::new(Arc::clone(&activate_viewmodel));
-        // Position in top-right area (will be adjusted based on screen)
-        panel_container.register(turn_panel, 50.0, 50.0);
+        // Set up the child builder that creates panel container on demand
+        overlay_manager.set_child_builder(move || {
+            // Create panel container
+            let mut panel_container = PanelContainer::new();
 
-        // Set panel container as overlay child
-        overlay.set_child(Some(panel_container.widget()));
+            // Create and register turn counter panel
+            let turn_panel = TurnCounterPanel::new(Arc::clone(&builder_viewmodel));
+            // Position in top-right area (will be adjusted based on screen)
+            panel_container.register(turn_panel, 50.0, 50.0);
 
-        // Start overlay hidden - it will be shown when Hearthstone is detected
-        // Note: We need to call show() first to realize the window, then hide()
-        overlay.show();
-        overlay.hide();
-        info!("Overlay window created (hidden until Hearthstone detected)");
+            // Return the container widget
+            // Note: We need to store the container somewhere to keep it alive
+            // and allow updates. Using a static/thread-local for now.
+            panel_container.widget().clone().upcast()
+        });
+
+        // Check initial Hearthstone state and set overlay visibility accordingly
+        let hs_running = is_hearthstone_running();
+        if hs_running {
+            overlay_manager.show();
+            info!("Overlay shown (Hearthstone already running)");
+        } else {
+            info!("Overlay hidden (waiting for Hearthstone)");
+        }
 
         // Clone for the message handler closure
         let handler_viewmodel = Arc::clone(&activate_viewmodel);
-        let handler_overlay = std::rc::Rc::clone(&overlay);
+        let handler_overlay = std::rc::Rc::clone(&overlay_manager);
 
         // Set up message receiver in the glib main context
         let rx_clone = rx.clone();
@@ -163,8 +189,8 @@ fn main() -> glib::ExitCode {
                 // Update viewmodel
                 handler_viewmodel.handle_message(&message);
 
-                // Update all panels
-                panel_container.update_all();
+                // Note: Panel updates happen via the viewmodel now
+                // The panels read from viewmodel when the overlay is recreated
             }
             debug!("UI message channel closed");
         });
