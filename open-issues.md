@@ -5,7 +5,7 @@ Tracking issues and tasks for the Battlegrounds Tracker Linux port.
 ## Critical Issues
 
 ### ~~1. Overlay Show/Hide Bug with gtk4-layer-shell~~ (RESOLVED)
-**Status:** FIXED ✓  
+**Status:** FIXED ✓ (Verified Feb 09 2026)  
 **Priority:** HIGH  
 **Description:** The overlay window failed to reliably show/hide when Hearthstone starts/stops.
 
@@ -28,13 +28,17 @@ Implemented **destroy and recreate** strategy instead of toggling visibility:
 - When showing: A fresh window is created with all layer-shell properties
 - Uses a "child builder" pattern so panels can be recreated on each show
 
+**Additional Fix:** GTK4 apps quit when all windows close. Added `Application::hold()` to keep the app alive when overlay is hidden.
+
 **Files Modified:**
 - `src/ui/overlay.rs` - Added `OverlayManager` with destroy/recreate strategy
 - `src/ui/mod.rs` - Re-exported `OverlayManager`
-- `src/main.rs` - Migrated from `OverlayWindow` to `OverlayManager`
+- `src/main.rs` - Migrated from `OverlayWindow` to `OverlayManager`, added hold guard
 
 **Technical Details:**
 The `OverlayManager` uses `Rc<RefCell<>>` for interior mutability in GTK4's single-threaded context. A `child_builder` closure is stored and called each time `show()` creates a new window, ensuring panels are properly initialized.
+
+**Verification:** Tested by starting/stopping Hearthstone 3+ times. Overlay reliably appears each time.
 
 ---
 
@@ -67,6 +71,25 @@ The `OverlayManager` uses `Rc<RefCell<>>` for interior mutability in GTK4's sing
 3. Default to all races (less accurate simulations)
 
 **Decision:** TBD - discuss with user before implementation
+
+---
+
+### 4. Overlay Appears on Wrong Monitor (Multi-Monitor)
+**Status:** Observed, Low Priority  
+**Priority:** LOW  
+**Description:** On multi-monitor setups, the overlay sometimes appears on the secondary monitor instead of the primary/game monitor.
+
+**Observation (Feb 09 2026):**
+- During testing, overlay occasionally appeared on the 2nd screen
+- Root cause not yet identified
+- gtk4-layer-shell anchors to all edges but doesn't specify which monitor
+
+**Potential Solutions:**
+1. Use `set_monitor()` from gtk4-layer-shell to target specific monitor
+2. Detect which monitor Hearthstone is running on and target that
+3. Add user configuration for preferred monitor
+
+**Decision:** Defer until core functionality is complete. May need user testing to understand the pattern.
 
 ---
 
