@@ -1,0 +1,137 @@
+//! ViewModel infrastructure for cross-thread UI updates.
+//!
+//! Provides a message-based system for updating the UI from the
+//! background log processing thread.
+
+use async_channel::{Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+/// Messages sent from the log processing thread to update the UI.
+#[derive(Debug, Clone)]
+pub enum UiMessage {
+    /// Turn number has changed.
+    TurnChanged(u32),
+    /// A new game has started.
+    GameStarted,
+    /// The current game has ended.
+    GameEnded,
+    /// Hero selection phase started with hero choices.
+    HeroSelectionStarted,
+    /// Combat phase started.
+    CombatStarted,
+    /// Recruit phase started.
+    RecruitStarted,
+}
+
+/// Shared game state for UI display.
+///
+/// Uses atomic operations for thread-safe access without locks.
+#[derive(Debug)]
+pub struct GameViewModel {
+    /// Current turn number (0 if no game active).
+    turn: AtomicU32,
+    /// Whether a game is currently active.
+    is_game_active: AtomicBool,
+}
+
+impl GameViewModel {
+    /// Create a new game view model.
+    pub fn new() -> Self {
+        Self {
+            turn: AtomicU32::new(0),
+            is_game_active: AtomicBool::new(false),
+        }
+    }
+
+    /// Get the current turn number.
+    pub fn turn(&self) -> u32 {
+        self.turn.load(Ordering::Relaxed)
+    }
+
+    /// Set the current turn number.
+    pub fn set_turn(&self, turn: u32) {
+        self.turn.store(turn, Ordering::Relaxed);
+    }
+
+    /// Check if a game is currently active.
+    pub fn is_game_active(&self) -> bool {
+        self.is_game_active.load(Ordering::Relaxed)
+    }
+
+    /// Set the game active state.
+    pub fn set_game_active(&self, active: bool) {
+        self.is_game_active.store(active, Ordering::Relaxed);
+    }
+
+    /// Process a UI message and update state accordingly.
+    pub fn handle_message(&self, message: &UiMessage) {
+        match message {
+            UiMessage::TurnChanged(turn) => {
+                self.set_turn(*turn);
+            }
+            UiMessage::GameStarted => {
+                self.set_game_active(true);
+                self.set_turn(0);
+            }
+            UiMessage::GameEnded => {
+                self.set_game_active(false);
+            }
+            UiMessage::HeroSelectionStarted
+            | UiMessage::CombatStarted
+            | UiMessage::RecruitStarted => {
+                // Phase changes don't affect current state fields
+                // Future: Could track current phase here
+            }
+        }
+    }
+}
+
+impl Default for GameViewModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Create an async channel for sending UI messages from background threads.
+///
+/// Returns a tuple of (Sender, Receiver) where:
+/// - Sender can be cloned and sent to background threads
+/// - Receiver should be consumed in the glib main context using spawn_future_local
+pub fn create_ui_channel() -> (Sender<UiMessage>, Receiver<UiMessage>) {
+    async_channel::unbounded()
+}
+
+/// Handle for sending UI messages from background threads.
+#[derive(Clone)]
+pub struct UiSender {
+    sender: Sender<UiMessage>,
+}
+
+impl UiSender {
+    /// Create a new UI sender from an async-channel Sender.
+    pub fn new(sender: Sender<UiMessage>) -> Self {
+        Self { sender }
+    }
+
+    /// Send a UI message.
+    ///
+    /// Returns an error if the receiver has been dropped.
+    pub fn send(&self, message: UiMessage) -> Result<(), async_channel::SendError<UiMessage>> {
+        self.sender.send_blocking(message)
+    }
+
+    /// Send a turn changed message.
+    pub fn send_turn_changed(&self, turn: u32) -> Result<(), async_channel::SendError<UiMessage>> {
+        self.send(UiMessage::TurnChanged(turn))
+    }
+
+    /// Send a game started message.
+    pub fn send_game_started(&self) -> Result<(), async_channel::SendError<UiMessage>> {
+        self.send(UiMessage::GameStarted)
+    }
+
+    /// Send a game ended message.
+    pub fn send_game_ended(&self) -> Result<(), async_channel::SendError<UiMessage>> {
+        self.send(UiMessage::GameEnded)
+    }
+}

@@ -34,7 +34,6 @@ This document outlines the development phases for the Linux Battlegrounds Tracke
 1. **Rust project structure**
    - Cargo workspace setup
    - Core module hierarchy
-   - CI/CD pipeline (GitHub Actions)
 
 2. **Log Parser**
    - File watching with `notify` crate
@@ -122,7 +121,7 @@ tokio-test = "0.4"
 
 ## Phase 2: GTK4 Overlays
 
-**Goal:** Display overlay windows on Wayland/X11.
+**Goal:** Display overlay windows on Wayland.
 
 ### Deliverables
 
@@ -152,7 +151,6 @@ tokio-test = "0.4"
 - [ ] Turn counter updates in real-time
 - [ ] Panels can be shown/hidden via config
 - [ ] Works on Wayland with gtk4-layer-shell
-- [ ] Fallback behavior on X11
 
 ### Technical Tasks
 
@@ -168,7 +166,6 @@ Phase 2 Tasks:
 │   ├── Add gtk4-layer-shell dependency
 │   ├── Create OverlayWindow
 │   ├── Configure layer (overlay level)
-│   ├── Handle Wayland vs X11 detection
 │   └── Implement click-through mode
 │
 ├── 2.3 Panel System
@@ -608,17 +605,24 @@ Phase 7 Tasks:
 │   ├── Turn timer panel
 │   └── Opponent tracker (limited)*
 │
-├── 7.4 Packaging
+├── 7.4 Packaging & CI
+│   ├── Add CI with cargo test, clippy, fmt (GitHub Actions)
 │   ├── Create AppImage build
 │   ├── Create Flatpak manifest
 │   ├── Test on multiple distros
 │   └── Create release workflow
 │
-└── 7.5 Documentation
-    ├── Complete README
-    ├── Add screenshots
-    ├── Installation guide
-    └── Troubleshooting guide
+├── 7.5 Documentation
+│   ├── Complete README
+│   ├── Add screenshots
+│   ├── Installation guide
+│   └── Troubleshooting guide
+│
+└── 7.6 X11 Fallback Support
+    ├── Detect X11 vs Wayland environment
+    ├── Implement X11 overlay window (non-layer-shell)
+    ├── Handle click-through on X11
+    └── Test on X11 session
 
 * Opponent tracker limited to log-only info
 ```

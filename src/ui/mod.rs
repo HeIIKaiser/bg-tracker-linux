@@ -1,0 +1,19 @@
+//! GTK4 UI module for the Battlegrounds Tracker overlay system.
+//!
+//! This module provides:
+//! - GTK4 application shell with GtkApplication lifecycle
+//! - Wayland overlay window using gtk4-layer-shell
+//! - Panel system for organizing UI components
+//! - ViewModel infrastructure for cross-thread UI updates
+
+pub mod app;
+pub mod overlay;
+pub mod panel;
+pub mod panels;
+pub mod viewmodel;
+
+// Re-export main types
+pub use app::BgTrackerApp;
+pub use overlay::OverlayWindow;
+pub use panel::{Panel, PanelContainer};
+pub use viewmodel::{GameViewModel, UiMessage};
