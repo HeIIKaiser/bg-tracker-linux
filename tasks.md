@@ -74,6 +74,13 @@
   - test_player_by_entity_mut
 
 ## Completed (Feb 09 2026)
+- Fixed turn counter showing wrong value (showed raw TURN tag instead of BG turns)
+  - Added `bg_turn` field to GameState for Battlegrounds-specific turn counting
+  - Hearthstone TURN tag counts each phase (recruit+combat) separately
+  - BG turn now increments only when entering recruit phase (after hero selection or combat)
+  - Turn 1 = first recruit, Turn 2 = after first combat, etc. (matches in-game display)
+  - Added `increment_bg_turn()` method and unit test `test_bg_turn_increment`
+  - Total 68 tests now (55 unit + 13 integration)
 - Fixed GameEntity TAG_CHANGE parsing (regex and unwrap_or(1))
   - Updated regex to match `Entity=GameEntity` (not just numeric or [bracket] entities)
   - Added unwrap_or(1) to map GameEntity to entity_id 1

@@ -4,7 +4,25 @@ Tracking issues and tasks for the Battlegrounds Tracker Linux port.
 
 ## Critical Issues
 
-### 1. Available Races Detection
+### 1. Turn Counter Off-By-One Bug
+**Status:** Awaiting Testing  
+**Description:** Turn counter shows incorrect turn number. User reports:
+- First shopping phase shows Turn 0 (should be Turn 1)
+- First combat phase switches to Turn 1 (should still show Turn 1)
+- Second shopping phase shows Turn 1 (should be Turn 2)
+
+**Root Cause:** Under investigation. Enhanced debug logging has been added to track:
+- `Step` tag changes and phase transitions
+- `CurrentPlayer` changes and when they trigger turn increments
+- `BoardVisualState` changes and phase detection
+
+**Next Steps:** User needs to test with enhanced logging and share console output to identify where the turn increment logic is failing.
+
+**Files Modified:** `src/main.rs` (added diagnostic logging around phase transitions)
+
+---
+
+### 2. Available Races Detection
 **Status:** Needs Design Decision  
 **Description:** `BattlegroundsUtils.GetAvailableRaces()` in HDT requires memory reading which is not portable to Linux.  
 **Impact:** Affects combat simulation accuracy and race-specific features.  
