@@ -180,7 +180,7 @@ Detect when Hearthstone is running/focused to show/hide overlay appropriately.
   - 6 unit tests with mock /proc filesystem
   - All tests passing (100 total tests)
 
-### 2.6 Pin Overlay to Window (IN PROGRESS)
+### 2.6 Pin Overlay to Window (COMPLETE)
 Position overlay over Hearthstone window instead of full-screen.
 
 **OpenSpec Change:** `pin-overlay-to-window`
@@ -190,7 +190,15 @@ Position overlay over Hearthstone window instead of full-screen.
 - [x] Task 3.1-3.5: Geometry events - WindowGeometry struct, GeometryChanged/Lost events
 - [x] Task 4.1-4.4: Overlay positioning - margins-based positioning, update_geometry()
 - [x] Task 5.1-5.4: Integration - UiMessage variants, main.rs wiring, logging
-- [ ] Task 6.1-6.6: Testing and documentation
+- [x] Task 6.1-6.6: Testing and documentation
+
+**Verified (Feb 10 2026):**
+- Overlay appears when Hearthstone detected
+- Positions correctly at top-left corner of game window
+- Moves with Hearthstone window when repositioned
+- Works correctly on both monitors (multi-monitor support)
+- Turn counter visible and click-through
+- 107 tests passing, clippy clean
 
 ### Commits
 - 5cb702b: feat(ui): implement GTK4 overlay system (Tasks 1-6)
