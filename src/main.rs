@@ -253,8 +253,9 @@ fn main() -> glib::ExitCode {
                 // Update viewmodel
                 handler_viewmodel.handle_message(&message);
 
-                // Note: Panel updates happen via the viewmodel now
-                // The panels read from viewmodel when the overlay is recreated
+                // Note: Panels use a periodic timer to sync with the viewmodel.
+                // This approach handles overlay recreation gracefully since each
+                // panel instance creates its own timer on construction.
             }
             debug!("UI message channel closed");
         });
@@ -660,10 +661,7 @@ fn handle_event(state: &mut GameState, event: LogEvent, ui_tx: &async_channel::S
         }
 
         LogEvent::HeroChoicesAvailable { choices } => {
-            info!(
-                "=== HERO CHOICES AVAILABLE ({} heroes) ===",
-                choices.len()
-            );
+            info!("=== HERO CHOICES AVAILABLE ({} heroes) ===", choices.len());
             for choice in &choices {
                 info!(
                     "  - {} (entity={}, card_id={})",
@@ -675,10 +673,7 @@ fn handle_event(state: &mut GameState, event: LogEvent, ui_tx: &async_channel::S
         }
 
         LogEvent::HeroSelected { entity_id, card_id } => {
-            info!(
-                "=== HERO SELECTED: {} (entity={}) ===",
-                card_id, entity_id
-            );
+            info!("=== HERO SELECTED: {} (entity={}) ===", card_id, entity_id);
             // TODO: Wire to UI via UiMessage::HeroSelected
         }
 

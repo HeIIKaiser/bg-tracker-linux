@@ -95,7 +95,35 @@ The `OverlayManager` uses `Rc<RefCell<>>` for interior mutability in GTK4's sing
 
 ## Technical Debt
 
-*(None yet)*
+### ~~6. Turn Counter Stays at 0 After Overlay Recreation~~ (RESOLVED)
+**Status:** FIXED  
+**Priority:** HIGH  
+**Discovered:** Feb 10 2026  
+**Fixed:** Feb 10 2026  
+**Description:** Since the "pin overlay to window" feature was implemented, the turn counter always shows "Turn: 0" even during active games.
+
+**Root Cause:**
+The `OverlayManager` uses a **destroy and recreate** strategy for reliability with gtk4-layer-shell. When geometry changes, it calls `recreate_with_current_geometry()` which creates fresh panel widgets. The problem was that `TurnCounterPanel::new()` initialized the label with "Turn: 0" and the `update()` method was never called after panel creation.
+
+**Fix Applied:**
+Implemented a self-updating timer pattern in `TurnCounterPanel`:
+1. Panel now initializes with the current turn from viewmodel (not hardcoded 0)
+2. A `glib::timeout_add_local()` timer runs every 250ms to sync with viewmodel
+3. Uses weak reference (`container.downgrade()`) to detect when widget is destroyed
+4. Timer automatically stops when the panel is removed from widget tree
+
+**Files Modified:**
+- `src/ui/panels/turn_counter.rs` - Added periodic timer for viewmodel sync
+- `src/main.rs` - Updated comment about panel update mechanism
+
+**Technical Details:**
+The timer pattern is robust because:
+- Uses weak references to avoid preventing widget destruction
+- Checks `parent().is_none()` as secondary destruction detection
+- Only updates label when turn actually changes (avoids unnecessary redraws)
+- Self-contained - no changes needed to OverlayManager or message handling
+
+---
 
 ---
 
