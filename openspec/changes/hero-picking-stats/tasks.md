@@ -48,22 +48,22 @@
 
 ## 7. Hero Detection in Log Parser
 
-- [ ] 7.1 Add HeroSelectionStarted event to GameEvent enum
-- [ ] 7.2 Add HeroChoicesAvailable event with Vec<HeroChoice>
-- [ ] 7.3 Add HeroSelectionComplete event with chosen hero
-- [ ] 7.4 Implement hero entity detection during BEGIN_MULLIGAN phase
-- [ ] 7.5 Implement CARDTYPE=HERO filtering for FULL_ENTITY events
-- [ ] 7.6 Implement hero reroll detection
-- [ ] 7.7 Add integration tests using fixture logs with hero selection
+- [x] 7.1 Add HeroSelectionStarted event to GameEvent enum
+- [x] 7.2 Add HeroChoicesAvailable event with Vec<HeroChoice>
+- [x] 7.3 Add HeroSelectionComplete event with chosen hero (HeroSelected)
+- [x] 7.4 Implement hero entity detection during BEGIN_MULLIGAN phase
+- [x] 7.5 Parse GameState.DebugPrintEntityChoices() for hero choices
+- [x] 7.6 Parse GameState.SendChoices() for hero selection
+- [x] 7.7 Add unit and integration tests for hero detection (9 unit + 3 integration)
 
 ## 8. HeroPickingViewModel
 
-- [ ] 8.1 Create `src/viewmodels/hero_picking.rs` with HeroPickingViewModel struct
-- [ ] 8.2 Define HeroChoice struct (entity_id, card_id, dbf_id, name)
-- [ ] 8.3 Define HeroStats struct (tier, avg_placement, pick_rate)
-- [ ] 8.4 Implement state update methods (set_choices, set_stats, clear)
-- [ ] 8.5 Implement sorting by average placement
-- [ ] 8.6 Add unit tests for viewmodel state transitions
+- [x] 8.1 Create `src/ui/hero_picking_viewmodel.rs` with HeroPickingViewModel struct
+- [x] 8.2 Define HeroChoiceDisplay struct (entity_id, card_id, dbf_id, name)
+- [x] 8.3 Define HeroStatsDisplay struct (tier, avg_placement, pick_rate, tier_letter, css_class)
+- [x] 8.4 Implement state update methods (set_choices, set_stats, clear, resolve_dbf_ids)
+- [x] 8.5 Implement sorting by average placement and tier
+- [x] 8.6 Add unit tests for viewmodel state transitions (16 unit tests)
 
 ## 9. HeroPickingPanel UI
 

@@ -212,42 +212,41 @@ Position overlay over Hearthstone window instead of full-screen.
 
 **Goal:** Fetch and display HSReplay/Tier7 statistics for hero, quest, and trinket picking.
 
-### 3.1 HTTP Client Setup
-- [ ] Add reqwest dependency with json feature
-- [ ] Create base HTTP client with retry logic
-- [ ] Implement rate limiting
-- [ ] Add request/response logging
+**OpenSpec Change:** `hero-picking-stats`
 
-### 3.2 HSReplay Client
-- [ ] Implement API key authentication
-- [ ] Create OAuth flow (optional, for premium)
-- [ ] Test with real API
+### Groups 1-7: API Infrastructure (COMPLETE - Feb 10 2026)
+- [x] HTTP client with retry logic and caching
+- [x] OAuth token management for HSReplay
+- [x] Trial token support for non-premium users
+- [x] HSReplay/Tier7 API client (get_hero_pick_stats, get_hero_guides)
+- [x] Card database integration (HearthstoneJSON)
+- [x] Hero detection in log parser (HeroChoicesAvailable, HeroSelected events)
 
-### 3.3 Tier7 Client
-- [ ] Implement get_hero_stats()
-- [ ] Implement get_quest_stats()
-- [ ] Implement get_trinket_stats()
-- [ ] Parse JSON responses
-- [ ] Handle available_races parameter (see open-issues.md)
+### Group 8: HeroPickingViewModel (COMPLETE - Feb 10 2026)
+- [x] Create `src/ui/hero_picking_viewmodel.rs`
+- [x] HeroChoiceDisplay struct (entity_id, card_id, dbf_id, name, stats)
+- [x] HeroStatsDisplay struct (tier, avg_placement, pick_rate, tier_letter)
+- [x] State management (set_choices, set_stats, clear, visibility)
+- [x] Sorting by placement and tier
+- [x] 16 unit tests for viewmodel
 
-### 3.4 Hero Picking
-- [ ] Complete HeroPickingViewModel
-- [ ] Implement HeroPickingPanel
-- [ ] Add tier color coding
-- [ ] Add sorting by avg placement
-- [ ] Test with live game
+### Group 9: HeroPickingPanel UI (NEXT)
+- [ ] Create `src/ui/panels/hero_picking.rs` implementing Panel trait
+- [ ] GTK4 widget layout (Grid or ListBox)
+- [ ] Tier color coding (S=gold, A=green, B=blue, C=orange, D=red)
+- [ ] Loading and error state display
+- [ ] CSS styling
 
-### 3.5 Quest Picking
-- [ ] Create QuestPickingViewModel
-- [ ] Create QuestPickingPanel
-- [ ] Detect quest offering phase
-- [ ] Test with live game
+### Group 10: Integration and Wiring
+- [ ] UiMessage variants for hero picking
+- [ ] Wire hero detection events to UI channel
+- [ ] Wire API client initialization
+- [ ] Connect viewmodel to panel
+- [ ] Trigger API call on HeroChoicesAvailable
 
-### 3.6 Trinket Picking
-- [ ] Create TrinketPickingViewModel
-- [ ] Create TrinketPickingPanel
-- [ ] Detect trinket offering phase
-- [ ] Test with live game
+### Group 11: Testing and Documentation
+- [ ] Manual tests with live game
+- [ ] Update documentation
 
 ### Phase 3 Acceptance Criteria
 - [ ] Hero stats display during hero selection
@@ -256,3 +255,6 @@ Position overlay over Hearthstone window instead of full-screen.
 - [ ] Trinket stats display when trinkets offered
 - [ ] Graceful handling of API errors
 - [ ] Caching for repeated requests
+
+### Test Count
+- 139 tests total (123 unit + 16 integration)
