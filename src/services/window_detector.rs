@@ -2,6 +2,8 @@
 //!
 //! Scans `/proc/*/cmdline` to find Wine/Proton processes running Hearthstone.exe
 //! and emits state change events to control overlay visibility.
+//!
+//! Also tracks window geometry via X11/XWayland for overlay positioning.
 
 use std::fs;
 use std::time::Duration;
@@ -9,6 +11,8 @@ use std::time::Duration;
 use async_channel::{Receiver, Sender};
 use tokio::time;
 use tracing::{debug, info, trace, warn};
+
+use crate::services::x11_geometry::{WindowGeometry, find_hearthstone_geometry};
 
 /// State of Hearthstone process detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +30,10 @@ pub enum WindowDetectorEvent {
     HearthstoneRunning,
     /// Hearthstone process stopped.
     HearthstoneStopped,
+    /// Hearthstone window geometry changed (includes initial detection).
+    GeometryChanged(WindowGeometry),
+    /// Hearthstone window geometry lost (window closed but process may still run).
+    GeometryLost,
 }
 
 /// Default polling interval for process detection (2 seconds).
@@ -69,18 +77,43 @@ impl WindowDetector {
     /// Internal detection loop that polls for Hearthstone process.
     async fn run_detection_loop(tx: Sender<WindowDetectorEvent>, interval: Duration) {
         let mut current_state = HearthstoneState::Stopped;
+        let mut current_geometry: Option<WindowGeometry> = None;
 
         // Initial check
         let initial_running = is_hearthstone_running();
         if initial_running {
             current_state = HearthstoneState::Running;
             info!("Initial state: Hearthstone is running");
-            if tx.send(WindowDetectorEvent::HearthstoneRunning).await.is_err() {
+            if tx
+                .send(WindowDetectorEvent::HearthstoneRunning)
+                .await
+                .is_err()
+            {
                 return; // Receiver dropped
+            }
+
+            // Try to get initial geometry
+            if let Some(geometry) = find_hearthstone_geometry() {
+                info!(
+                    "Initial geometry: x={}, y={}, {}x{}",
+                    geometry.x, geometry.y, geometry.width, geometry.height
+                );
+                current_geometry = Some(geometry);
+                if tx
+                    .send(WindowDetectorEvent::GeometryChanged(geometry))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
             }
         } else {
             info!("Initial state: Hearthstone is not running");
-            if tx.send(WindowDetectorEvent::HearthstoneStopped).await.is_err() {
+            if tx
+                .send(WindowDetectorEvent::HearthstoneStopped)
+                .await
+                .is_err()
+            {
                 return;
             }
         }
@@ -99,7 +132,7 @@ impl WindowDetector {
                 HearthstoneState::Stopped
             };
 
-            // Only emit event on state change
+            // Handle process state change
             if new_state != current_state {
                 let event = match new_state {
                     HearthstoneState::Running => {
@@ -108,6 +141,14 @@ impl WindowDetector {
                     }
                     HearthstoneState::Stopped => {
                         info!("Hearthstone stopped");
+                        // Clear geometry when process stops
+                        if current_geometry.is_some() {
+                            current_geometry = None;
+                            // Send GeometryLost before HearthstoneStopped
+                            if tx.send(WindowDetectorEvent::GeometryLost).await.is_err() {
+                                break;
+                            }
+                        }
                         WindowDetectorEvent::HearthstoneStopped
                     }
                 };
@@ -119,6 +160,54 @@ impl WindowDetector {
                 current_state = new_state;
             } else {
                 trace!("Hearthstone state unchanged: {:?}", current_state);
+            }
+
+            // Check geometry if Hearthstone is running
+            if current_state == HearthstoneState::Running {
+                let new_geometry = find_hearthstone_geometry();
+
+                match (current_geometry, new_geometry) {
+                    // Geometry appeared
+                    (None, Some(geom)) => {
+                        info!(
+                            "Geometry detected: x={}, y={}, {}x{}",
+                            geom.x, geom.y, geom.width, geom.height
+                        );
+                        current_geometry = Some(geom);
+                        if tx
+                            .send(WindowDetectorEvent::GeometryChanged(geom))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    // Geometry changed
+                    (Some(old), Some(new)) if old != new => {
+                        debug!(
+                            "Geometry changed: x={}, y={}, {}x{}",
+                            new.x, new.y, new.width, new.height
+                        );
+                        current_geometry = Some(new);
+                        if tx
+                            .send(WindowDetectorEvent::GeometryChanged(new))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    // Geometry lost (window closed but process running)
+                    (Some(_), None) => {
+                        debug!("Geometry lost (window closed?)");
+                        current_geometry = None;
+                        if tx.send(WindowDetectorEvent::GeometryLost).await.is_err() {
+                            break;
+                        }
+                    }
+                    // No change
+                    _ => {}
+                }
             }
         }
 
@@ -178,7 +267,7 @@ fn is_hearthstone_running_in_proc(proc_path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::{create_dir_all, File};
+    use std::fs::{File, create_dir_all};
     use std::io::Write;
     use std::path::Path;
     use tempfile::TempDir;
@@ -235,10 +324,7 @@ mod tests {
         // Test with different case
         create_mock_proc(
             temp_dir.path(),
-            &[(
-                "12345",
-                b"C:\\Games\\HEARTHSTONE\\HEARTHSTONE.EXE\0",
-            )],
+            &[("12345", b"C:\\Games\\HEARTHSTONE\\HEARTHSTONE.EXE\0")],
         );
 
         let result = is_hearthstone_running_in_proc(temp_dir.path().to_str().unwrap());
@@ -254,16 +340,13 @@ mod tests {
         create_dir_all(&self_dir).expect("Failed to create self dir");
 
         // Also create a valid PID with Hearthstone
-        create_mock_proc(
-            temp_dir.path(),
-            &[(
-                "99999",
-                b"Hearthstone.exe\0",
-            )],
-        );
+        create_mock_proc(temp_dir.path(), &[("99999", b"Hearthstone.exe\0")]);
 
         let result = is_hearthstone_running_in_proc(temp_dir.path().to_str().unwrap());
-        assert!(result, "Should find Hearthstone while skipping non-PID dirs");
+        assert!(
+            result,
+            "Should find Hearthstone while skipping non-PID dirs"
+        );
     }
 
     #[test]
@@ -286,6 +369,75 @@ mod tests {
         assert_ne!(
             WindowDetectorEvent::HearthstoneRunning,
             WindowDetectorEvent::HearthstoneStopped
+        );
+    }
+
+    #[test]
+    fn test_geometry_changed_event() {
+        let geom = WindowGeometry {
+            x: 100,
+            y: 200,
+            width: 1920,
+            height: 1080,
+        };
+        let event = WindowDetectorEvent::GeometryChanged(geom);
+
+        // Verify the event contains the geometry
+        if let WindowDetectorEvent::GeometryChanged(g) = event {
+            assert_eq!(g.x, 100);
+            assert_eq!(g.y, 200);
+            assert_eq!(g.width, 1920);
+            assert_eq!(g.height, 1080);
+        } else {
+            panic!("Expected GeometryChanged event");
+        }
+    }
+
+    #[test]
+    fn test_geometry_lost_event() {
+        let event = WindowDetectorEvent::GeometryLost;
+        assert_eq!(event, WindowDetectorEvent::GeometryLost);
+    }
+
+    #[test]
+    fn test_geometry_changed_events_equal_with_same_geometry() {
+        let geom1 = WindowGeometry {
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 600,
+        };
+        let geom2 = WindowGeometry {
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 600,
+        };
+
+        assert_eq!(
+            WindowDetectorEvent::GeometryChanged(geom1),
+            WindowDetectorEvent::GeometryChanged(geom2)
+        );
+    }
+
+    #[test]
+    fn test_geometry_changed_events_not_equal_with_different_geometry() {
+        let geom1 = WindowGeometry {
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 600,
+        };
+        let geom2 = WindowGeometry {
+            x: 100,
+            y: 0,
+            width: 800,
+            height: 600,
+        };
+
+        assert_ne!(
+            WindowDetectorEvent::GeometryChanged(geom1),
+            WindowDetectorEvent::GeometryChanged(geom2)
         );
     }
 }

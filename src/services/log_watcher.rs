@@ -82,7 +82,10 @@ impl LogWatcher {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/home".into());
         let fallback = PathBuf::from(home)
             .join(".local/share/Steam/steamapps/compatdata/477160/pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs/Power.log");
-        warn!("No Hearthstone installation found, using fallback: {:?}", fallback);
+        warn!(
+            "No Hearthstone installation found, using fallback: {:?}",
+            fallback
+        );
         fallback
     }
 
@@ -364,10 +367,8 @@ impl LogWatcher {
     }
 
     fn is_relevant_event(event: &Event, target_path: &Path) -> bool {
-        matches!(
-            event.kind,
-            EventKind::Modify(_) | EventKind::Create(_)
-        ) && event.paths.iter().any(|p| p == target_path)
+        matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_))
+            && event.paths.iter().any(|p| p == target_path)
     }
 
     /// Special marker line sent after catchup completes.
@@ -464,11 +465,7 @@ impl LogWatcher {
         Ok(current_pos)
     }
 
-    async fn read_new_lines(
-        path: &Path,
-        start_pos: u64,
-        tx: &mpsc::Sender<String>,
-    ) -> Result<u64> {
+    async fn read_new_lines(path: &Path, start_pos: u64, tx: &mpsc::Sender<String>) -> Result<u64> {
         let file = File::open(path).await?;
         let mut reader = BufReader::new(file);
 
@@ -530,7 +527,11 @@ mod tests {
         let paths = LogWatcher::get_logs_base_paths();
         assert!(!paths.is_empty());
         // Should include Bottles path
-        assert!(paths.iter().any(|p| p.to_string_lossy().contains("bottles")));
+        assert!(
+            paths
+                .iter()
+                .any(|p| p.to_string_lossy().contains("bottles"))
+        );
         // Should include Steam path
         assert!(paths.iter().any(|p| p.to_string_lossy().contains("Steam")));
     }
@@ -555,7 +556,10 @@ mod tests {
         let result = LogWatcher::find_newest_log_folder(logs_dir);
         assert!(result.is_some());
         let newest = result.unwrap();
-        assert_eq!(newest.file_name().unwrap(), "Hearthstone_2026_02_09_13_00_03");
+        assert_eq!(
+            newest.file_name().unwrap(),
+            "Hearthstone_2026_02_09_13_00_03"
+        );
     }
 
     #[test]
@@ -613,22 +617,19 @@ mod tests {
         temp_file.flush().unwrap();
 
         // Check that we receive the new lines
-        let timeout = tokio::time::timeout(
-            tokio::time::Duration::from_secs(2),
-            async {
-                let mut lines = Vec::new();
-                while let Ok(Some(line)) = tokio::time::timeout(
-                    tokio::time::Duration::from_millis(500),
-                    rx.recv()
-                ).await {
-                    lines.push(line);
-                    if lines.len() >= 2 {
-                        break;
-                    }
+        let timeout = tokio::time::timeout(tokio::time::Duration::from_secs(2), async {
+            let mut lines = Vec::new();
+            while let Ok(Some(line)) =
+                tokio::time::timeout(tokio::time::Duration::from_millis(500), rx.recv()).await
+            {
+                lines.push(line);
+                if lines.len() >= 2 {
+                    break;
                 }
-                lines
             }
-        ).await;
+            lines
+        })
+        .await;
 
         assert!(timeout.is_ok());
         let lines = timeout.unwrap();
@@ -645,9 +646,21 @@ mod backtracking_tests {
     #[test]
     fn test_find_latest_game_position_single_game() {
         let mut temp_file = NamedTempFile::new().unwrap();
-        writeln!(temp_file, "D 12:34:56.789 PowerTaskList.DebugPrintPower() - CREATE_GAME").unwrap();
-        writeln!(temp_file, "D 12:34:56.790 PowerTaskList.DebugPrintPower() - GameEntity EntityID=1").unwrap();
-        writeln!(temp_file, "D 12:34:56.791 PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=1 tag=TURN value=1").unwrap();
+        writeln!(
+            temp_file,
+            "D 12:34:56.789 PowerTaskList.DebugPrintPower() - CREATE_GAME"
+        )
+        .unwrap();
+        writeln!(
+            temp_file,
+            "D 12:34:56.790 PowerTaskList.DebugPrintPower() - GameEntity EntityID=1"
+        )
+        .unwrap();
+        writeln!(
+            temp_file,
+            "D 12:34:56.791 PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=1 tag=TURN value=1"
+        )
+        .unwrap();
         temp_file.flush().unwrap();
 
         let result = LogWatcher::find_latest_game_position(temp_file.path());
@@ -661,13 +674,29 @@ mod backtracking_tests {
     fn test_find_latest_game_position_multiple_games() {
         let mut temp_file = NamedTempFile::new().unwrap();
         // First game
-        writeln!(temp_file, "D 12:34:56.789 PowerTaskList.DebugPrintPower() - CREATE_GAME").unwrap();
-        writeln!(temp_file, "D 12:34:56.790 PowerTaskList.DebugPrintPower() - GameEntity EntityID=1").unwrap();
+        writeln!(
+            temp_file,
+            "D 12:34:56.789 PowerTaskList.DebugPrintPower() - CREATE_GAME"
+        )
+        .unwrap();
+        writeln!(
+            temp_file,
+            "D 12:34:56.790 PowerTaskList.DebugPrintPower() - GameEntity EntityID=1"
+        )
+        .unwrap();
         let first_game_end_pos = temp_file.as_file().metadata().unwrap().len();
-        
+
         // Second game (this is the one we should find)
-        writeln!(temp_file, "D 13:00:00.000 PowerTaskList.DebugPrintPower() - CREATE_GAME").unwrap();
-        writeln!(temp_file, "D 13:00:00.001 PowerTaskList.DebugPrintPower() - GameEntity EntityID=1").unwrap();
+        writeln!(
+            temp_file,
+            "D 13:00:00.000 PowerTaskList.DebugPrintPower() - CREATE_GAME"
+        )
+        .unwrap();
+        writeln!(
+            temp_file,
+            "D 13:00:00.001 PowerTaskList.DebugPrintPower() - GameEntity EntityID=1"
+        )
+        .unwrap();
         temp_file.flush().unwrap();
 
         let result = LogWatcher::find_latest_game_position(temp_file.path());
@@ -681,8 +710,16 @@ mod backtracking_tests {
     #[test]
     fn test_find_latest_game_position_no_game() {
         let mut temp_file = NamedTempFile::new().unwrap();
-        writeln!(temp_file, "D 12:34:56.789 PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=1 tag=TURN value=1").unwrap();
-        writeln!(temp_file, "D 12:34:56.790 PowerTaskList.DebugPrintPower() - BLOCK_END").unwrap();
+        writeln!(
+            temp_file,
+            "D 12:34:56.789 PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=1 tag=TURN value=1"
+        )
+        .unwrap();
+        writeln!(
+            temp_file,
+            "D 12:34:56.790 PowerTaskList.DebugPrintPower() - BLOCK_END"
+        )
+        .unwrap();
         temp_file.flush().unwrap();
 
         let result = LogWatcher::find_latest_game_position(temp_file.path());
@@ -702,7 +739,8 @@ mod backtracking_tests {
 
     #[test]
     fn test_find_latest_game_position_nonexistent_file() {
-        let result = LogWatcher::find_latest_game_position(Path::new("/nonexistent/path/Power.log"));
+        let result =
+            LogWatcher::find_latest_game_position(Path::new("/nonexistent/path/Power.log"));
         assert!(result.is_ok());
         assert!(result.unwrap().is_none());
     }
@@ -710,18 +748,26 @@ mod backtracking_tests {
     #[test]
     fn test_find_latest_game_position_large_file() {
         let mut temp_file = NamedTempFile::new().unwrap();
-        
+
         // Write lots of lines before the game (simulate old logs)
         for i in 0..1000 {
             writeln!(temp_file, "D 12:34:56.{:03} PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity={} tag=ZONE value=PLAY", i, i).unwrap();
         }
-        
+
         let create_game_pos = temp_file.as_file().metadata().unwrap().len();
-        
+
         // Write CREATE_GAME near the end
-        writeln!(temp_file, "D 12:35:00.000 PowerTaskList.DebugPrintPower() - CREATE_GAME").unwrap();
-        writeln!(temp_file, "D 12:35:00.001 PowerTaskList.DebugPrintPower() - GameEntity EntityID=1").unwrap();
-        
+        writeln!(
+            temp_file,
+            "D 12:35:00.000 PowerTaskList.DebugPrintPower() - CREATE_GAME"
+        )
+        .unwrap();
+        writeln!(
+            temp_file,
+            "D 12:35:00.001 PowerTaskList.DebugPrintPower() - GameEntity EntityID=1"
+        )
+        .unwrap();
+
         // Write more lines after
         for i in 0..100 {
             writeln!(temp_file, "D 12:35:01.{:03} PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity={} tag=TURN value={}", i, i, i).unwrap();
@@ -740,7 +786,7 @@ mod backtracking_tests {
     fn test_find_pattern_reverse() {
         let haystack = b"hello CREATE_GAME world CREATE_GAME end";
         let needle = b"CREATE_GAME";
-        
+
         let result = LogWatcher::find_pattern_reverse(haystack, needle);
         assert!(result.is_some());
         // Should find the LAST occurrence (at position 24: "hello " = 6, "CREATE_GAME world " = 18, total = 24)
@@ -751,7 +797,7 @@ mod backtracking_tests {
     fn test_find_pattern_reverse_not_found() {
         let haystack = b"hello world";
         let needle = b"CREATE_GAME";
-        
+
         let result = LogWatcher::find_pattern_reverse(haystack, needle);
         assert!(result.is_none());
     }
@@ -760,7 +806,7 @@ mod backtracking_tests {
     fn test_find_pattern_reverse_at_start() {
         let haystack = b"CREATE_GAME some more text";
         let needle = b"CREATE_GAME";
-        
+
         let result = LogWatcher::find_pattern_reverse(haystack, needle);
         assert!(result.is_some());
         assert_eq!(result.unwrap(), 0);
@@ -770,7 +816,7 @@ mod backtracking_tests {
     fn test_find_pattern_reverse_at_end() {
         let haystack = b"some text CREATE_GAME";
         let needle = b"CREATE_GAME";
-        
+
         let result = LogWatcher::find_pattern_reverse(haystack, needle);
         assert!(result.is_some());
         assert_eq!(result.unwrap(), 10);

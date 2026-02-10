@@ -469,9 +469,11 @@ mod tests {
 
         assert!(parser.parse_line("").is_none());
         assert!(parser.parse_line("Some other log line").is_none());
-        assert!(parser
-            .parse_line("D 12:34:56 Zone.ChangeZone() - ...")
-            .is_none());
+        assert!(
+            parser
+                .parse_line("D 12:34:56 Zone.ChangeZone() - ...")
+                .is_none()
+        );
     }
 
     #[test]

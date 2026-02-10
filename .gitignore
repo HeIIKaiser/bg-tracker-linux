@@ -1,3 +1,4 @@
 /target
 Hearthstone-Deck-Tracker/
 rust-skills/
+logs/*.log

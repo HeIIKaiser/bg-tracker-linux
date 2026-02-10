@@ -7,6 +7,7 @@
 //! - Tokio runtime runs on a background thread for async log processing
 //! - UI updates are sent via async-channel from tokio to GTK4
 
+use std::fs::File;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
@@ -14,30 +15,53 @@ use std::thread;
 use anyhow::Result;
 use gtk4::glib;
 use gtk4::prelude::*;
-use tracing::{debug, info, warn, Level};
-use tracing_subscriber::FmtSubscriber;
+use tracing::{debug, info, warn};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
+use battlegrounds_tracker::LogEvent;
 use battlegrounds_tracker::core::game_state::{BgPhase, BgPlayer, GameState};
 use battlegrounds_tracker::core::game_tag::GameTag;
 use battlegrounds_tracker::services::log_parser::LogParser;
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
 use battlegrounds_tracker::services::window_detector::{
-    is_hearthstone_running, WindowDetector, WindowDetectorEvent,
+    WindowDetector, WindowDetectorEvent, is_hearthstone_running,
 };
 use battlegrounds_tracker::ui::panels::turn_counter::TurnCounterPanel;
 use battlegrounds_tracker::ui::{
     BgTrackerApp, GameViewModel, OverlayManager, PanelContainer, UiMessage,
 };
-use battlegrounds_tracker::LogEvent;
 
 fn main() -> glib::ExitCode {
-    // Initialize logging
-    FmtSubscriber::builder()
-        .with_max_level(Level::DEBUG)
+    // Initialize logging to both stdout and file
+    let logs_dir = std::path::Path::new("logs");
+    if !logs_dir.exists() {
+        let _ = std::fs::create_dir_all(logs_dir);
+    }
+
+    let log_file = File::create("logs/tracker.log").expect("Failed to create log file");
+
+    // Create a layer for stdout
+    let stdout_layer = tracing_subscriber::fmt::layer()
         .with_target(false)
         .with_thread_ids(false)
         .with_file(false)
         .with_line_number(false)
+        .with_writer(std::io::stdout);
+
+    // Create a layer for the log file
+    let file_layer = tracing_subscriber::fmt::layer()
+        .with_target(false)
+        .with_thread_ids(false)
+        .with_file(false)
+        .with_line_number(false)
+        .with_ansi(false) // No ANSI colors in file
+        .with_writer(log_file);
+
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::filter::LevelFilter::DEBUG)
+        .with(stdout_layer)
+        .with(file_layer)
         .init();
 
     info!("Battlegrounds Tracker starting...");
@@ -79,6 +103,10 @@ fn main() -> glib::ExitCode {
                     let ui_message = match event {
                         WindowDetectorEvent::HearthstoneRunning => UiMessage::HearthstoneRunning,
                         WindowDetectorEvent::HearthstoneStopped => UiMessage::HearthstoneStopped,
+                        WindowDetectorEvent::GeometryChanged(geometry) => {
+                            UiMessage::GeometryChanged(geometry)
+                        }
+                        WindowDetectorEvent::GeometryLost => UiMessage::GeometryLost,
                     };
                     if window_tx_clone.send(ui_message).await.is_err() {
                         break; // UI channel closed
@@ -115,7 +143,7 @@ fn main() -> glib::ExitCode {
     // Store the hold guard to keep the application alive
     // Using a thread-local because the guard needs to live for the app's lifetime
     thread_local! {
-        static HOLD_GUARD: std::cell::RefCell<Option<gtk4::gio::ApplicationHoldGuard>> = 
+        static HOLD_GUARD: std::cell::RefCell<Option<gtk4::gio::ApplicationHoldGuard>> =
             const { std::cell::RefCell::new(None) };
     }
 
@@ -125,7 +153,7 @@ fn main() -> glib::ExitCode {
         load_panel_css();
         // Viewmodel is ready
         debug!("Viewmodel initialized: turn={}", startup_viewmodel.turn());
-        
+
         // Keep the application running even when no windows are open.
         // This is essential for our use case where the overlay is hidden
         // when Hearthstone is not running, but we still want to monitor
@@ -171,10 +199,13 @@ fn main() -> glib::ExitCode {
         });
 
         // Check initial Hearthstone state and set overlay visibility accordingly
+        // Note: Initial geometry comes via WindowDetectorEvent::GeometryChanged
+        // which is emitted right after HearthstoneRunning, so we start without geometry
+        // and update_geometry() will be called when the event arrives
         let hs_running = is_hearthstone_running();
         if hs_running {
             overlay_manager.show();
-            info!("Overlay shown (Hearthstone already running)");
+            info!("Overlay shown (Hearthstone already running, waiting for geometry)");
         } else {
             info!("Overlay hidden (waiting for Hearthstone)");
         }
@@ -189,7 +220,7 @@ fn main() -> glib::ExitCode {
             while let Ok(message) = rx_clone.recv().await {
                 debug!("UI received message: {:?}", message);
 
-                // Handle overlay visibility based on Hearthstone state
+                // Handle overlay visibility and geometry based on Hearthstone state
                 match &message {
                     UiMessage::HearthstoneRunning => {
                         info!("Hearthstone detected - showing overlay");
@@ -198,6 +229,23 @@ fn main() -> glib::ExitCode {
                     UiMessage::HearthstoneStopped => {
                         info!("Hearthstone stopped - hiding overlay");
                         handler_overlay.hide();
+                    }
+                    UiMessage::GeometryChanged(geometry) => {
+                        debug!(
+                            "Hearthstone window geometry: x={}, y={}, {}x{}",
+                            geometry.x, geometry.y, geometry.width, geometry.height
+                        );
+                        // Update overlay position to match Hearthstone window
+                        if handler_overlay.is_visible() {
+                            handler_overlay.update_geometry(Some(*geometry));
+                        }
+                    }
+                    UiMessage::GeometryLost => {
+                        debug!("Hearthstone window geometry lost");
+                        // Fall back to full-screen mode when geometry is unavailable
+                        if handler_overlay.is_visible() {
+                            handler_overlay.update_geometry(None);
+                        }
                     }
                     _ => {}
                 }
@@ -253,10 +301,7 @@ fn load_panel_css() {
 }
 
 /// Run the log watcher on the tokio runtime.
-async fn run_log_watcher(
-    log_path: PathBuf,
-    tx: async_channel::Sender<UiMessage>,
-) -> Result<()> {
+async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>) -> Result<()> {
     info!("Starting log watcher for: {:?}", log_path);
 
     // Create components
@@ -276,7 +321,8 @@ async fn run_log_watcher(
     while let Some(line) = rx.recv().await {
         // Check for catchup complete marker
         if line == LogWatcher::CATCHUP_COMPLETE_MARKER {
-            info!("Catchup complete - current state: turn={}, is_bg={}, phase={:?}",
+            info!(
+                "Catchup complete - current state: turn={}, is_bg={}, phase={:?}",
                 game_state.bg_turn(),
                 game_state.is_battlegrounds(),
                 game_state.phase()
@@ -316,11 +362,7 @@ async fn run_log_watcher(
     Ok(())
 }
 
-fn handle_event(
-    state: &mut GameState,
-    event: LogEvent,
-    ui_tx: &async_channel::Sender<UiMessage>,
-) {
+fn handle_event(state: &mut GameState, event: LogEvent, ui_tx: &async_channel::Sender<UiMessage>) {
     match event {
         LogEvent::CreateGame { game_entity_id } => {
             info!("=== NEW GAME STARTED (entity_id={}) ===", game_entity_id);
@@ -442,8 +484,8 @@ fn handle_event(
                         let bg_turn = state.increment_bg_turn();
                         state.set_phase(BgPhase::Recruit);
                         info!("Phase: Recruit (Turn {})", bg_turn);
-                        let ui_turn = u32::try_from(bg_turn)
-                            .expect("bg_turn should never be negative");
+                        let ui_turn =
+                            u32::try_from(bg_turn).expect("bg_turn should never be negative");
                         let _ = ui_tx.send_blocking(UiMessage::TurnChanged(ui_turn));
                         let _ = ui_tx.send_blocking(UiMessage::RecruitStarted);
                     } else if value == 1 && state.phase() == BgPhase::HeroSelection {
@@ -498,7 +540,9 @@ fn handle_event(
             let is_bg_card = card_id
                 .as_ref()
                 .map(|cid| {
-                    cid.contains("BaconShop") || cid.contains("TB_BaconShop") || cid.starts_with("BG")
+                    cid.contains("BaconShop")
+                        || cid.contains("TB_BaconShop")
+                        || cid.starts_with("BG")
                 })
                 .unwrap_or(false);
 
@@ -530,9 +574,7 @@ fn handle_event(
 
             // Link hero entity to player if this is a BG hero in PLAY zone
             // Zone 1 = PLAY zone (active heroes)
-            if is_bg_hero
-                && let Some(controller_id) = controller
-            {
+            if is_bg_hero && let Some(controller_id) = controller {
                 // Only link heroes that are in PLAY zone (zone == 1) or for player 1 initially
                 // During hero selection, heroes may not be in PLAY yet
                 let in_play = zone == Some(1);

@@ -101,6 +101,34 @@ The `OverlayManager` uses `Rc<RefCell<>>` for interior mutability in GTK4's sing
 
 ## Feature Requests / Future Tasks
 
+### 5. Show Overlay Only in Battlegrounds Mode
+**Status:** Parked for Later  
+**Priority:** MEDIUM  
+**Description:** Currently the overlay shows whenever the Hearthstone.exe process is running. This includes main menu, collection manager, and all game modes (Standard, Wild, Arena, etc.). Since this is a Battlegrounds-specific tracker, the overlay should only appear when playing Battlegrounds.
+
+**Current Behavior:**
+- Overlay shows when Hearthstone process detected
+- Overlay hides when Hearthstone process stops
+
+**Desired Behavior:**
+- Overlay hidden until BG game/mode is detected
+- Show during hero selection, recruit, and combat phases
+- Hide when returning to main menu or playing other modes
+
+**Implementation Options:**
+1. **BG Game Only:** Show when `is_battlegrounds = true` in GameState (misses hero selection)
+2. **BG Mode Entry:** Detect when player enters BG mode from menu (requires additional log parsing)
+3. **Hybrid:** Show on BG game start, keep showing until explicitly leaving BG mode
+
+**Technical Notes:**
+- `GameState::is_battlegrounds` flag exists and is set during game parsing
+- May need to parse additional log events to detect BG mode entry before game starts
+- Consider: what happens when player quits mid-game vs finishing?
+
+**Decision:** TBD - implement after core overlay functionality is complete
+
+---
+
 ### Documentation (Pre-Implementation)
 - [ ] `docs/architecture/components.md` - Detailed component breakdown
 - [ ] `docs/architecture/data-flow.md` - Data flow diagrams

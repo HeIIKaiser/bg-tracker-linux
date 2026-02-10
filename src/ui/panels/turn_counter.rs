@@ -29,8 +29,9 @@ impl TurnCounterPanel {
         label.add_css_class("turn-counter-label");
         container.append(&label);
 
-        // Start hidden until a game begins
-        container.set_visible(false);
+        // Always visible for now - panel update mechanism needs work
+        // TODO: Add proper panel visibility update when viewmodel changes
+        container.set_visible(true);
 
         Self {
             container,

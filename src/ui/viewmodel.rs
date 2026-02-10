@@ -6,6 +6,8 @@
 use async_channel::{Receiver, Sender};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use crate::services::x11_geometry::WindowGeometry;
+
 /// Messages sent from the log processing thread to update the UI.
 #[derive(Debug, Clone)]
 pub enum UiMessage {
@@ -33,6 +35,10 @@ pub enum UiMessage {
     HearthstoneRunning,
     /// Hearthstone process stopped.
     HearthstoneStopped,
+    /// Hearthstone window geometry changed.
+    GeometryChanged(WindowGeometry),
+    /// Hearthstone window geometry lost (window closed but process may still run).
+    GeometryLost,
 }
 
 /// Shared game state for UI display.
@@ -94,8 +100,11 @@ impl GameViewModel {
                 // Phase changes don't affect current state fields
                 // Future: Could track current phase here
             }
-            UiMessage::HearthstoneRunning | UiMessage::HearthstoneStopped => {
-                // Window visibility is handled directly in main.rs
+            UiMessage::HearthstoneRunning
+            | UiMessage::HearthstoneStopped
+            | UiMessage::GeometryChanged(_)
+            | UiMessage::GeometryLost => {
+                // Window visibility and geometry are handled directly in main.rs
                 // These don't affect the game viewmodel state
             }
             UiMessage::CatchupComplete {

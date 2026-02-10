@@ -6,7 +6,7 @@
 //! - Integration with tokio runtime for background log processing
 
 use gtk4::prelude::*;
-use gtk4::{gio, glib, Application};
+use gtk4::{Application, gio, glib};
 
 /// Application ID for the Battlegrounds Tracker.
 pub const APP_ID: &str = "io.github.battlegrounds_tracker";
