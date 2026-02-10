@@ -317,6 +317,9 @@ fn test_summary_of_parsed_events() {
             LogEvent::TagChange { .. } => tag_change += 1,
             LogEvent::BlockStart { .. } => block_start += 1,
             LogEvent::BlockEnd => block_end += 1,
+            LogEvent::HeroChoicesAvailable { .. } | LogEvent::HeroSelected { .. } => {
+                // Hero events - counted separately in hero-specific tests
+            }
             LogEvent::Unknown(_) => unknown += 1,
         }
     }
@@ -337,4 +340,145 @@ fn test_summary_of_parsed_events() {
     // Basic sanity checks
     assert!(create_game >= 1, "Must have CREATE_GAME");
     assert!(tag_change > full_entity, "TAG_CHANGE should be most common");
+}
+
+/// Test that hero choices are detected during mulligan phase.
+#[test]
+fn test_hero_choices_available_detected() {
+    let events = parse_fixture();
+
+    let hero_choices_events: Vec<_> = events
+        .iter()
+        .filter_map(|e| {
+            if let LogEvent::HeroChoicesAvailable { choices } = e {
+                Some(choices)
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    // Should have exactly one HeroChoicesAvailable event
+    assert_eq!(
+        hero_choices_events.len(),
+        1,
+        "Expected exactly one HeroChoicesAvailable event"
+    );
+
+    let choices = hero_choices_events[0];
+
+    // Should have 4 hero choices in BG
+    assert_eq!(choices.len(), 4, "BG should offer 4 hero choices");
+
+    // Verify each choice has valid data
+    for choice in choices {
+        assert!(!choice.name.is_empty(), "Hero name should not be empty");
+        assert!(!choice.card_id.is_empty(), "Card ID should not be empty");
+        assert!(choice.entity_id > 0, "Entity ID should be positive");
+        // BG hero card IDs typically start with TB_BaconShop_HERO or BG
+        assert!(
+            choice.card_id.contains("HERO") || choice.card_id.starts_with("BG"),
+            "Card ID should be a hero: {}",
+            choice.card_id
+        );
+    }
+
+    // Print the detected heroes for visibility
+    println!("\n=== Detected Hero Choices ===");
+    for choice in choices {
+        println!(
+            "  {} (id={}, card_id={})",
+            choice.name, choice.entity_id, choice.card_id
+        );
+    }
+    println!("==============================\n");
+}
+
+/// Test that hero selection is detected.
+#[test]
+fn test_hero_selected_detected() {
+    let events = parse_fixture();
+
+    let hero_selected_events: Vec<_> = events
+        .iter()
+        .filter_map(|e| {
+            if let LogEvent::HeroSelected { entity_id, card_id } = e {
+                Some((entity_id, card_id))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    // Should have exactly one HeroSelected event
+    assert_eq!(
+        hero_selected_events.len(),
+        1,
+        "Expected exactly one HeroSelected event"
+    );
+
+    let (entity_id, card_id) = hero_selected_events[0];
+
+    println!("\n=== Detected Hero Selection ===");
+    println!("  entity_id={}, card_id={}", entity_id, card_id);
+    println!("================================\n");
+
+    // Verify the selected hero is one of the offered choices
+    assert!(*entity_id > 0, "Entity ID should be positive");
+    assert!(!card_id.is_empty(), "Card ID should not be empty");
+}
+
+/// Test that hero selection matches one of the offered choices.
+#[test]
+fn test_hero_selection_matches_offered_choice() {
+    let events = parse_fixture();
+
+    // Find the hero choices
+    let choices = events.iter().find_map(|e| {
+        if let LogEvent::HeroChoicesAvailable { choices } = e {
+            Some(choices.clone())
+        } else {
+            None
+        }
+    });
+
+    // Find the selection
+    let selection = events.iter().find_map(|e| {
+        if let LogEvent::HeroSelected { entity_id, card_id } = e {
+            Some((*entity_id, card_id.clone()))
+        } else {
+            None
+        }
+    });
+
+    assert!(choices.is_some(), "Should have hero choices");
+    assert!(selection.is_some(), "Should have hero selection");
+
+    let choices = choices.unwrap();
+    let (selected_entity_id, selected_card_id) = selection.unwrap();
+
+    // Verify the selected hero was one of the offered choices
+    let matching_choice = choices
+        .iter()
+        .find(|c| c.entity_id == selected_entity_id && c.card_id == selected_card_id);
+
+    assert!(
+        matching_choice.is_some(),
+        "Selected hero (entity={}, card_id={}) should be one of the offered choices: {:?}",
+        selected_entity_id,
+        selected_card_id,
+        choices
+    );
+
+    println!("\n=== Hero Selection Verified ===");
+    println!(
+        "Offered: {:?}",
+        choices.iter().map(|c| &c.name).collect::<Vec<_>>()
+    );
+    println!(
+        "Selected: {} (entity={})",
+        matching_choice.unwrap().name,
+        selected_entity_id
+    );
+    println!("================================\n");
 }

@@ -659,6 +659,29 @@ fn handle_event(state: &mut GameState, event: LogEvent, ui_tx: &async_channel::S
             }
         }
 
+        LogEvent::HeroChoicesAvailable { choices } => {
+            info!(
+                "=== HERO CHOICES AVAILABLE ({} heroes) ===",
+                choices.len()
+            );
+            for choice in &choices {
+                info!(
+                    "  - {} (entity={}, card_id={})",
+                    choice.name, choice.entity_id, choice.card_id
+                );
+            }
+            // TODO: Wire to UI via UiMessage::HeroChoicesAvailable
+            // For now just log
+        }
+
+        LogEvent::HeroSelected { entity_id, card_id } => {
+            info!(
+                "=== HERO SELECTED: {} (entity={}) ===",
+                card_id, entity_id
+            );
+            // TODO: Wire to UI via UiMessage::HeroSelected
+        }
+
         LogEvent::Unknown(_) => {
             // Ignore unknown events
         }

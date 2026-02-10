@@ -1,8 +1,8 @@
 # Tasks - Battlegrounds Tracker Linux
 
-## Current Phase: Phase 2 - GTK4 Overlay System (IN PROGRESS)
+## Current Phase: Phase 3 - API Integration (IN PROGRESS)
 
-### Current Task: Phase 2.5 Hearthstone Window Detection (Tasks 9.1-9.5)
+### Current Task: Starting Phase 3 - HSReplay/Tier7 API Integration
 
 ## Phase 1: Foundation (Log parsing + basic game state)
 
@@ -205,3 +205,54 @@ Position overlay over Hearthstone window instead of full-screen.
 - 7c179f1: feat(ui): integrate GTK4 app with tokio runtime (Task 2.5)
 - 7e94059: fix(ui): make overlay click-through using empty input region
 - 5fc8144: fix(turn-counter): fix off-by-one bug in turn counting
+
+---
+
+## Phase 3: API Integration (IN PROGRESS)
+
+**Goal:** Fetch and display HSReplay/Tier7 statistics for hero, quest, and trinket picking.
+
+### 3.1 HTTP Client Setup
+- [ ] Add reqwest dependency with json feature
+- [ ] Create base HTTP client with retry logic
+- [ ] Implement rate limiting
+- [ ] Add request/response logging
+
+### 3.2 HSReplay Client
+- [ ] Implement API key authentication
+- [ ] Create OAuth flow (optional, for premium)
+- [ ] Test with real API
+
+### 3.3 Tier7 Client
+- [ ] Implement get_hero_stats()
+- [ ] Implement get_quest_stats()
+- [ ] Implement get_trinket_stats()
+- [ ] Parse JSON responses
+- [ ] Handle available_races parameter (see open-issues.md)
+
+### 3.4 Hero Picking
+- [ ] Complete HeroPickingViewModel
+- [ ] Implement HeroPickingPanel
+- [ ] Add tier color coding
+- [ ] Add sorting by avg placement
+- [ ] Test with live game
+
+### 3.5 Quest Picking
+- [ ] Create QuestPickingViewModel
+- [ ] Create QuestPickingPanel
+- [ ] Detect quest offering phase
+- [ ] Test with live game
+
+### 3.6 Trinket Picking
+- [ ] Create TrinketPickingViewModel
+- [ ] Create TrinketPickingPanel
+- [ ] Detect trinket offering phase
+- [ ] Test with live game
+
+### Phase 3 Acceptance Criteria
+- [ ] Hero stats display during hero selection
+- [ ] Stats filtered by MMR range
+- [ ] Quest stats display when quests offered
+- [ ] Trinket stats display when trinkets offered
+- [ ] Graceful handling of API errors
+- [ ] Caching for repeated requests

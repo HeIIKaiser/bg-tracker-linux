@@ -23,6 +23,17 @@ pub enum ParseError {
 /// Result type for parsing operations.
 pub type Result<T> = std::result::Result<T, ParseError>;
 
+/// A hero choice available during hero selection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeroChoice {
+    /// Entity ID of the hero
+    pub entity_id: EntityId,
+    /// Card ID (e.g., "TB_BaconShop_HERO_67")
+    pub card_id: String,
+    /// Hero name (e.g., "Captain Hooktusk")
+    pub name: String,
+}
+
 /// Events parsed from Power.log.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LogEvent {
@@ -70,6 +81,20 @@ pub enum LogEvent {
     GameEntity {
         entity_id: EntityId,
         tags: Vec<(GameTag, i32)>,
+    },
+
+    /// Hero choices are available (hero selection phase started).
+    HeroChoicesAvailable {
+        /// Available hero choices
+        choices: Vec<HeroChoice>,
+    },
+
+    /// A hero was selected by the player.
+    HeroSelected {
+        /// Entity ID of the selected hero
+        entity_id: EntityId,
+        /// Card ID of the selected hero
+        card_id: String,
     },
 
     /// Line couldn't be parsed (stored for debugging).
@@ -123,6 +148,21 @@ lazy_static! {
     static ref TAG_RE: Regex = Regex::new(
         r"tag=(\w+) value=(\S+)"
     ).unwrap();
+
+    // Entity choice header: id=1 Player=TestPlayer#1234 TaskList=7 ChoiceType=MULLIGAN CountMin=1 CountMax=1
+    static ref ENTITY_CHOICES_HEADER_RE: Regex = Regex::new(
+        r"id=\d+.*ChoiceType=MULLIGAN"
+    ).unwrap();
+
+    // Entity choice entry: Entities[0]=[entityName=Captain Hooktusk id=81 zone=HAND zonePos=1 cardId=TB_BaconShop_HERO_67 player=7]
+    static ref ENTITY_CHOICES_ENTRY_RE: Regex = Regex::new(
+        r"Entities\[\d+\]=\[entityName=(.*?) id=(\d+).*?cardId=(\S+)"
+    ).unwrap();
+
+    // Chosen entity: m_chosenEntities[0]=[entityName=Tin-o-Mechano id=83 zone=HAND zonePos=4 cardId=BG24_HERO_204_SKIN_C player=7]
+    static ref CHOSEN_ENTITY_RE: Regex = Regex::new(
+        r"m_chosenEntities\[\d+\]=\[entityName=(.*?) id=(\d+).*?cardId=(\S+)"
+    ).unwrap();
 }
 
 /// Parser for Power.log lines.
@@ -132,6 +172,8 @@ pub struct LogParser {
     pending_lines: Vec<String>,
     /// Current entity being built (for multi-line parsing).
     current_entity: Option<PendingEntity>,
+    /// Hero choices being accumulated during mulligan.
+    pending_hero_choices: Option<Vec<HeroChoice>>,
 }
 
 #[derive(Debug)]
@@ -156,13 +198,24 @@ impl LogParser {
     pub fn parse_line(&mut self, line: &str) -> Option<LogEvent> {
         let line = line.trim();
 
-        // Skip empty lines and non-Power lines
-        // We parse both GameState.DebugPrintPower and PowerTaskList.DebugPrintPower
-        // GameState contains the "source of truth", PowerTaskList contains duplicates
+        // Skip empty lines
         if line.is_empty() {
             return None;
         }
 
+        // Check for hero choice lines (DebugPrintEntityChoices, SendChoices)
+        if let Some(event) = self.parse_entity_choices_line(line) {
+            return Some(event);
+        }
+
+        // Check for hero selection (SendChoices)
+        if let Some(event) = self.parse_send_choices_line(line) {
+            return Some(event);
+        }
+
+        // Skip non-Power lines
+        // We parse both GameState.DebugPrintPower and PowerTaskList.DebugPrintPower
+        // GameState contains the "source of truth", PowerTaskList contains duplicates
         let is_game_state = line.contains("GameState.DebugPrintPower");
         let is_power_task_list = line.contains("PowerTaskList.DebugPrintPower");
 
@@ -392,6 +445,87 @@ impl LogParser {
             _ => 0,
         }
     }
+
+    /// Parse hero choice lines from GameState.DebugPrintEntityChoices()
+    /// Returns Some(HeroChoicesAvailable) when all choices have been collected.
+    fn parse_entity_choices_line(&mut self, line: &str) -> Option<LogEvent> {
+        // Check if this is an EntityChoices line
+        if !line.contains("GameState.DebugPrintEntityChoices()") {
+            // If we were accumulating choices but got a non-EntityChoices line,
+            // emit the collected choices
+            if let Some(choices) = self.pending_hero_choices.take()
+                && !choices.is_empty() {
+                    return Some(LogEvent::HeroChoicesAvailable { choices });
+                }
+            return None;
+        }
+
+        // Extract content after " - "
+        let content = if let Some(idx) = line.find(" - ") {
+            line[idx + 3..].trim()
+        } else {
+            return None;
+        };
+
+        // Check for header line with ChoiceType=MULLIGAN
+        if ENTITY_CHOICES_HEADER_RE.is_match(content) {
+            // Start accumulating hero choices
+            self.pending_hero_choices = Some(Vec::new());
+            return None;
+        }
+
+        // Check for entity entry line: Entities[N]=[entityName=... id=X ... cardId=Y]
+        if let Some(caps) = ENTITY_CHOICES_ENTRY_RE.captures(content) {
+            if let Some(ref mut choices) = self.pending_hero_choices {
+                let name = caps.get(1)?.as_str().to_string();
+                let entity_id: EntityId = caps.get(2)?.as_str().parse().ok()?;
+                let card_id = caps.get(3)?.as_str().to_string();
+
+                choices.push(HeroChoice {
+                    entity_id,
+                    card_id,
+                    name,
+                });
+            }
+            return None;
+        }
+
+        // Check if we've finished collecting entries (Source= line or other)
+        // The choices will be emitted when we see a non-EntityChoices line
+        None
+    }
+
+    /// Parse hero selection from GameState.SendChoices()
+    fn parse_send_choices_line(&mut self, line: &str) -> Option<LogEvent> {
+        // Check if this is a SendChoices line with a chosen entity
+        if !line.contains("GameState.SendChoices()") {
+            return None;
+        }
+
+        // Look for m_chosenEntities[0]=[...] pattern
+        // e.g., m_chosenEntities[0]=[entityName=Tin-o-Mechano id=83 zone=HAND zonePos=4 cardId=BG24_HERO_204_SKIN_C player=7]
+        if !line.contains("m_chosenEntities[") {
+            return None;
+        }
+
+        // Extract content after " - "
+        let content = if let Some(idx) = line.find(" - ") {
+            line[idx + 3..].trim()
+        } else {
+            return None;
+        };
+
+        // Parse the chosen entity
+        // m_chosenEntities[0]=[entityName=... id=X ... cardId=Y]
+        if let Some(caps) = CHOSEN_ENTITY_RE.captures(content) {
+            let entity_id: EntityId = caps.get(2)?.as_str().parse().ok()?;
+            let card_id = caps.get(3)?.as_str().to_string();
+
+            return Some(LogEvent::HeroSelected { entity_id, card_id });
+        }
+
+        None
+    }
 }
 
 #[cfg(test)]
@@ -469,11 +603,9 @@ mod tests {
 
         assert!(parser.parse_line("").is_none());
         assert!(parser.parse_line("Some other log line").is_none());
-        assert!(
-            parser
-                .parse_line("D 12:34:56 Zone.ChangeZone() - ...")
-                .is_none()
-        );
+        assert!(parser
+            .parse_line("D 12:34:56 Zone.ChangeZone() - ...")
+            .is_none());
     }
 
     #[test]
@@ -797,5 +929,128 @@ mod block_start_tests {
             }
             other => panic!("Expected BlockStart, got {:?}", other),
         }
+    }
+}
+
+#[cfg(test)]
+mod hero_choice_tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_hero_choices_header() {
+        let mut parser = LogParser::new();
+
+        // Header line should start accumulation but not emit event
+        let header = "D 13:03:17.9993121 GameState.DebugPrintEntityChoices() - id=1 Player=TestPlayer#1234 TaskList=7 ChoiceType=MULLIGAN CountMin=1 CountMax=1";
+        let event = parser.parse_line(header);
+        assert!(event.is_none(), "Header should not emit event");
+        assert!(
+            parser.pending_hero_choices.is_some(),
+            "Should start accumulating"
+        );
+    }
+
+    #[test]
+    fn test_parse_hero_choice_entry() {
+        let mut parser = LogParser::new();
+
+        // Start with header
+        let header = "D 13:03:17.9993121 GameState.DebugPrintEntityChoices() - id=1 Player=TestPlayer#1234 TaskList=7 ChoiceType=MULLIGAN CountMin=1 CountMax=1";
+        parser.parse_line(header);
+
+        // Add an entity entry
+        let entry = "D 13:03:17.9993121 GameState.DebugPrintEntityChoices() -   Entities[0]=[entityName=Captain Hooktusk id=81 zone=HAND zonePos=1 cardId=TB_BaconShop_HERO_67 player=7]";
+        let event = parser.parse_line(entry);
+        assert!(event.is_none(), "Entry should accumulate, not emit");
+
+        // Verify accumulated
+        let choices = parser.pending_hero_choices.as_ref().unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].name, "Captain Hooktusk");
+        assert_eq!(choices[0].entity_id, 81);
+        assert_eq!(choices[0].card_id, "TB_BaconShop_HERO_67");
+    }
+
+    #[test]
+    fn test_parse_hero_choices_complete_sequence() {
+        let mut parser = LogParser::new();
+
+        // Header
+        let header = "D 13:03:17.9993121 GameState.DebugPrintEntityChoices() - id=1 Player=TestPlayer#1234 TaskList=7 ChoiceType=MULLIGAN CountMin=1 CountMax=1";
+        parser.parse_line(header);
+
+        // Source (ignored)
+        let source = "D 13:03:17.9993121 GameState.DebugPrintEntityChoices() -   Source=GameEntity";
+        parser.parse_line(source);
+
+        // Four hero entries
+        let entries = [
+            "D 13:03:17.9993121 GameState.DebugPrintEntityChoices() -   Entities[0]=[entityName=Captain Hooktusk id=81 zone=HAND zonePos=1 cardId=TB_BaconShop_HERO_67 player=7]",
+            "D 13:03:17.9993121 GameState.DebugPrintEntityChoices() -   Entities[1]=[entityName=Sindragosa id=82 zone=HAND zonePos=2 cardId=TB_BaconShop_HERO_27 player=7]",
+            "D 13:03:17.9993121 GameState.DebugPrintEntityChoices() -   Entities[2]=[entityName=Kerrigan id=84 zone=HAND zonePos=4 cardId=BG31_HERO_811 player=7]",
+            "D 13:03:17.9993121 GameState.DebugPrintEntityChoices() -   Entities[3]=[entityName=Tin-o-Mechano id=83 zone=HAND zonePos=3 cardId=BG24_HERO_204 player=7]",
+        ];
+        for entry in entries {
+            parser.parse_line(entry);
+        }
+
+        // Verify we have 4 choices accumulated
+        assert_eq!(parser.pending_hero_choices.as_ref().unwrap().len(), 4);
+
+        // End with a non-EntityChoices line to flush
+        let flush_line =
+            "D 13:03:18.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=1 tag=STEP value=1";
+        let event = parser.parse_line(flush_line);
+
+        match event {
+            Some(LogEvent::HeroChoicesAvailable { choices }) => {
+                assert_eq!(choices.len(), 4);
+                assert_eq!(choices[0].name, "Captain Hooktusk");
+                assert_eq!(choices[1].name, "Sindragosa");
+                assert_eq!(choices[2].name, "Kerrigan");
+                assert_eq!(choices[3].name, "Tin-o-Mechano");
+            }
+            other => panic!("Expected HeroChoicesAvailable, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_parse_hero_selected() {
+        let mut parser = LogParser::new();
+
+        let line = "D 13:03:37.0884439 GameState.SendChoices() -   m_chosenEntities[0]=[entityName=Tin-o-Mechano id=83 zone=HAND zonePos=4 cardId=BG24_HERO_204_SKIN_C player=7]";
+        let event = parser.parse_line(line);
+
+        match event {
+            Some(LogEvent::HeroSelected { entity_id, card_id }) => {
+                assert_eq!(entity_id, 83);
+                assert_eq!(card_id, "BG24_HERO_204_SKIN_C");
+            }
+            other => panic!("Expected HeroSelected, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_non_mulligan_choices_ignored() {
+        let mut parser = LogParser::new();
+
+        // Non-MULLIGAN choice type should not start accumulation
+        let header = "D 13:03:17.9993121 GameState.DebugPrintEntityChoices() - id=1 Player=TestPlayer#1234 TaskList=7 ChoiceType=GENERAL CountMin=1 CountMax=1";
+        let event = parser.parse_line(header);
+        assert!(event.is_none());
+        assert!(
+            parser.pending_hero_choices.is_none(),
+            "Should not accumulate non-MULLIGAN choices"
+        );
+    }
+
+    #[test]
+    fn test_send_choices_header_ignored() {
+        let mut parser = LogParser::new();
+
+        // SendChoices header line (without m_chosenEntities) should not emit
+        let header = "D 13:03:37.0884439 GameState.SendChoices() - id=1 ChoiceType=MULLIGAN";
+        let event = parser.parse_line(header);
+        assert!(event.is_none(), "SendChoices header should not emit event");
     }
 }

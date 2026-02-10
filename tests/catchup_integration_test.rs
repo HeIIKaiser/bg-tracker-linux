@@ -497,6 +497,8 @@ fn test_event_count_summary() {
             LogEvent::TagChange { .. } => "TagChange",
             LogEvent::BlockStart { .. } => "BlockStart",
             LogEvent::BlockEnd => "BlockEnd",
+            LogEvent::HeroChoicesAvailable { .. } => "HeroChoicesAvailable",
+            LogEvent::HeroSelected { .. } => "HeroSelected",
             LogEvent::Unknown(_) => "Unknown",
         };
         *counts.entry(name).or_insert(0) += 1;
