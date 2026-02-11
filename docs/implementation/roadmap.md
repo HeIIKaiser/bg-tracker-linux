@@ -205,35 +205,41 @@ gtk4-layer-shell = "0.2"
 
 **Goal:** Fetch and display HSReplay/Tier7 statistics.
 
+**Status:** Hero picking complete (Feb 11 2026), Quest/Trinket pending
+
 ### Deliverables
 
-1. **HSReplay Client**
-   - API key authentication
-   - OAuth flow (optional, for premium)
-   - Error handling + retries
+1. **HSReplay Client** ✅
+   - OAuth token management (XDG data dir)
+   - Trial token support for non-premium users
+   - Error handling + retries with exponential backoff
+   - Request deduplication and 5-second cache
 
-2. **Tier7 Client**
-   - Hero stats endpoint
-   - Quest stats endpoint
-   - Trinket stats endpoint
+2. **Tier7 Client** ✅
+   - Hero stats endpoint (`get_hero_pick_stats`)
+   - Hero guides endpoint (public fallback)
+   - Quest stats endpoint (pending)
+   - Trinket stats endpoint (pending)
 
-3. **Hero Picking UI**
-   - Full HeroPickingViewModel
-   - HeroPickingPanel with stats display
-   - Tier indicators (S/A/B/C/D)
+3. **Hero Picking UI** ✅
+   - HeroPickingViewModel with state management
+   - HeroPickingPanel GTK4 widget
+   - Tier color coding (S=gold, A=green, B=blue, C=orange, D=red)
+   - Loading/error state display
+   - Async API fetch (non-blocking)
 
-4. **Quest/Trinket Picking UI**
+4. **Quest/Trinket Picking UI** (Pending)
    - QuestPickingViewModel + Panel
    - TrinketPickingViewModel + Panel
 
 ### Acceptance Criteria
 
-- [ ] Hero stats display during hero selection
-- [ ] Stats filtered by MMR range
-- [ ] Quest stats display when quests offered
-- [ ] Trinket stats display when trinkets offered
-- [ ] Graceful handling of API errors
-- [ ] Caching for repeated requests
+- [x] Hero stats display during hero selection
+- [ ] Stats filtered by MMR range (future enhancement)
+- [ ] Quest stats display when quests offered (future: Phase 3.5/3.6)
+- [ ] Trinket stats display when trinkets offered (future: Phase 3.5/3.6)
+- [x] Graceful handling of API errors
+- [ ] Caching for repeated requests (future enhancement)
 
 ### Technical Tasks
 

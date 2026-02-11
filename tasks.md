@@ -245,10 +245,10 @@ Position overlay over Hearthstone window instead of full-screen.
 - [x] Trigger API call on HeroChoicesAvailable
 - [x] Spawn async task to fetch stats without blocking
 
-### Group 11: Testing and Documentation (PENDING)
-- [ ] Manual tests with live game
-- [ ] Run rust-skills code review
-- [ ] Update documentation
+### Group 11: Testing and Documentation (IN PROGRESS)
+- [ ] Manual tests with live game (user testing required)
+- [x] Run rust-skills code review (Feb 11 2026)
+- [x] Update documentation
 
 ### Phase 3 Acceptance Criteria
 - [x] Hero stats display during hero selection (implemented)

@@ -90,6 +90,6 @@
 - [ ] 11.2 Manual test: hero stats display correctly from API
 - [ ] 11.3 Manual test: panel hides after hero selection
 - [ ] 11.4 Manual test: fallback works without premium access
-- [ ] 11.5 Run rust-skills code review
-- [ ] 11.6 Update docs/implementation/ with Phase 3 progress
-- [ ] 11.7 Update tasks.md with completion status
+- [x] 11.5 Run rust-skills code review (Feb 11 2026)
+- [x] 11.6 Update docs/implementation/ with Phase 3 progress
+- [x] 11.7 Update tasks.md with completion status
