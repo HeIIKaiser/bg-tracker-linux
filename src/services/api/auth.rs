@@ -237,16 +237,18 @@ impl AuthManager {
     pub fn get_token(&mut self) -> AuthToken {
         // Try OAuth first
         if let Some(oauth) = self.load_oauth()
-            && let Some(token) = oauth.access_token() {
-                return AuthToken::OAuth(token.to_string());
-            }
+            && let Some(token) = oauth.access_token()
+        {
+            return AuthToken::OAuth(token.to_string());
+        }
 
         // Try existing trial token for current game
         if let Some(game_id) = self.current_game_id
             && let Some(trial) = self.load_trial()
-                && trial.is_for_game(game_id) {
-                    return AuthToken::Trial(trial.token.clone());
-                }
+            && trial.is_for_game(game_id)
+        {
+            return AuthToken::Trial(trial.token.clone());
+        }
 
         AuthToken::None
     }
@@ -254,9 +256,10 @@ impl AuthManager {
     /// Check if trial token can be reused for the given game.
     pub fn can_reuse_trial(&mut self, game_id: u32) -> Option<String> {
         if let Some(trial) = self.load_trial()
-            && trial.is_for_game(game_id) {
-                return Some(trial.token.clone());
-            }
+            && trial.is_for_game(game_id)
+        {
+            return Some(trial.token.clone());
+        }
         None
     }
 
@@ -392,10 +395,12 @@ mod tests {
     #[test]
     fn test_auth_manager_creation() {
         let manager = AuthManager::new();
-        assert!(manager
-            .data_dir()
-            .to_string_lossy()
-            .contains("battlegrounds-tracker"));
+        assert!(
+            manager
+                .data_dir()
+                .to_string_lossy()
+                .contains("battlegrounds-tracker")
+        );
     }
 
     #[test]

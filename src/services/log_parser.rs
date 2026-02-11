@@ -454,9 +454,10 @@ impl LogParser {
             // If we were accumulating choices but got a non-EntityChoices line,
             // emit the collected choices
             if let Some(choices) = self.pending_hero_choices.take()
-                && !choices.is_empty() {
-                    return Some(LogEvent::HeroChoicesAvailable { choices });
-                }
+                && !choices.is_empty()
+            {
+                return Some(LogEvent::HeroChoicesAvailable { choices });
+            }
             return None;
         }
 
@@ -603,9 +604,11 @@ mod tests {
 
         assert!(parser.parse_line("").is_none());
         assert!(parser.parse_line("Some other log line").is_none());
-        assert!(parser
-            .parse_line("D 12:34:56 Zone.ChangeZone() - ...")
-            .is_none());
+        assert!(
+            parser
+                .parse_line("D 12:34:56 Zone.ChangeZone() - ...")
+                .is_none()
+        );
     }
 
     #[test]

@@ -15,7 +15,10 @@ pub mod viewmodel;
 
 // Re-export main types
 pub use app::BgTrackerApp;
-pub use hero_picking_viewmodel::{HeroChoiceDisplay, HeroPickingViewModel, HeroStatsDisplay, LoadingState};
+pub use hero_picking_viewmodel::{
+    HeroChoiceDisplay, HeroPickingViewModel, HeroStatsDisplay, LoadingState,
+};
 pub use overlay::{OverlayManager, OverlayWindow};
 pub use panel::{Panel, PanelContainer};
+pub use panels::HeroPickingPanel;
 pub use viewmodel::{GameViewModel, UiMessage};

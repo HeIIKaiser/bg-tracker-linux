@@ -187,11 +187,7 @@ impl HSReplayClient {
         let url = format!("{}/hero-picking/", TIER7_API_BASE);
 
         // Build request with auth header
-        let request = self
-            .client
-            .inner()
-            .post(&url)
-            .json(params);
+        let request = self.client.inner().post(&url).json(params);
 
         let request = match &token {
             AuthToken::OAuth(t) => request.bearer_auth(t),
@@ -199,7 +195,10 @@ impl HSReplayClient {
             AuthToken::None => return Err(HSReplayError::NoAuth),
         };
 
-        let response = request.send().await.map_err(|e| ApiError::Network(e.to_string()))?;
+        let response = request
+            .send()
+            .await
+            .map_err(|e| ApiError::Network(e.to_string()))?;
 
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             return Err(HSReplayError::NoAuth);

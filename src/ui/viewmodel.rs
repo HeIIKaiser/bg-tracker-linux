@@ -6,7 +6,9 @@
 use async_channel::{Receiver, Sender};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use crate::services::log_parser::HeroChoice;
 use crate::services::x11_geometry::WindowGeometry;
+use crate::ui::hero_picking_viewmodel::HeroStatsDisplay;
 
 /// Messages sent from the log processing thread to update the UI.
 #[derive(Debug, Clone)]
@@ -39,6 +41,28 @@ pub enum UiMessage {
     GeometryChanged(WindowGeometry),
     /// Hearthstone window geometry lost (window closed but process may still run).
     GeometryLost,
+    /// Hero choices are available (hero selection phase).
+    HeroChoicesAvailable {
+        /// Available hero choices
+        choices: Vec<HeroChoice>,
+    },
+    /// Hero stats loaded from API.
+    HeroStatsLoaded {
+        /// Stats by DBF ID
+        stats: Vec<(i32, HeroStatsDisplay)>,
+    },
+    /// Hero stats loading failed.
+    HeroStatsError {
+        /// Error message
+        message: String,
+    },
+    /// A hero was selected (hero selection complete).
+    HeroSelected {
+        /// Entity ID of selected hero
+        entity_id: u32,
+        /// Card ID of selected hero
+        card_id: String,
+    },
 }
 
 /// Shared game state for UI display.
@@ -106,6 +130,13 @@ impl GameViewModel {
             | UiMessage::GeometryLost => {
                 // Window visibility and geometry are handled directly in main.rs
                 // These don't affect the game viewmodel state
+            }
+            UiMessage::HeroChoicesAvailable { .. }
+            | UiMessage::HeroStatsLoaded { .. }
+            | UiMessage::HeroStatsError { .. }
+            | UiMessage::HeroSelected { .. } => {
+                // Hero picking events are handled by HeroPickingViewModel
+                // These don't affect the basic game viewmodel state
             }
             UiMessage::CatchupComplete {
                 turn,

@@ -113,10 +113,11 @@ impl ApiClient {
         {
             let cache = self.cache.lock().await;
             if let Some(entry) = cache.get(&cache_key)
-                && entry.is_valid(self.cache_ttl) {
-                    debug!("Cache hit for {}", url);
-                    return Ok(entry.data.clone());
-                }
+                && entry.is_valid(self.cache_ttl)
+            {
+                debug!("Cache hit for {}", url);
+                return Ok(entry.data.clone());
+            }
         }
 
         // Check for in-flight request (deduplication)
@@ -126,7 +127,7 @@ impl ApiClient {
                 debug!("Waiting for in-flight request: {}", url);
                 let result = request.result.clone();
                 drop(in_flight);
-                
+
                 // Wait for the in-flight request to complete
                 loop {
                     let guard = result.lock().await;
@@ -247,23 +248,24 @@ impl ApiClient {
 
         for attempt in 0..=self.max_retries {
             if attempt > 0 {
-                debug!("Retry attempt {} for POST {} after {:?}", attempt, url, delay);
+                debug!(
+                    "Retry attempt {} for POST {} after {:?}",
+                    attempt, url, delay
+                );
                 tokio::time::sleep(delay).await;
                 delay *= 2;
             }
 
             match self.client.post(url).json(body).send().await {
-                Ok(response) => {
-                    match self.handle_response(response).await {
-                        Ok(body) => return Ok(body),
-                        Err(e) => {
-                            if matches!(e, ApiError::Unauthorized | ApiError::ParseError(_)) {
-                                return Err(e);
-                            }
-                            last_error = e;
+                Ok(response) => match self.handle_response(response).await {
+                    Ok(body) => return Ok(body),
+                    Err(e) => {
+                        if matches!(e, ApiError::Unauthorized | ApiError::ParseError(_)) {
+                            return Err(e);
                         }
+                        last_error = e;
                     }
-                }
+                },
                 Err(e) => {
                     warn!("POST request failed: {}", e);
                     last_error = ApiError::Network(e.to_string());
@@ -279,12 +281,10 @@ impl ApiClient {
         let status = response.status();
 
         match status {
-            StatusCode::OK | StatusCode::CREATED | StatusCode::ACCEPTED => {
-                response
-                    .text()
-                    .await
-                    .map_err(|e| ApiError::ParseError(e.to_string()))
-            }
+            StatusCode::OK | StatusCode::CREATED | StatusCode::ACCEPTED => response
+                .text()
+                .await
+                .map_err(|e| ApiError::ParseError(e.to_string())),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(ApiError::Unauthorized),
             StatusCode::TOO_MANY_REQUESTS => Err(ApiError::RateLimited),
             _ if status.is_server_error() => {
@@ -342,8 +342,14 @@ mod tests {
             ApiError::ServerError(500, "internal error".to_string()).to_string(),
             "Server error 500: internal error"
         );
-        assert_eq!(ApiError::Timeout.to_string(), "Request timed out after retries");
-        assert_eq!(ApiError::Unauthorized.to_string(), "Authentication required");
+        assert_eq!(
+            ApiError::Timeout.to_string(),
+            "Request timed out after retries"
+        );
+        assert_eq!(
+            ApiError::Unauthorized.to_string(),
+            "Authentication required"
+        );
         assert_eq!(ApiError::RateLimited.to_string(), "Rate limited by server");
     }
 

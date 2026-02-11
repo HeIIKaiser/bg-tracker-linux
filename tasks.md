@@ -230,31 +230,33 @@ Position overlay over Hearthstone window instead of full-screen.
 - [x] Sorting by placement and tier
 - [x] 16 unit tests for viewmodel
 
-### Group 9: HeroPickingPanel UI (NEXT)
-- [ ] Create `src/ui/panels/hero_picking.rs` implementing Panel trait
-- [ ] GTK4 widget layout (Grid or ListBox)
-- [ ] Tier color coding (S=gold, A=green, B=blue, C=orange, D=red)
-- [ ] Loading and error state display
-- [ ] CSS styling
+### Group 9: HeroPickingPanel UI (COMPLETE)
+- [x] Create `src/ui/panels/hero_picking.rs` implementing Panel trait
+- [x] GTK4 widget layout (GtkBox with horizontal rows for each hero)
+- [x] Tier color coding (S=gold, A=green, B=blue, C=orange, D=red)
+- [x] Loading and error state display
+- [x] CSS styling
 
-### Group 10: Integration and Wiring
-- [ ] UiMessage variants for hero picking
-- [ ] Wire hero detection events to UI channel
-- [ ] Wire API client initialization
-- [ ] Connect viewmodel to panel
-- [ ] Trigger API call on HeroChoicesAvailable
+### Group 10: Integration and Wiring (COMPLETE)
+- [x] UiMessage variants for hero picking
+- [x] Wire hero detection events to UI channel
+- [x] Wire API client initialization (HSReplayClient + CardDatabase)
+- [x] Connect viewmodel to panel
+- [x] Trigger API call on HeroChoicesAvailable
+- [x] Spawn async task to fetch stats without blocking
 
-### Group 11: Testing and Documentation
+### Group 11: Testing and Documentation (PENDING)
 - [ ] Manual tests with live game
+- [ ] Run rust-skills code review
 - [ ] Update documentation
 
 ### Phase 3 Acceptance Criteria
-- [ ] Hero stats display during hero selection
-- [ ] Stats filtered by MMR range
-- [ ] Quest stats display when quests offered
-- [ ] Trinket stats display when trinkets offered
-- [ ] Graceful handling of API errors
-- [ ] Caching for repeated requests
+- [x] Hero stats display during hero selection (implemented)
+- [ ] Stats filtered by MMR range (future enhancement)
+- [ ] Quest stats display when quests offered (future phase)
+- [ ] Trinket stats display when trinkets offered (future phase)
+- [x] Graceful handling of API errors
+- [ ] Caching for repeated requests (future enhancement)
 
 ### Test Count
-- 139 tests total (123 unit + 16 integration)
+- 154 tests total (123 unit + 16 integration + 15 catchup)

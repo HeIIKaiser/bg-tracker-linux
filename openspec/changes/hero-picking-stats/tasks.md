@@ -67,22 +67,22 @@
 
 ## 9. HeroPickingPanel UI
 
-- [ ] 9.1 Create `src/ui/panels/hero_picking.rs` implementing Panel trait
-- [ ] 9.2 Implement panel layout with GTK4 widgets (ListBox or Grid)
-- [ ] 9.3 Implement tier indicator with color coding (S=gold, A=green, B=blue, C=orange, D=red)
-- [ ] 9.4 Implement loading state display
-- [ ] 9.5 Implement error state display
-- [ ] 9.6 Add CSS styling for hero panel elements
-- [ ] 9.7 Export panel in `src/ui/panels/mod.rs`
+- [x] 9.1 Create `src/ui/panels/hero_picking.rs` implementing Panel trait
+- [x] 9.2 Implement panel layout with GTK4 widgets (ListBox or Grid)
+- [x] 9.3 Implement tier indicator with color coding (S=gold, A=green, B=blue, C=orange, D=red)
+- [x] 9.4 Implement loading state display
+- [x] 9.5 Implement error state display
+- [x] 9.6 Add CSS styling for hero panel elements
+- [x] 9.7 Export panel in `src/ui/panels/mod.rs`
 
 ## 10. Integration and Wiring
 
-- [ ] 10.1 Add UiMessage variants for hero picking events
-- [ ] 10.2 Wire hero detection events to UI channel in main.rs
-- [ ] 10.3 Wire API client initialization in main.rs
-- [ ] 10.4 Connect HeroPickingViewModel to HeroPickingPanel
-- [ ] 10.5 Add hero panel to overlay (shown/hidden based on phase)
-- [ ] 10.6 Trigger API call when HeroChoicesAvailable is received
+- [x] 10.1 Add UiMessage variants for hero picking events
+- [x] 10.2 Wire hero detection events to UI channel in main.rs
+- [x] 10.3 Wire API client initialization in main.rs
+- [x] 10.4 Connect HeroPickingViewModel to HeroPickingPanel
+- [x] 10.5 Add hero panel to overlay (shown/hidden based on phase)
+- [x] 10.6 Trigger API call when HeroChoicesAvailable is received
 
 ## 11. Testing and Documentation
 

@@ -169,15 +169,19 @@ impl CardDatabase {
 
         // Check if cache is fresh (less than 7 days old)
         if let Ok(metadata) = cache_path.metadata()
-            && let Ok(modified) = metadata.modified() {
-                let age = std::time::SystemTime::now()
-                    .duration_since(modified)
-                    .unwrap_or_default();
-                if age > std::time::Duration::from_secs(7 * 24 * 60 * 60) {
-                    info!("Cached cards.json is stale ({} days old)", age.as_secs() / 86400);
-                    return Ok(false);
-                }
+            && let Ok(modified) = metadata.modified()
+        {
+            let age = std::time::SystemTime::now()
+                .duration_since(modified)
+                .unwrap_or_default();
+            if age > std::time::Duration::from_secs(7 * 24 * 60 * 60) {
+                info!(
+                    "Cached cards.json is stale ({} days old)",
+                    age.as_secs() / 86400
+                );
+                return Ok(false);
             }
+        }
 
         let content = std::fs::read_to_string(&cache_path)
             .map_err(|e| CardDatabaseError::IoError(e.to_string()))?;
@@ -242,8 +246,8 @@ impl CardDatabase {
 
     /// Parse cards JSON and populate indexes.
     fn parse_cards_json(&mut self, content: &str) -> Result<(), CardDatabaseError> {
-        let cards: Vec<CardInfo> =
-            serde_json::from_str(content).map_err(|e| CardDatabaseError::ParseError(e.to_string()))?;
+        let cards: Vec<CardInfo> = serde_json::from_str(content)
+            .map_err(|e| CardDatabaseError::ParseError(e.to_string()))?;
 
         self.by_card_id.clear();
         self.by_dbf_id.clear();
@@ -384,10 +388,7 @@ mod tests {
         assert_eq!(footman.unwrap().name, "Goldshire Footman");
 
         // Test conversions
-        assert_eq!(
-            db.card_id_to_dbf_id("TB_BaconShop_HERO_01"),
-            Some(56550)
-        );
+        assert_eq!(db.card_id_to_dbf_id("TB_BaconShop_HERO_01"), Some(56550));
         assert_eq!(db.dbf_id_to_card_id(1234), Some("CS2_001"));
 
         // Test hero name lookup

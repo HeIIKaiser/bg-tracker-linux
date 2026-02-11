@@ -22,15 +22,20 @@ use tracing_subscriber::util::SubscriberInitExt;
 use battlegrounds_tracker::LogEvent;
 use battlegrounds_tracker::core::game_state::{BgPhase, BgPlayer, GameState};
 use battlegrounds_tracker::core::game_tag::GameTag;
-use battlegrounds_tracker::services::log_parser::LogParser;
+use battlegrounds_tracker::data::cards::CardDatabase;
+use battlegrounds_tracker::services::api::hsreplay::{HeroPickStatsParams, HSReplayClient};
+use battlegrounds_tracker::services::log_parser::{HeroChoice, LogParser};
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
 use battlegrounds_tracker::services::window_detector::{
     WindowDetector, WindowDetectorEvent, is_hearthstone_running,
 };
+use battlegrounds_tracker::ui::hero_picking_viewmodel::HeroStatsDisplay;
+use battlegrounds_tracker::ui::panels::hero_picking::HeroPickingPanel;
 use battlegrounds_tracker::ui::panels::turn_counter::TurnCounterPanel;
 use battlegrounds_tracker::ui::{
-    BgTrackerApp, GameViewModel, OverlayManager, PanelContainer, UiMessage,
+    BgTrackerApp, GameViewModel, HeroPickingViewModel, OverlayManager, PanelContainer, UiMessage,
 };
+use std::sync::RwLock;
 
 fn main() -> glib::ExitCode {
     // Initialize logging to both stdout and file
@@ -74,8 +79,9 @@ fn main() -> glib::ExitCode {
 
     info!("Will watch log file: {:?}", log_path);
 
-    // Create shared viewmodel
+    // Create shared viewmodels
     let viewmodel = Arc::new(GameViewModel::new());
+    let hero_picking_viewmodel = Arc::new(RwLock::new(HeroPickingViewModel::new()));
 
     // Create async channel for UI updates
     let (tx, rx) = battlegrounds_tracker::ui::viewmodel::create_ui_channel();
@@ -164,8 +170,9 @@ fn main() -> glib::ExitCode {
         });
     });
 
-    // Clone viewmodel for activate handler
+    // Clone viewmodels for activate handler
     let activate_viewmodel = Arc::clone(&viewmodel);
+    let activate_hero_vm = Arc::clone(&hero_picking_viewmodel);
 
     app.connect_activate(move |gtk_app| {
         info!("GTK4 application activate");
@@ -179,8 +186,9 @@ fn main() -> glib::ExitCode {
             }
         };
 
-        // Clone viewmodel for the child builder closure
+        // Clone viewmodels for the child builder closure
         let builder_viewmodel = Arc::clone(&activate_viewmodel);
+        let builder_hero_vm = Arc::clone(&activate_hero_vm);
 
         // Set up the child builder that creates panel container on demand
         overlay_manager.set_child_builder(move || {
@@ -189,8 +197,12 @@ fn main() -> glib::ExitCode {
 
             // Create and register turn counter panel
             let turn_panel = TurnCounterPanel::new(Arc::clone(&builder_viewmodel));
-            // Position in top-right area (will be adjusted based on screen)
+            // Position in top-left area
             panel_container.register(turn_panel, 50.0, 50.0);
+
+            // Create and register hero picking panel (below turn counter)
+            let hero_panel = HeroPickingPanel::new(Arc::clone(&builder_hero_vm));
+            panel_container.register(hero_panel, 50.0, 100.0);
 
             // Return the container widget
             // Note: We need to store the container somewhere to keep it alive
@@ -212,6 +224,7 @@ fn main() -> glib::ExitCode {
 
         // Clone for the message handler closure
         let handler_viewmodel = Arc::clone(&activate_viewmodel);
+        let handler_hero_vm = Arc::clone(&activate_hero_vm);
         let handler_overlay = std::rc::Rc::clone(&overlay_manager);
 
         // Set up message receiver in the glib main context
@@ -245,6 +258,31 @@ fn main() -> glib::ExitCode {
                         // Fall back to full-screen mode when geometry is unavailable
                         if handler_overlay.is_visible() {
                             handler_overlay.update_geometry(None);
+                        }
+                    }
+                    UiMessage::HeroChoicesAvailable { choices } => {
+                        info!("UI: Hero choices available ({} heroes)", choices.len());
+                        if let Ok(mut vm) = handler_hero_vm.write() {
+                            vm.set_choices(choices.clone());
+                        }
+                    }
+                    UiMessage::HeroStatsLoaded { stats } => {
+                        info!("UI: Hero stats loaded ({} entries)", stats.len());
+                        if let Ok(mut vm) = handler_hero_vm.write() {
+                            vm.set_stats(stats.clone());
+                            vm.sort_by_placement();
+                        }
+                    }
+                    UiMessage::HeroStatsError { message } => {
+                        warn!("UI: Hero stats error: {}", message);
+                        if let Ok(mut vm) = handler_hero_vm.write() {
+                            vm.set_error(message.clone());
+                        }
+                    }
+                    UiMessage::HeroSelected { entity_id, card_id } => {
+                        info!("UI: Hero selected - {} (entity={})", card_id, entity_id);
+                        if let Ok(mut vm) = handler_hero_vm.write() {
+                            vm.clear();
                         }
                     }
                     _ => {}
@@ -301,6 +339,71 @@ fn load_panel_css() {
     );
 }
 
+/// Fetch hero stats from HSReplay API and send to UI.
+async fn fetch_hero_stats(
+    choices: Vec<HeroChoice>,
+    tx: async_channel::Sender<UiMessage>,
+    card_db: Arc<CardDatabase>,
+    client: Arc<HSReplayClient>,
+) {
+    // Resolve CardIDs to DBF IDs using the card database
+    let dbf_ids: Vec<i32> = choices
+        .iter()
+        .filter_map(|c| card_db.card_id_to_dbf_id(&c.card_id))
+        .collect();
+
+    if dbf_ids.is_empty() {
+        warn!("Could not resolve any hero card IDs to DBF IDs - card database may not be loaded");
+        let _ = tx
+            .send(UiMessage::HeroStatsError {
+                message: "Card database not available".to_string(),
+            })
+            .await;
+        return;
+    }
+
+    info!(
+        "Fetching hero stats for {} DBF IDs: {:?}",
+        dbf_ids.len(),
+        dbf_ids
+    );
+
+    // Call HSReplay API
+    let params = HeroPickStatsParams {
+        hero_dbf_ids: dbf_ids.clone(),
+        language_code: "enUS".to_string(),
+        ..Default::default()
+    };
+
+    match client.get_hero_pick_stats(&params).await {
+        Ok(hero_infos) => {
+            info!("Received stats for {} heroes from API", hero_infos.len());
+
+            // Convert HeroInfo to (dbf_id, HeroStatsDisplay) pairs
+            let stats: Vec<(i32, HeroStatsDisplay)> = hero_infos
+                .iter()
+                .map(|info| {
+                    let tier = info.tier.unwrap_or(5);
+                    let avg_placement = info.avg_placement.unwrap_or(5.0);
+                    let pick_rate = info.pick_rate.unwrap_or(0.0) * 100.0; // Convert to percentage
+
+                    (info.dbf_id, HeroStatsDisplay::new(tier, avg_placement, pick_rate))
+                })
+                .collect();
+
+            let _ = tx.send(UiMessage::HeroStatsLoaded { stats }).await;
+        }
+        Err(e) => {
+            warn!("Failed to fetch hero stats: {}", e);
+            let _ = tx
+                .send(UiMessage::HeroStatsError {
+                    message: format!("API error: {}", e),
+                })
+                .await;
+        }
+    }
+}
+
 /// Run the log watcher on the tokio runtime.
 async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>) -> Result<()> {
     info!("Starting log watcher for: {:?}", log_path);
@@ -309,6 +412,21 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
     let watcher = LogWatcher::new(&log_path);
     let mut parser = LogParser::new();
     let mut game_state = GameState::new();
+
+    // Initialize card database for CardID -> DBF ID lookups
+    let mut card_db = CardDatabase::new();
+    match card_db.load().await {
+        Ok(()) => info!(
+            "Card database loaded: {} cards ({} BG heroes)",
+            card_db.len(),
+            card_db.bg_heroes().count()
+        ),
+        Err(e) => warn!("Failed to load card database: {} - hero stats will not work", e),
+    }
+    let card_db = Arc::new(card_db);
+
+    // Initialize HSReplay API client
+    let hsreplay_client = Arc::new(HSReplayClient::new());
 
     // Start watching
     let mut rx = watcher.watch().await?;
@@ -347,7 +465,13 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
 
         if let Some(event) = parser.parse_line(&line) {
             events_parsed += 1;
-            handle_event(&mut game_state, event, &tx);
+            handle_event(
+                &mut game_state,
+                event,
+                &tx,
+                Arc::clone(&card_db),
+                Arc::clone(&hsreplay_client),
+            );
         }
 
         // Periodic stats report
@@ -363,7 +487,13 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
     Ok(())
 }
 
-fn handle_event(state: &mut GameState, event: LogEvent, ui_tx: &async_channel::Sender<UiMessage>) {
+fn handle_event(
+    state: &mut GameState,
+    event: LogEvent,
+    ui_tx: &async_channel::Sender<UiMessage>,
+    card_db: Arc<CardDatabase>,
+    hsreplay_client: Arc<HSReplayClient>,
+) {
     match event {
         LogEvent::CreateGame { game_entity_id } => {
             info!("=== NEW GAME STARTED (entity_id={}) ===", game_entity_id);
@@ -668,13 +798,29 @@ fn handle_event(state: &mut GameState, event: LogEvent, ui_tx: &async_channel::S
                     choice.name, choice.entity_id, choice.card_id
                 );
             }
-            // TODO: Wire to UI via UiMessage::HeroChoicesAvailable
-            // For now just log
+            // Send to UI for display
+            let _ = ui_tx.send_blocking(UiMessage::HeroChoicesAvailable {
+                choices: choices.clone(),
+            });
+
+            // Spawn async task to fetch hero stats from API
+            let tx_clone = ui_tx.clone();
+            let card_db_clone = Arc::clone(&card_db);
+            let client_clone = Arc::clone(&hsreplay_client);
+            tokio::spawn(async move {
+                fetch_hero_stats(choices, tx_clone, card_db_clone, client_clone).await;
+            });
         }
 
         LogEvent::HeroSelected { entity_id, card_id } => {
             info!("=== HERO SELECTED: {} (entity={}) ===", card_id, entity_id);
-            // TODO: Wire to UI via UiMessage::HeroSelected
+            // Send to UI to hide hero picking panel
+            // Convert i32 EntityId to u32 for UiMessage (entity IDs are always positive)
+            let entity_id_u32 = u32::try_from(entity_id).unwrap_or(0);
+            let _ = ui_tx.send_blocking(UiMessage::HeroSelected {
+                entity_id: entity_id_u32,
+                card_id,
+            });
         }
 
         LogEvent::Unknown(_) => {

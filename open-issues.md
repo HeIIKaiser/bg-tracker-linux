@@ -93,6 +93,28 @@ The `OverlayManager` uses `Rc<RefCell<>>` for interior mutability in GTK4's sing
 
 ---
 
+### ~~7. Turn Counter One Turn Ahead~~ (NOT A BUG)
+**Status:** Closed - Not reproducible  
+**Priority:** N/A  
+**Discovered:** Feb 10 2026  
+**Closed:** Feb 10 2026  
+**Description:** Initially reported as turn counter showing one turn ahead of actual game.
+
+**Resolution:** Investigated logs and determined this was caused by a server/client sync issue during a reconnect scenario, not a bug in the tracker logic. The turn counting logic is correct.
+
+---
+
+### ~~8. Tracker Fails to Recover After Server Reconnect~~ (NOT A BUG)
+**Status:** Closed - Expected behavior during server issues  
+**Priority:** N/A  
+**Discovered:** Feb 10 2026  
+**Closed:** Feb 10 2026  
+**Description:** Tracker showed "Turn: 0" after server crash and reconnect.
+
+**Resolution:** This occurred during a server/client desync scenario. The log file state was corrupted/inconsistent due to the server issues, not a tracker bug. Normal gameplay without server issues works correctly.
+
+---
+
 ## Technical Debt
 
 ### ~~6. Turn Counter Stays at 0 After Overlay Recreation~~ (RESOLVED)
