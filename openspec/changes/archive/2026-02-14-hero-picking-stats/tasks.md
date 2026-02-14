@@ -86,10 +86,10 @@
 
 ## 11. Testing and Documentation
 
-- [ ] 11.1 Manual test: hero panel appears during hero selection
-- [ ] 11.2 Manual test: hero stats display correctly from API
-- [ ] 11.3 Manual test: panel hides after hero selection
-- [ ] 11.4 Manual test: fallback works without premium access
+- [x] 11.1 Manual test: hero panel appears during hero selection (verified Feb 14 2026)
+- [x] 11.2 Manual test: hero stats display correctly from API (verified Feb 14 2026)
+- [x] 11.3 Manual test: panel hides after hero selection (verified Feb 14 2026)
+- [x] 11.4 Manual test: fallback works without premium access (verified Feb 14 2026)
 - [x] 11.5 Run rust-skills code review (Feb 11 2026)
 - [x] 11.6 Update docs/implementation/ with Phase 3 progress
 - [x] 11.7 Update tasks.md with completion status

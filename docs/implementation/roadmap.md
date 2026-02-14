@@ -205,7 +205,7 @@ gtk4-layer-shell = "0.2"
 
 **Goal:** Fetch and display HSReplay/Tier7 statistics.
 
-**Status:** Hero picking complete (Feb 11 2026), Quest/Trinket pending
+**Status:** Hero picking complete and verified (Feb 14 2026), Quest/Trinket pending
 
 ### Deliverables
 

@@ -245,13 +245,13 @@ Position overlay over Hearthstone window instead of full-screen.
 - [x] Trigger API call on HeroChoicesAvailable
 - [x] Spawn async task to fetch stats without blocking
 
-### Group 11: Testing and Documentation (IN PROGRESS)
-- [ ] Manual tests with live game (user testing required)
+### Group 11: Testing and Documentation (COMPLETE)
+- [x] Manual tests with live game (verified by user Feb 14 2026)
 - [x] Run rust-skills code review (Feb 11 2026)
 - [x] Update documentation
 
 ### Phase 3 Acceptance Criteria
-- [x] Hero stats display during hero selection (implemented)
+- [x] Hero stats display during hero selection (verified by user Feb 14 2026)
 - [ ] Stats filtered by MMR range (future enhancement)
 - [ ] Quest stats display when quests offered (future phase)
 - [ ] Trinket stats display when trinkets offered (future phase)
