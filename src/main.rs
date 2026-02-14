@@ -33,7 +33,8 @@ use battlegrounds_tracker::ui::hero_picking_viewmodel::HeroStatsDisplay;
 use battlegrounds_tracker::ui::panels::hero_picking::HeroPickingPanel;
 use battlegrounds_tracker::ui::panels::turn_counter::TurnCounterPanel;
 use battlegrounds_tracker::ui::{
-    BgTrackerApp, GameViewModel, HeroPickingViewModel, OverlayManager, PanelContainer, UiMessage,
+    BgTrackerApp, GameViewModel, HeroPickingViewModel, OverlayManager, PanelContainer,
+    PanelPosition, UiMessage,
 };
 use std::sync::RwLock;
 
@@ -195,14 +196,13 @@ fn main() -> glib::ExitCode {
             // Create panel container
             let mut panel_container = PanelContainer::new();
 
-            // Create and register turn counter panel
+            // Create and register turn counter panel (top-right corner)
             let turn_panel = TurnCounterPanel::new(Arc::clone(&builder_viewmodel));
-            // Position in top-left area
-            panel_container.register(turn_panel, 50.0, 50.0);
+            panel_container.register(turn_panel, PanelPosition::TopRight);
 
-            // Create and register hero picking panel (below turn counter)
+            // Create and register hero picking panel (top-left corner)
             let hero_panel = HeroPickingPanel::new(Arc::clone(&builder_hero_vm));
-            panel_container.register(hero_panel, 50.0, 100.0);
+            panel_container.register(hero_panel, PanelPosition::TopLeft);
 
             // Return the container widget
             // Note: We need to store the container somewhere to keep it alive
@@ -677,15 +677,34 @@ fn handle_event(
                     );
                 }
                 GameTag::PlayerLeaderboardPlace => {
-                    // Only log significant placements (1st place or eliminated 5-8)
-                    // and only for local player to reduce spam
-                    if let Some(local_id) = state.local_player_id()
-                        && entity_id == local_id
-                        && (value == 1 || value >= 5)
-                    {
-                        info!("Your placement: {}", value);
+                    // PlayerLeaderboardPlace is set on HERO entities, not player entities.
+                    // Check if this hero belongs to the local player.
+                    let is_local_player_hero = state
+                        .local_player()
+                        .and_then(|p| p.hero_entity_id)
+                        == Some(entity_id);
 
-                        // Game ended if placement is set - mark phase as GameOver
+                    // Game end detection:
+                    // - PlayerLeaderboardPlace changes frequently during the game (1-8 rankings)
+                    // - Placement 5-8 means eliminated (lost all health)
+                    // - Placement 1 only means "winner" at the end, not during hero selection
+                    // - We need to be past hero selection AND have played at least 2 turns
+                    //   to avoid false positives from initial position assignments
+                    let game_in_progress = state.phase() == BgPhase::Recruit
+                        || state.phase() == BgPhase::Combat;
+                    let past_early_game = state.bg_turn() >= 2;
+
+                    // Eliminated (5th-8th place) - only valid after early game
+                    let is_eliminated = value >= 5 && past_early_game;
+                    
+                    // Winner (1st place) - only valid when game is well underway
+                    // (turn 5+ to avoid false positives from position shuffling)
+                    let is_winner = value == 1 && state.bg_turn() >= 5;
+
+                    if is_local_player_hero && game_in_progress && (is_eliminated || is_winner) {
+                        info!("Your final placement: {} (turn {})", value, state.bg_turn());
+
+                        // Game ended - mark phase as GameOver
                         // This ensures catchup won't treat a finished game as active
                         state.set_phase(BgPhase::GameOver);
                         let _ = ui_tx.send_blocking(UiMessage::GameEnded);
@@ -855,11 +874,21 @@ fn handle_event(
                 ..Default::default()
             };
 
-            // Mark as local player if player_id is 1 (typically the local player)
-            // This heuristic may need refinement based on actual log patterns
-            if player_id == 1 {
+            // Mark as local player if this player has real (non-zero) account IDs.
+            // In Battlegrounds, the local player has actual Blizzard account IDs,
+            // while ghost/AI players have account_hi=0, account_lo=0.
+            let has_real_account = matches!(
+                (account_hi, account_lo),
+                (Some(hi), Some(lo)) if hi > 0 && lo > 0
+            );
+
+            if has_real_account {
                 player.is_local = true;
                 state.set_local_player_id(entity_id);
+                info!(
+                    "Local player identified: {} (entity={}, player_id={})",
+                    player.name, entity_id, player_id
+                );
                 
                 // Store account IDs for API authentication (trial tokens)
                 if let (Some(hi), Some(lo)) = (account_hi, account_lo) {
@@ -918,8 +947,30 @@ fn handle_event(
 
         LogEvent::HeroSelected { entity_id, card_id } => {
             info!("=== HERO SELECTED: {} (entity={}) ===", card_id, entity_id);
+
+            // Link the selected hero to the local player for game end detection.
+            // IMPORTANT: Only link during HeroSelection phase!
+            // The m_chosenEntities pattern fires many times during the game for various heroes,
+            // but we only want to capture the actual hero selection at the start.
+            // If we update hero_entity_id later, game end detection will check the wrong entity.
+            if state.phase() == BgPhase::HeroSelection {
+                if let Some(player) = state.local_player_mut() {
+                    player.hero_entity_id = Some(entity_id);
+                    player.hero_card_id = Some(card_id.clone());
+                    info!(
+                        "Linked hero {} (entity={}) to local player {}",
+                        card_id, entity_id, player.name
+                    );
+                }
+            } else {
+                debug!(
+                    "Ignoring HeroSelected outside HeroSelection phase (phase={:?})",
+                    state.phase()
+                );
+            }
+
             // Send to UI to hide hero picking panel
-            // Convert i32 EntityId to u32 for UiMessage (entity IDs are always positive)
+            // Convert i32 EntityId to UiMessage (entity IDs are always positive)
             let entity_id_u32 = u32::try_from(entity_id).unwrap_or(0);
             let _ = ui_tx.send_blocking(UiMessage::HeroSelected {
                 entity_id: entity_id_u32,

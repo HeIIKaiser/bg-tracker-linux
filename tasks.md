@@ -278,3 +278,29 @@ Position overlay over Hearthstone window instead of full-screen.
   - Removed 80-character truncation - now shows full guide text
   - Increased panel width from 200px to 320-400px for better readability
   - Increased `max_width_chars` from 40 to 50 for better text wrapping
+
+### UI Improvements (Feb 14 2026)
+- Moved turn tracker overlay from top-left to top-right corner
+  - Refactored PanelContainer from Fixed layout to GTK Overlay with alignment regions
+  - Added `PanelPosition` enum (TopLeft, TopRight, BottomLeft, BottomRight)
+  - Turn counter now uses `PanelPosition::TopRight`, hero picking uses `PanelPosition::TopLeft`
+  - Better separation of concerns - panels don't need absolute coordinates
+
+### Bug Fixes (Feb 14 2026)
+- Fixed overlay not hiding when BG game ends
+  - Root cause: Game end detection compared `entity_id` against `local_player_id` (player entity)
+    but `PlayerLeaderboardPlace` is set on **hero entities**, not player entities
+  - Also: Local player identification used `player_id == 1` heuristic, which is wrong in BG
+    where player IDs can be 7, 15, etc. (the actual local player has real account IDs)
+  - Fix 1: Identify local player by checking for non-zero `account_hi`/`account_lo`
+  - Fix 2: Link hero entity to local player when `HeroSelected` event fires
+  - Fix 3: Check `hero_entity_id` instead of `local_player_id` in game end detection
+  - Now correctly sends `GameEnded` message when local player gets 1st place or is eliminated (5th-8th)
+
+- Fixed overlay showing for old finished games during catchup
+  - Root cause: `HeroSelected` event fires many times during a game (for various hero entities)
+    which was overwriting the `hero_entity_id` with non-player heroes
+  - When tracker started after game ended, the final `hero_entity_id` didn't match the
+    `PlayerLeaderboardPlace` entity, so game end was never detected during catchup
+  - Fix: Only link `hero_entity_id` during `HeroSelection` phase
+  - Later `HeroSelected` events (for other heroes in game) are now ignored

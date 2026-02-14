@@ -2,10 +2,29 @@
 //!
 //! Panels are individual UI components (turn counter, stats, etc.) that
 //! can be positioned and shown/hidden independently.
+//!
+//! # Layout
+//!
+//! The container uses a GTK Overlay with positioned boxes for different
+//! screen regions (top-left, top-right, etc.). Panels are added to the
+//! appropriate region based on their `PanelPosition`.
 
 use gtk4::prelude::*;
-use gtk4::{Fixed, Widget};
+use gtk4::{Align, Box as GtkBox, Orientation, Overlay, Widget};
 use std::collections::HashMap;
+
+/// Position for a panel within the overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PanelPosition {
+    /// Top-left corner of the overlay.
+    TopLeft,
+    /// Top-right corner of the overlay.
+    TopRight,
+    /// Bottom-left corner of the overlay.
+    BottomLeft,
+    /// Bottom-right corner of the overlay.
+    BottomRight,
+}
 
 /// Trait for overlay panels.
 pub trait Panel {
@@ -34,34 +53,89 @@ pub trait Panel {
     }
 }
 
-/// Container for managing multiple panels.
+/// Container for managing multiple panels using GTK alignment.
+///
+/// Uses an Overlay with positioned boxes for each corner region.
+/// Panels are added to the appropriate region and stack vertically.
 pub struct PanelContainer {
-    container: Fixed,
+    container: Overlay,
+    /// Boxes for each position region.
+    regions: HashMap<PanelPosition, GtkBox>,
     panels: HashMap<String, Box<dyn Panel>>,
 }
 
 impl PanelContainer {
     /// Create a new panel container.
     pub fn new() -> Self {
-        let container = Fixed::new();
+        let container = Overlay::new();
         container.set_hexpand(true);
         container.set_vexpand(true);
 
+        // Create an empty child to allow the overlay to expand
+        let empty = GtkBox::new(Orientation::Vertical, 0);
+        empty.set_hexpand(true);
+        empty.set_vexpand(true);
+        container.set_child(Some(&empty));
+
+        let mut regions = HashMap::new();
+
+        // Create region boxes for each corner
+        for position in [
+            PanelPosition::TopLeft,
+            PanelPosition::TopRight,
+            PanelPosition::BottomLeft,
+            PanelPosition::BottomRight,
+        ] {
+            let region_box = GtkBox::new(Orientation::Vertical, 8);
+            region_box.set_margin_top(10);
+            region_box.set_margin_bottom(10);
+            region_box.set_margin_start(10);
+            region_box.set_margin_end(10);
+
+            // Set alignment based on position
+            match position {
+                PanelPosition::TopLeft => {
+                    region_box.set_halign(Align::Start);
+                    region_box.set_valign(Align::Start);
+                }
+                PanelPosition::TopRight => {
+                    region_box.set_halign(Align::End);
+                    region_box.set_valign(Align::Start);
+                }
+                PanelPosition::BottomLeft => {
+                    region_box.set_halign(Align::Start);
+                    region_box.set_valign(Align::End);
+                }
+                PanelPosition::BottomRight => {
+                    region_box.set_halign(Align::End);
+                    region_box.set_valign(Align::End);
+                }
+            }
+
+            container.add_overlay(&region_box);
+            regions.insert(position, region_box);
+        }
+
         Self {
             container,
+            regions,
             panels: HashMap::new(),
         }
     }
 
     /// Get the container widget.
-    pub fn widget(&self) -> &Fixed {
+    pub fn widget(&self) -> &Overlay {
         &self.container
     }
 
-    /// Register a panel with the container.
-    pub fn register<P: Panel + 'static>(&mut self, panel: P, x: f64, y: f64) {
+    /// Register a panel at a specific position.
+    pub fn register<P: Panel + 'static>(&mut self, panel: P, position: PanelPosition) {
         let id = panel.id().to_string();
-        self.container.put(panel.widget(), x, y);
+
+        if let Some(region) = self.regions.get(&position) {
+            region.append(panel.widget());
+        }
+
         self.panels.insert(id, Box::new(panel));
     }
 
@@ -88,13 +162,6 @@ impl PanelContainer {
     pub fn update_all(&self) {
         for panel in self.panels.values() {
             panel.update();
-        }
-    }
-
-    /// Move a panel to a new position.
-    pub fn move_panel(&self, id: &str, x: f64, y: f64) {
-        if let Some(panel) = self.panels.get(id) {
-            self.container.move_(panel.widget(), x, y);
         }
     }
 }
