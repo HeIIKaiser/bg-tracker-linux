@@ -210,17 +210,17 @@ fn main() -> glib::ExitCode {
             panel_container.widget().clone().upcast()
         });
 
-        // Check initial Hearthstone state and set overlay visibility accordingly
-        // Note: Initial geometry comes via WindowDetectorEvent::GeometryChanged
-        // which is emitted right after HearthstoneRunning, so we start without geometry
-        // and update_geometry() will be called when the event arrives
-        let hs_running = is_hearthstone_running();
-        if hs_running {
-            overlay_manager.show();
-            info!("Overlay shown (Hearthstone already running, waiting for geometry)");
-        } else {
-            info!("Overlay hidden (waiting for Hearthstone)");
-        }
+        // BG-only overlay visibility state tracking
+        // Overlay is only shown when BOTH conditions are true:
+        // 1. Hearthstone is running (hs_running)
+        // 2. A Battlegrounds game is active (bg_active)
+        // This prevents the overlay from appearing in menus and non-BG game modes.
+        let hs_running_initial = is_hearthstone_running();
+        info!(
+            "Initial state: Hearthstone {}",
+            if hs_running_initial { "running" } else { "not running" }
+        );
+        // Overlay starts hidden - will be shown when BG game starts (via CatchupComplete or GameStarted)
 
         // Clone for the message handler closure
         let handler_viewmodel = Arc::clone(&activate_viewmodel);
@@ -230,17 +230,30 @@ fn main() -> glib::ExitCode {
         // Set up message receiver in the glib main context
         let rx_clone = rx.clone();
         glib::spawn_future_local(async move {
+            // State tracking for BG-only overlay visibility
+            let mut hs_running = hs_running_initial;
+            let mut bg_active = false;
+
             while let Ok(message) = rx_clone.recv().await {
                 debug!("UI received message: {:?}", message);
 
-                // Handle overlay visibility and geometry based on Hearthstone state
+                // Handle overlay visibility and geometry based on Hearthstone + BG state
                 match &message {
                     UiMessage::HearthstoneRunning => {
-                        info!("Hearthstone detected - showing overlay");
-                        handler_overlay.show();
+                        hs_running = true;
+                        info!("Hearthstone detected");
+                        // Only show overlay if BG game is already active (mid-game tracker start)
+                        if bg_active {
+                            info!("BG game active - showing overlay");
+                            handler_overlay.show();
+                        } else {
+                            info!("Waiting for BG game to start");
+                        }
                     }
                     UiMessage::HearthstoneStopped => {
                         info!("Hearthstone stopped - hiding overlay");
+                        hs_running = false;
+                        bg_active = false; // Game can't be active if HS stopped
                         handler_overlay.hide();
                     }
                     UiMessage::GeometryChanged(geometry) => {
@@ -248,17 +261,13 @@ fn main() -> glib::ExitCode {
                             "Hearthstone window geometry: x={}, y={}, {}x{}",
                             geometry.x, geometry.y, geometry.width, geometry.height
                         );
-                        // Update overlay position to match Hearthstone window
-                        if handler_overlay.is_visible() {
-                            handler_overlay.update_geometry(Some(*geometry));
-                        }
+                        // Always update geometry (even when hidden) so it's ready when we show
+                        handler_overlay.update_geometry(Some(*geometry));
                     }
                     UiMessage::GeometryLost => {
                         debug!("Hearthstone window geometry lost");
                         // Fall back to full-screen mode when geometry is unavailable
-                        if handler_overlay.is_visible() {
-                            handler_overlay.update_geometry(None);
-                        }
+                        handler_overlay.update_geometry(None);
                     }
                     UiMessage::HeroChoicesAvailable { choices } => {
                         info!("UI: Hero choices available ({} heroes)", choices.len());
@@ -304,6 +313,33 @@ fn main() -> glib::ExitCode {
                         if let Ok(mut vm) = handler_hero_vm.write() {
                             vm.clear();
                         }
+                    }
+                    UiMessage::GameStarted => {
+                        info!("BG game started");
+                        bg_active = true;
+                        if hs_running {
+                            info!("Showing overlay for BG game");
+                            handler_overlay.show();
+                        }
+                    }
+                    UiMessage::GameEnded => {
+                        info!("BG game ended - hiding overlay");
+                        bg_active = false;
+                        handler_overlay.hide();
+                    }
+                    UiMessage::CatchupComplete { turn, is_game_active } => {
+                        info!(
+                            "Catchup complete: turn={}, game_active={}",
+                            turn, is_game_active
+                        );
+                        if *is_game_active {
+                            bg_active = true;
+                            if hs_running {
+                                info!("Mid-game start detected - showing overlay");
+                                handler_overlay.show();
+                            }
+                        }
+                        // If not game_active, overlay stays hidden
                     }
                     _ => {}
                 }
@@ -649,10 +685,10 @@ fn handle_event(
                     {
                         info!("Your placement: {}", value);
 
-                        // Game ended if placement is set
-                        if value >= 5 || value == 1 {
-                            let _ = ui_tx.send_blocking(UiMessage::GameEnded);
-                        }
+                        // Game ended if placement is set - mark phase as GameOver
+                        // This ensures catchup won't treat a finished game as active
+                        state.set_phase(BgPhase::GameOver);
+                        let _ = ui_tx.send_blocking(UiMessage::GameEnded);
                     }
                 }
                 GameTag::BoardVisualState => {

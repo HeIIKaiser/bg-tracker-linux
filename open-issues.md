@@ -177,31 +177,35 @@ The timer pattern is robust because:
 
 ---
 
-### 5. Show Overlay Only in Battlegrounds Mode
-**Status:** Parked for Later  
+### ~~5. Show Overlay Only in Battlegrounds Mode~~ (RESOLVED)
+**Status:** FIXED ✓ (Verified Feb 14 2026)  
 **Priority:** MEDIUM  
-**Description:** Currently the overlay shows whenever the Hearthstone.exe process is running. This includes main menu, collection manager, and all game modes (Standard, Wild, Arena, etc.). Since this is a Battlegrounds-specific tracker, the overlay should only appear when playing Battlegrounds.
+**Description:** Previously the overlay showed whenever the Hearthstone.exe process was running, including main menu and non-BG game modes.
 
-**Current Behavior:**
-- Overlay shows when Hearthstone process detected
-- Overlay hides when Hearthstone process stops
+**Fix Applied:**
+Implemented two-flag visibility control in main.rs message handler:
+- `hs_running`: Set when HearthstoneRunning received, cleared on HearthstoneStopped
+- `bg_active`: Set on GameStarted or CatchupComplete (if game active), cleared on GameEnded
 
-**Desired Behavior:**
-- Overlay hidden until BG game/mode is detected
-- Show during hero selection, recruit, and combat phases
-- Hide when returning to main menu or playing other modes
+Overlay only shows when BOTH flags are true.
 
-**Implementation Options:**
-1. **BG Game Only:** Show when `is_battlegrounds = true` in GameState (misses hero selection)
-2. **BG Mode Entry:** Detect when player enters BG mode from menu (requires additional log parsing)
-3. **Hybrid:** Show on BG game start, keep showing until explicitly leaving BG mode
+**Additional Fix (Feb 14 2026):**
+Window geometry wasn't being applied when overlay was shown because:
+1. GeometryChanged events were ignored when overlay was hidden
+2. show() called show_with_geometry(None), resetting stored geometry
 
-**Technical Notes:**
-- `GameState::is_battlegrounds` flag exists and is set during game parsing
-- May need to parse additional log events to detect BG mode entry before game starts
-- Consider: what happens when player quits mid-game vs finishing?
+Fixed by:
+1. Always storing geometry in update_geometry(), even when overlay is hidden
+2. Changed show() to use stored geometry: `show_with_geometry(self.inner.borrow().geometry)`
 
-**Decision:** TBD - implement after core overlay functionality is complete
+**Bug Fix for Stale Game Detection:**
+When Hearthstone restarts, the log watcher would find the old game and report it as active. Fixed by setting `BgPhase::GameOver` when `PlayerLeaderboardPlace` is set, so finished games don't appear active during catchup.
+
+**Files Modified:**
+- `src/main.rs` - Added hs_running/bg_active state tracking, GameStarted/GameEnded/CatchupComplete handlers, set GameOver phase on placement
+- `src/ui/overlay.rs` - show() now uses stored geometry instead of resetting to None
+
+**Verification:** Tested: overlay hidden in menu, shows during BG game, hides on game end, positions correctly over Hearthstone window
 
 ---
 

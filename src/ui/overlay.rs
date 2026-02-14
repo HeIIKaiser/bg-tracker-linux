@@ -93,16 +93,21 @@ impl OverlayManager {
 
     /// Show the overlay window.
     ///
-    /// If the window doesn't exist, creates a new one.
+    /// If the window doesn't exist, creates a new one using the stored geometry.
     /// If it already exists, this is a no-op.
+    ///
+    /// Note: Call `update_geometry()` before `show()` to set the position.
     pub fn show(&self) {
-        self.show_with_geometry(None);
+        let geometry = self.inner.borrow().geometry;
+        self.show_with_geometry(geometry);
     }
 
     /// Show the overlay window with specific geometry.
     ///
     /// If geometry is provided, the overlay will be positioned and sized
     /// to match. If None, falls back to full-screen mode.
+    ///
+    /// Note: This overwrites any previously stored geometry.
     pub fn show_with_geometry(&self, geometry: Option<WindowGeometry>) {
         let mut inner = self.inner.borrow_mut();
 
@@ -118,7 +123,7 @@ impl OverlayManager {
 
         inner.geometry = geometry;
 
-        tracing::info!("Creating new overlay window");
+        tracing::info!("Creating new overlay window (geometry: {:?})", geometry);
 
         let window = Self::create_layer_shell_window(&self.app, geometry);
 
@@ -184,7 +189,7 @@ impl OverlayManager {
         let old_geometry = inner.geometry;
         inner.geometry = geometry;
 
-        // If window exists, update it
+        // If window exists, update it; otherwise just store for next show()
         if let Some(ref window) = inner.window {
             match (old_geometry, geometry) {
                 // Both have geometry - can update margins in place
