@@ -116,6 +116,9 @@ pub struct AuthManager {
     oauth_data: Option<OAuthData>,
     trial_data: Option<TrialData>,
     current_game_id: Option<u32>,
+    /// Account IDs extracted from Power.log (for trial activation without OAuth).
+    log_account_hi: Option<u64>,
+    log_account_lo: Option<u64>,
 }
 
 impl AuthManager {
@@ -135,6 +138,8 @@ impl AuthManager {
             oauth_data: None,
             trial_data: None,
             current_game_id: None,
+            log_account_hi: None,
+            log_account_lo: None,
         }
     }
 
@@ -145,6 +150,8 @@ impl AuthManager {
             oauth_data: None,
             trial_data: None,
             current_game_id: None,
+            log_account_hi: None,
+            log_account_lo: None,
         }
     }
 
@@ -276,12 +283,36 @@ impl AuthManager {
     }
 
     /// Get account IDs for trial activation.
+    /// 
+    /// Prefers account IDs extracted from Power.log (no OAuth needed),
+    /// falls back to OAuth data if log-extracted IDs not available.
     pub fn account_ids(&mut self) -> Option<(u64, u64)> {
+        // First try log-extracted account IDs (works without OAuth)
+        if let (Some(hi), Some(lo)) = (self.log_account_hi, self.log_account_lo) {
+            return Some((hi, lo));
+        }
+
+        // Fall back to OAuth data
         self.load_oauth()
             .and_then(|oauth| match (oauth.account_hi, oauth.account_lo) {
                 (Some(hi), Some(lo)) => Some((hi, lo)),
                 _ => None,
             })
+    }
+
+    /// Set account IDs extracted from Power.log.
+    /// 
+    /// These IDs are used for trial token activation without requiring OAuth.
+    /// Called when we parse a Player entity with GameAccountId from the log.
+    pub fn set_account_ids_from_log(&mut self, hi: u64, lo: u64) {
+        info!("Setting account IDs from Power.log: hi={}, lo={}", hi, lo);
+        self.log_account_hi = Some(hi);
+        self.log_account_lo = Some(lo);
+    }
+
+    /// Check if account IDs are available for trial activation.
+    pub fn has_account_ids(&mut self) -> bool {
+        self.account_ids().is_some()
     }
 }
 
@@ -413,5 +444,35 @@ mod tests {
 
         manager.clear_game();
         assert!(manager.current_game_id.is_none());
+    }
+
+    #[test]
+    fn test_auth_manager_log_account_ids() {
+        let mut manager = AuthManager::with_data_dir(PathBuf::from("/tmp/test"));
+        
+        // Initially no account IDs
+        assert!(!manager.has_account_ids());
+        assert!(manager.account_ids().is_none());
+
+        // Set account IDs from Power.log
+        manager.set_account_ids_from_log(144115198130930503, 15772034);
+        
+        // Now account IDs are available
+        assert!(manager.has_account_ids());
+        assert_eq!(manager.account_ids(), Some((144115198130930503, 15772034)));
+    }
+
+    #[test]
+    fn test_auth_manager_log_ids_preferred_over_oauth() {
+        let mut manager = AuthManager::with_data_dir(PathBuf::from("/tmp/test-nonexistent"));
+        
+        // No OAuth data available (path doesn't exist)
+        assert!(manager.account_ids().is_none());
+        
+        // Set log-extracted account IDs
+        manager.set_account_ids_from_log(111, 222);
+        
+        // Log IDs should be returned
+        assert_eq!(manager.account_ids(), Some((111, 222)));
     }
 }

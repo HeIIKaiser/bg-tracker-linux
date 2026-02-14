@@ -51,6 +51,17 @@ pub enum UiMessage {
         /// Stats by DBF ID
         stats: Vec<(i32, HeroStatsDisplay)>,
     },
+    /// Hero guides loaded from API.
+    HeroGuidesLoaded {
+        /// Guides by DBF ID
+        guides: Vec<(i32, String)>,
+    },
+    /// DBF IDs resolved for hero choices.
+    /// Sent before stats/guides to allow matching by DBF ID.
+    HeroDbfIdsResolved {
+        /// Card ID to DBF ID mapping
+        card_id_to_dbf_id: Vec<(String, i32)>,
+    },
     /// Hero stats loading failed.
     HeroStatsError {
         /// Error message
@@ -133,6 +144,8 @@ impl GameViewModel {
             }
             UiMessage::HeroChoicesAvailable { .. }
             | UiMessage::HeroStatsLoaded { .. }
+            | UiMessage::HeroGuidesLoaded { .. }
+            | UiMessage::HeroDbfIdsResolved { .. }
             | UiMessage::HeroStatsError { .. }
             | UiMessage::HeroSelected { .. } => {
                 // Hero picking events are handled by HeroPickingViewModel

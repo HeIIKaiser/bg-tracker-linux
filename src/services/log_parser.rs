@@ -75,6 +75,10 @@ pub enum LogEvent {
         entity_id: EntityId,
         player_id: i32,
         name: String,
+        /// Blizzard account hi part (for HSReplay API)
+        account_hi: Option<u64>,
+        /// Blizzard account lo part (for HSReplay API)
+        account_lo: Option<u64>,
     },
 
     /// Game entity tag (at game start).
@@ -114,7 +118,7 @@ lazy_static! {
 
     // Player EntityID=2 PlayerID=1 GameAccountId=[hi=144115198130930503 lo=123456789]
     static ref PLAYER_RE: Regex = Regex::new(
-        r"Player EntityID=(\d+) PlayerID=(\d+)"
+        r"Player EntityID=(\d+) PlayerID=(\d+)(?: GameAccountId=\[hi=(\d+) lo=(\d+)\])?"
     ).unwrap();
 
     // FULL_ENTITY - Creating ID=4 CardID=TB_BaconShop_HERO_01
@@ -391,10 +395,14 @@ impl LogParser {
         if let Some(caps) = PLAYER_RE.captures(content) {
             let entity_id: EntityId = caps.get(1)?.as_str().parse().ok()?;
             let player_id: i32 = caps.get(2)?.as_str().parse().ok()?;
+            let account_hi: Option<u64> = caps.get(3).and_then(|m| m.as_str().parse().ok());
+            let account_lo: Option<u64> = caps.get(4).and_then(|m| m.as_str().parse().ok());
             return Some(LogEvent::Player {
                 entity_id,
                 player_id,
                 name: String::new(), // Name is usually in a separate field
+                account_hi,
+                account_lo,
             });
         }
 
@@ -902,10 +910,39 @@ mod game_entity_block_tests {
                 entity_id,
                 player_id,
                 name,
+                account_hi,
+                account_lo,
             }) => {
                 assert_eq!(entity_id, 2);
                 assert_eq!(player_id, 1);
                 assert!(name.is_empty()); // Name is not in the log line
+                assert_eq!(account_hi, Some(144115198130930503));
+                assert_eq!(account_lo, Some(123456789));
+            }
+            other => panic!("Expected Player, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_parse_player_entity_without_account_id() {
+        let mut parser = LogParser::new();
+        // Older log format without GameAccountId
+        let line = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     Player EntityID=3 PlayerID=2";
+
+        let event = parser.parse_line(line);
+        match event {
+            Some(LogEvent::Player {
+                entity_id,
+                player_id,
+                name,
+                account_hi,
+                account_lo,
+            }) => {
+                assert_eq!(entity_id, 3);
+                assert_eq!(player_id, 2);
+                assert!(name.is_empty());
+                assert_eq!(account_hi, None);
+                assert_eq!(account_lo, None);
             }
             other => panic!("Expected Player, got {:?}", other),
         }

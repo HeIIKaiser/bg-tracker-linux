@@ -71,6 +71,8 @@ fn process_event(state: &mut GameState, event: LogEvent) {
             entity_id,
             player_id: _,
             name,
+            account_hi: _,
+            account_lo: _,
         } => {
             // Create entity via entity manager
             let _ = state.entities_mut().get_or_create(entity_id);

@@ -36,6 +36,11 @@ pub struct CardInfo {
     /// Whether this is a Battlegrounds-specific card
     #[serde(default)]
     pub battlegrounds: bool,
+
+    /// For hero skins, the DBF ID of the base hero.
+    /// Used to map skin variants to their base hero for guide lookups.
+    #[serde(rename = "battlegroundsSkinParentId", default)]
+    pub skin_parent_id: Option<i32>,
 }
 
 impl CardInfo {
@@ -141,6 +146,29 @@ impl CardDatabase {
             .get(&dbf_id)
             .filter(|c| c.card_type == "HERO")
             .map(|c| c.name.as_str())
+    }
+
+    /// Get the base hero DBF ID for a card.
+    ///
+    /// If the card is a skin, returns the parent hero's DBF ID.
+    /// Otherwise, returns the card's own DBF ID.
+    /// This is useful for API lookups that require base hero IDs.
+    pub fn get_base_hero_dbf_id(&self, card_id: &str) -> Option<i32> {
+        self.by_card_id.get(card_id).map(|card| {
+            // If this is a skin, return the parent's DBF ID
+            card.skin_parent_id.unwrap_or(card.dbf_id)
+        })
+    }
+
+    /// Get the base hero DBF ID from a DBF ID.
+    ///
+    /// If the DBF ID corresponds to a skin, returns the parent hero's DBF ID.
+    /// Otherwise, returns the input DBF ID.
+    pub fn resolve_skin_to_base(&self, dbf_id: i32) -> i32 {
+        self.by_dbf_id
+            .get(&dbf_id)
+            .and_then(|card| card.skin_parent_id)
+            .unwrap_or(dbf_id)
     }
 
     /// Get all Battlegrounds heroes.
@@ -314,6 +342,7 @@ mod tests {
             card_type: "HERO".to_string(),
             set: "BATTLEGROUNDS".to_string(),
             battlegrounds: true,
+            skin_parent_id: None,
         };
         assert!(bg_hero.is_bg_hero());
 
@@ -324,6 +353,7 @@ mod tests {
             card_type: "HERO".to_string(),
             set: "".to_string(),
             battlegrounds: false,
+            skin_parent_id: None,
         };
         assert!(bg_hero2.is_bg_hero());
 
@@ -334,6 +364,7 @@ mod tests {
             card_type: "HERO".to_string(),
             set: "CORE".to_string(),
             battlegrounds: false,
+            skin_parent_id: None,
         };
         assert!(!regular_hero.is_bg_hero());
 
@@ -344,6 +375,7 @@ mod tests {
             card_type: "MINION".to_string(),
             set: "BATTLEGROUNDS".to_string(),
             battlegrounds: true,
+            skin_parent_id: None,
         };
         assert!(!minion.is_bg_hero());
     }

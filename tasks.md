@@ -259,4 +259,22 @@ Position overlay over Hearthstone window instead of full-screen.
 - [ ] Caching for repeated requests (future enhancement)
 
 ### Test Count
-- 154 tests total (123 unit + 16 integration + 15 catchup)
+- 160 tests total (129 unit + 16 integration + 15 catchup)
+
+### Bug Fixes (Feb 13 2026)
+- Fixed HSReplay API deserialization error: `favorable_tribes` field can be `null`
+  - `#[serde(default)]` only handles missing fields, not explicit `null` values
+  - Added custom deserializer `deserialize_nullable_vec` to handle both cases
+  - Added 3 unit tests for nullable, empty, and populated `favorable_tribes`
+
+- Fixed hero guides not displaying (showing `--` instead of guide text)
+  - Root cause: Viewmodel hero choices had `dbf_id: None` because `resolve_dbf_ids` was never called
+  - Guides/stats are keyed by DBF ID but couldn't match to choices without DBF IDs
+  - Added `UiMessage::HeroDbfIdsResolved` to send card_id → dbf_id mapping from API task
+  - Added `set_dbf_id_for_card()` method to HeroPickingViewModel
+  - UI handler now sets DBF IDs before stats/guides arrive
+
+- Improved hero guide text display
+  - Removed 80-character truncation - now shows full guide text
+  - Increased panel width from 200px to 320-400px for better readability
+  - Increased `max_width_chars` from 40 to 50 for better text wrapping

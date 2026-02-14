@@ -19,6 +19,8 @@ pub struct HeroChoiceDisplay {
     pub name: String,
     /// Statistics for this hero (None if not loaded)
     pub stats: Option<HeroStatsDisplay>,
+    /// Text guide for this hero (None if not loaded)
+    pub guide: Option<String>,
 }
 
 impl HeroChoiceDisplay {
@@ -30,6 +32,7 @@ impl HeroChoiceDisplay {
             dbf_id: None, // Will be resolved from card database
             name: choice.name.clone(),
             stats: None,
+            guide: None,
         }
     }
 
@@ -41,6 +44,7 @@ impl HeroChoiceDisplay {
             dbf_id: None,
             name,
             stats: None,
+            guide: None,
         }
     }
 
@@ -54,6 +58,17 @@ impl HeroChoiceDisplay {
     pub fn with_stats(mut self, stats: HeroStatsDisplay) -> Self {
         self.stats = Some(stats);
         self
+    }
+
+    /// Set the guide text for this hero.
+    pub fn with_guide(mut self, guide: String) -> Self {
+        self.guide = Some(guide);
+        self
+    }
+
+    /// Check if this hero has displayable info (stats or guide).
+    pub fn has_info(&self) -> bool {
+        self.stats.is_some() || self.guide.is_some()
     }
 }
 
@@ -209,6 +224,15 @@ impl HeroPickingViewModel {
         }
     }
 
+    /// Set DBF ID for a specific card by card_id.
+    ///
+    /// Used when DBF IDs are resolved externally and sent via message.
+    pub fn set_dbf_id_for_card(&mut self, card_id: &str, dbf_id: i32) {
+        if let Some(choice) = self.choices.iter_mut().find(|c| c.card_id == card_id) {
+            choice.dbf_id = Some(dbf_id);
+        }
+    }
+
     /// Set stats for heroes by DBF ID.
     ///
     /// Stats are matched to choices by DBF ID.
@@ -216,6 +240,18 @@ impl HeroPickingViewModel {
         for (dbf_id, hero_stats) in stats {
             if let Some(choice) = self.choices.iter_mut().find(|c| c.dbf_id == Some(dbf_id)) {
                 choice.stats = Some(hero_stats);
+            }
+        }
+        self.loading_state = LoadingState::Loaded;
+    }
+
+    /// Set guides for heroes by DBF ID.
+    ///
+    /// Guides are matched to choices by DBF ID.
+    pub fn set_guides(&mut self, guides: Vec<(i32, String)>) {
+        for (dbf_id, guide_text) in guides {
+            if let Some(choice) = self.choices.iter_mut().find(|c| c.dbf_id == Some(dbf_id)) {
+                choice.guide = Some(guide_text);
             }
         }
         self.loading_state = LoadingState::Loaded;
@@ -292,6 +328,16 @@ impl HeroPickingViewModel {
     /// Check if any choices have stats.
     pub fn has_stats(&self) -> bool {
         self.choices.iter().any(|c| c.stats.is_some())
+    }
+
+    /// Check if any choices have guides.
+    pub fn has_guides(&self) -> bool {
+        self.choices.iter().any(|c| c.guide.is_some())
+    }
+
+    /// Check if any choices have info (stats or guides).
+    pub fn has_info(&self) -> bool {
+        self.choices.iter().any(|c| c.has_info())
     }
 
     /// Get number of choices.

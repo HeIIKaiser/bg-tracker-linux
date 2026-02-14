@@ -23,7 +23,7 @@ use battlegrounds_tracker::LogEvent;
 use battlegrounds_tracker::core::game_state::{BgPhase, BgPlayer, GameState};
 use battlegrounds_tracker::core::game_tag::GameTag;
 use battlegrounds_tracker::data::cards::CardDatabase;
-use battlegrounds_tracker::services::api::hsreplay::{HeroPickStatsParams, HSReplayClient};
+use battlegrounds_tracker::services::api::hsreplay::HSReplayClient;
 use battlegrounds_tracker::services::log_parser::{HeroChoice, LogParser};
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
 use battlegrounds_tracker::services::window_detector::{
@@ -273,6 +273,26 @@ fn main() -> glib::ExitCode {
                             vm.sort_by_placement();
                         }
                     }
+                    UiMessage::HeroGuidesLoaded { guides } => {
+                        info!("UI: Hero guides loaded ({} entries)", guides.len());
+                        if let Ok(mut vm) = handler_hero_vm.write() {
+                            vm.set_guides(guides.clone());
+                        }
+                    }
+                    UiMessage::HeroDbfIdsResolved {
+                        card_id_to_dbf_id,
+                    } => {
+                        info!(
+                            "UI: Hero DBF IDs resolved ({} entries)",
+                            card_id_to_dbf_id.len()
+                        );
+                        if let Ok(mut vm) = handler_hero_vm.write() {
+                            // Set DBF IDs on choices by card_id lookup
+                            for (card_id, dbf_id) in card_id_to_dbf_id {
+                                vm.set_dbf_id_for_card(card_id, *dbf_id);
+                            }
+                        }
+                    }
                     UiMessage::HeroStatsError { message } => {
                         warn!("UI: Hero stats error: {}", message);
                         if let Ok(mut vm) = handler_hero_vm.write() {
@@ -339,20 +359,29 @@ fn load_panel_css() {
     );
 }
 
-/// Fetch hero stats from HSReplay API and send to UI.
+/// Fetch hero info from HSReplay API and send to UI.
+///
+/// Uses the public hero guides endpoint (no authentication required).
+/// Note: Premium tier stats would require OAuth authentication which is
+/// not currently implemented, so we use guides as a fallback.
 async fn fetch_hero_stats(
     choices: Vec<HeroChoice>,
     tx: async_channel::Sender<UiMessage>,
     card_db: Arc<CardDatabase>,
     client: Arc<HSReplayClient>,
 ) {
-    // Resolve CardIDs to DBF IDs using the card database
-    let dbf_ids: Vec<i32> = choices
+    // Resolve CardIDs to base hero DBF IDs using the card database.
+    // This handles skin variants by mapping them to their base hero.
+    let card_id_to_dbf_id: Vec<(String, i32)> = choices
         .iter()
-        .filter_map(|c| card_db.card_id_to_dbf_id(&c.card_id))
+        .filter_map(|c| {
+            card_db
+                .get_base_hero_dbf_id(&c.card_id)
+                .map(|dbf_id| (c.card_id.clone(), dbf_id))
+        })
         .collect();
 
-    if dbf_ids.is_empty() {
+    if card_id_to_dbf_id.is_empty() {
         warn!("Could not resolve any hero card IDs to DBF IDs - card database may not be loaded");
         let _ = tx
             .send(UiMessage::HeroStatsError {
@@ -362,39 +391,64 @@ async fn fetch_hero_stats(
         return;
     }
 
+    // Send DBF ID mapping to UI so it can match stats/guides to choices
+    let _ = tx
+        .send(UiMessage::HeroDbfIdsResolved {
+            card_id_to_dbf_id: card_id_to_dbf_id.clone(),
+        })
+        .await;
+
+    let dbf_ids: Vec<i32> = card_id_to_dbf_id.iter().map(|(_, dbf_id)| *dbf_id).collect();
+
     info!(
-        "Fetching hero stats for {} DBF IDs: {:?}",
+        "Fetching hero info for {} DBF IDs: {:?}",
         dbf_ids.len(),
         dbf_ids
     );
 
-    // Call HSReplay API
-    let params = HeroPickStatsParams {
-        hero_dbf_ids: dbf_ids.clone(),
-        language_code: "enUS".to_string(),
-        ..Default::default()
-    };
-
-    match client.get_hero_pick_stats(&params).await {
+    // Call HSReplay public API (no auth required)
+    match client.get_hero_info(&dbf_ids, "enUS").await {
         Ok(hero_infos) => {
-            info!("Received stats for {} heroes from API", hero_infos.len());
+            info!("Received info for {} heroes from API", hero_infos.len());
 
-            // Convert HeroInfo to (dbf_id, HeroStatsDisplay) pairs
-            let stats: Vec<(i32, HeroStatsDisplay)> = hero_infos
-                .iter()
-                .map(|info| {
-                    let tier = info.tier.unwrap_or(5);
-                    let avg_placement = info.avg_placement.unwrap_or(5.0);
-                    let pick_rate = info.pick_rate.unwrap_or(0.0) * 100.0; // Convert to percentage
+            // Check if we have any stats (premium) or just guides (public)
+            let has_stats = hero_infos.iter().any(|info| info.tier.is_some());
 
-                    (info.dbf_id, HeroStatsDisplay::new(tier, avg_placement, pick_rate))
-                })
-                .collect();
+            if has_stats {
+                // Convert HeroInfo to (dbf_id, HeroStatsDisplay) pairs for stats
+                let stats: Vec<(i32, HeroStatsDisplay)> = hero_infos
+                    .iter()
+                    .filter(|info| info.tier.is_some())
+                    .map(|info| {
+                        let tier = info.tier.unwrap_or(5);
+                        let avg_placement = info.avg_placement.unwrap_or(5.0);
+                        let pick_rate = info.pick_rate.unwrap_or(0.0) * 100.0;
 
-            let _ = tx.send(UiMessage::HeroStatsLoaded { stats }).await;
+                        (info.dbf_id, HeroStatsDisplay::new(tier, avg_placement, pick_rate))
+                    })
+                    .collect();
+
+                let _ = tx.send(UiMessage::HeroStatsLoaded { stats }).await;
+            } else {
+                // No stats available, send guides instead
+                let guides: Vec<(i32, String)> = hero_infos
+                    .iter()
+                    .filter_map(|info| {
+                        info.guide.as_ref().map(|g| (info.dbf_id, g.clone()))
+                    })
+                    .collect();
+
+                if guides.is_empty() {
+                    info!("No guides available for selected heroes");
+                } else {
+                    info!("Sending {} hero guides to UI", guides.len());
+                }
+
+                let _ = tx.send(UiMessage::HeroGuidesLoaded { guides }).await;
+            }
         }
         Err(e) => {
-            warn!("Failed to fetch hero stats: {}", e);
+            warn!("Failed to fetch hero info: {}", e);
             let _ = tx
                 .send(UiMessage::HeroStatsError {
                     message: format!("API error: {}", e),
@@ -747,8 +801,10 @@ fn handle_event(
             entity_id,
             player_id,
             name,
+            account_hi,
+            account_lo,
         } => {
-            info!("Player {}: entity_id={}", player_id, entity_id);
+            info!("Player {}: entity_id={}, account_hi={:?}, account_lo={:?}", player_id, entity_id, account_hi, account_lo);
 
             // Create a BgPlayer for this player
             let player_name = if name.is_empty() {
@@ -768,6 +824,18 @@ fn handle_event(
             if player_id == 1 {
                 player.is_local = true;
                 state.set_local_player_id(entity_id);
+                
+                // Store account IDs for API authentication (trial tokens)
+                if let (Some(hi), Some(lo)) = (account_hi, account_lo) {
+                    state.set_account_ids(hi, lo);
+                    info!("Local player account IDs stored: hi={}, lo={}", hi, lo);
+                    
+                    // Also send to HSReplayClient for trial token activation
+                    let client_clone = Arc::clone(&hsreplay_client);
+                    tokio::spawn(async move {
+                        client_clone.set_account_ids(hi, lo).await;
+                    });
+                }
             }
 
             state.add_player(player);

@@ -115,6 +115,10 @@ pub struct GameState {
     game_entity_id: Option<EntityId>,
     /// All players in the game.
     players: Vec<BgPlayer>,
+    /// Blizzard account hi part (for HSReplay API authentication).
+    account_hi: Option<u64>,
+    /// Blizzard account lo part (for HSReplay API authentication).
+    account_lo: Option<u64>,
 }
 
 impl GameState {
@@ -208,6 +212,21 @@ impl GameState {
         self.game_entity_id = Some(id);
     }
 
+    /// Returns the Blizzard account IDs (hi, lo) for HSReplay API authentication.
+    #[must_use]
+    pub fn account_ids(&self) -> Option<(u64, u64)> {
+        match (self.account_hi, self.account_lo) {
+            (Some(hi), Some(lo)) => Some((hi, lo)),
+            _ => None,
+        }
+    }
+
+    /// Sets the Blizzard account IDs for HSReplay API authentication.
+    pub fn set_account_ids(&mut self, hi: u64, lo: u64) {
+        self.account_hi = Some(hi);
+        self.account_lo = Some(lo);
+    }
+
     /// Returns the local player, if set.
     #[must_use]
     pub fn local_player(&self) -> Option<&BgPlayer> {
@@ -260,6 +279,7 @@ impl GameState {
         self.local_player_id = None;
         self.game_entity_id = None;
         self.players.clear();
+        // Note: We preserve account_hi/account_lo across game resets since they're tied to the Blizzard account
     }
 
     /// Returns true if a game is currently in progress.

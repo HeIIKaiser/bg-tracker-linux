@@ -5,7 +5,7 @@ use super::client::{ApiClient, ApiError};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 /// Base URLs for HSReplay API.
 const HSREPLAY_API_BASE: &str = "https://hsreplay.net/api/v1";
@@ -70,17 +70,24 @@ pub struct HeroGuide {
     pub hero: i32,
     #[serde(default)]
     pub published_guide: String,
-    #[serde(default)]
+    /// Favorable tribes - API can return null, empty array, or array of tribe IDs
+    #[serde(default, deserialize_with = "deserialize_nullable_vec")]
     pub favorable_tribes: Vec<i32>,
     #[serde(default)]
     pub hidden: bool,
+    #[serde(default)]
+    pub buddy_guide: String,
+    #[serde(default)]
+    pub ready: bool,
 }
 
-/// Response containing hero guides.
-#[derive(Debug, Clone, Deserialize)]
-pub struct HeroGuidesResponse {
-    #[serde(default)]
-    pub results: Vec<HeroGuide>,
+/// Deserialize a nullable Vec - handles both null and missing fields as empty Vec.
+fn deserialize_nullable_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Option::<Vec<T>>::deserialize(deserializer).map(|opt| opt.unwrap_or_default())
 }
 
 /// Combined hero info with stats and/or guide.
@@ -175,6 +182,21 @@ impl HSReplayClient {
         auth.clear_game();
     }
 
+    /// Set account IDs extracted from Power.log for trial activation.
+    ///
+    /// This allows trial token activation without OAuth.
+    /// Called when we parse the local player's GameAccountId from the log.
+    pub async fn set_account_ids(&self, hi: u64, lo: u64) {
+        let mut auth = self.auth.lock().await;
+        auth.set_account_ids_from_log(hi, lo);
+    }
+
+    /// Check if account IDs are available for trial activation.
+    pub async fn has_account_ids(&self) -> bool {
+        let mut auth = self.auth.lock().await;
+        auth.has_account_ids()
+    }
+
     /// Get hero pick statistics from Tier7 API.
     ///
     /// Requires Tier7 Premium or trial token.
@@ -231,49 +253,36 @@ impl HSReplayClient {
             HSREPLAY_API_BASE, language
         );
 
-        let response: HeroGuidesResponse = self.client.get(&url).await?;
-        Ok(response.results)
+        // The API returns an array directly, not wrapped in a results field
+        let guides: Vec<HeroGuide> = self.client.get(&url).await?;
+        Ok(guides)
     }
 
-    /// Get hero info, trying premium stats first then falling back to guides.
+    /// Get hero info using public guides (no authentication required).
+    ///
+    /// Note: Premium tier stats require OAuth authentication which is not
+    /// currently implemented. This function uses the public hero guides
+    /// endpoint which provides text guides but not tier ratings.
     pub async fn get_hero_info(
         &self,
         hero_dbf_ids: &[i32],
         language: &str,
     ) -> Result<Vec<HeroInfo>, HSReplayError> {
-        // Try premium stats first
-        let params = HeroPickStatsParams {
-            hero_dbf_ids: hero_dbf_ids.to_vec(),
-            language_code: language.to_string(),
-            ..Default::default()
-        };
-
-        match self.get_hero_pick_stats(&params).await {
-            Ok(stats) => {
-                info!("Got premium hero stats for {} heroes", stats.len());
-                return Ok(stats);
-            }
-            Err(e) => {
-                debug!("Premium stats unavailable: {}, falling back to guides", e);
-            }
-        }
-
-        // Fall back to public guides
+        // Use public guides (no auth required)
         let guides = self.get_hero_guides(language).await?;
+        info!("Fetched {} hero guides from public API", guides.len());
+
         let hero_infos: Vec<HeroInfo> = hero_dbf_ids
             .iter()
             .map(|&dbf_id| {
-                let guide = guides
-                    .iter()
-                    .find(|g| g.hero == dbf_id)
-                    .map(|g| g.published_guide.clone());
+                let guide_data = guides.iter().find(|g| g.hero == dbf_id && !g.hidden);
 
                 HeroInfo {
                     dbf_id,
                     tier: None,
                     avg_placement: None,
                     pick_rate: None,
-                    guide,
+                    guide: guide_data.map(|g| g.published_guide.clone()),
                 }
             })
             .collect();
@@ -432,5 +441,61 @@ mod tests {
         let client = HSReplayClient::new();
         // Just verify it doesn't panic
         drop(client);
+    }
+
+    #[test]
+    fn test_hero_guide_deserialize_with_null_favorable_tribes() {
+        // Test that favorable_tribes can be null (as returned by the real API)
+        let json = r#"{
+            "id": 705,
+            "hero": 129173,
+            "published_guide": "",
+            "last_updated": null,
+            "favorable_tribes": null,
+            "hidden": false,
+            "buddy_guide": "",
+            "ready": false
+        }"#;
+
+        let guide: HeroGuide = serde_json::from_str(json).expect("Should deserialize");
+        assert_eq!(guide.id, 705);
+        assert_eq!(guide.hero, 129173);
+        assert!(guide.favorable_tribes.is_empty());
+    }
+
+    #[test]
+    fn test_hero_guide_deserialize_with_empty_array_favorable_tribes() {
+        // Test that favorable_tribes can be an empty array
+        let json = r#"{
+            "id": 696,
+            "hero": 117425,
+            "published_guide": "Test guide",
+            "favorable_tribes": [],
+            "hidden": false,
+            "buddy_guide": "Buddy guide",
+            "ready": true
+        }"#;
+
+        let guide: HeroGuide = serde_json::from_str(json).expect("Should deserialize");
+        assert_eq!(guide.id, 696);
+        assert!(guide.favorable_tribes.is_empty());
+    }
+
+    #[test]
+    fn test_hero_guide_deserialize_with_populated_favorable_tribes() {
+        // Test that favorable_tribes works with actual tribe IDs
+        let json = r#"{
+            "id": 698,
+            "hero": 118510,
+            "published_guide": "Test guide",
+            "favorable_tribes": [17, 23],
+            "hidden": false,
+            "buddy_guide": "Buddy guide",
+            "ready": true
+        }"#;
+
+        let guide: HeroGuide = serde_json::from_str(json).expect("Should deserialize");
+        assert_eq!(guide.id, 698);
+        assert_eq!(guide.favorable_tribes, vec![17, 23]);
     }
 }

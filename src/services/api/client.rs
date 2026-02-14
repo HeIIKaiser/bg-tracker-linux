@@ -73,11 +73,15 @@ impl Default for ApiClient {
     }
 }
 
+/// User agent string identifying this application.
+const USER_AGENT: &str = "BattlegroundsTrackerLinux/0.1.0";
+
 impl ApiClient {
     /// Create a new API client with default settings.
     pub fn new() -> Self {
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
+            .user_agent(USER_AGENT)
             .build()
             .expect("Failed to create HTTP client - TLS initialization error");
 

@@ -112,15 +112,21 @@ impl HeroPickingPanel {
             .wrapping_add(if vm.has_stats() { 1 } else { 0 });
         hash = hash
             .wrapping_mul(31)
+            .wrapping_add(if vm.has_guides() { 1 } else { 0 });
+        hash = hash
+            .wrapping_mul(31)
             .wrapping_add(if vm.has_error() { 1 } else { 0 });
 
-        // Include stats in hash
+        // Include stats and guides in hash
         for choice in vm.choices() {
             if let Some(ref stats) = choice.stats {
                 hash = hash.wrapping_mul(31).wrapping_add(stats.tier as u64);
                 hash = hash
                     .wrapping_mul(31)
                     .wrapping_add((stats.avg_placement * 100.0) as u64);
+            }
+            if choice.guide.is_some() {
+                hash = hash.wrapping_mul(31).wrapping_add(1);
             }
         }
 
@@ -191,8 +197,12 @@ impl HeroPickingPanel {
 
     /// Create a row widget for a single hero choice.
     fn create_hero_row(choice: &crate::ui::hero_picking_viewmodel::HeroChoiceDisplay) -> GtkBox {
-        let row = GtkBox::new(Orientation::Horizontal, 8);
+        let row = GtkBox::new(Orientation::Vertical, 2);
         row.add_css_class("hero-row");
+
+        // Header row with name and stats/indicator
+        let header = GtkBox::new(Orientation::Horizontal, 8);
+        header.add_css_class("hero-header");
 
         if let Some(ref stats) = choice.stats {
             // Tier badge
@@ -200,7 +210,7 @@ impl HeroPickingPanel {
             tier_label.add_css_class("hero-tier");
             tier_label.add_css_class(stats.tier_css_class());
             tier_label.set_width_chars(3);
-            row.append(&tier_label);
+            header.append(&tier_label);
 
             // Hero name (truncated if needed)
             let name = if choice.name.len() > 12 {
@@ -213,24 +223,46 @@ impl HeroPickingPanel {
             name_label.set_hexpand(true);
             name_label.set_xalign(0.0);
             name_label.set_width_chars(14);
-            row.append(&name_label);
+            header.append(&name_label);
 
             // Average placement
             let avg_label = Label::new(Some(&format!("{} avg", stats.avg_placement_str())));
             avg_label.add_css_class("hero-avg");
             avg_label.set_width_chars(8);
-            row.append(&avg_label);
+            header.append(&avg_label);
         } else {
-            // No stats available for this hero
+            // No tier stats - just show hero name
             let name_label = Label::new(Some(&choice.name));
             name_label.add_css_class("hero-name");
             name_label.set_hexpand(true);
             name_label.set_xalign(0.0);
-            row.append(&name_label);
+            header.append(&name_label);
 
-            let no_stats = Label::new(Some("--"));
-            no_stats.add_css_class("hero-no-stats");
-            row.append(&no_stats);
+            // Indicator if guide is available
+            if choice.guide.is_some() {
+                let guide_indicator = Label::new(Some("[Guide]"));
+                guide_indicator.add_css_class("hero-guide-indicator");
+                header.append(&guide_indicator);
+            } else {
+                let no_info = Label::new(Some("--"));
+                no_info.add_css_class("hero-no-stats");
+                header.append(&no_info);
+            }
+        }
+
+        row.append(&header);
+
+        // Guide text (if available and no stats)
+        if choice.stats.is_none()
+            && let Some(ref guide) = choice.guide
+        {
+            let guide_label = Label::new(Some(guide));
+            guide_label.add_css_class("hero-guide-text");
+            guide_label.set_xalign(0.0);
+            guide_label.set_wrap(true);
+            guide_label.set_wrap_mode(gtk4::pango::WrapMode::Word);
+            guide_label.set_max_width_chars(50);
+            row.append(&guide_label);
         }
 
         row
@@ -245,7 +277,8 @@ impl HeroPickingPanel {
                 background-color: rgba(20, 20, 30, 0.85);
                 border-radius: 8px;
                 padding: 8px;
-                min-width: 200px;
+                min-width: 320px;
+                max-width: 400px;
             }
 
             .hero-picking-header {
@@ -304,6 +337,22 @@ impl HeroPickingPanel {
 
             .hero-no-stats {
                 color: #666666;
+            }
+
+            .hero-guide-indicator {
+                color: #88ccff;
+                font-size: 11px;
+            }
+
+            .hero-guide-text {
+                color: #aaaaaa;
+                font-size: 11px;
+                padding-left: 4px;
+                margin-top: 2px;
+            }
+
+            .hero-header {
+                padding: 2px 0;
             }
             "#,
         );

@@ -151,6 +151,32 @@ The timer pattern is robust because:
 
 ## Feature Requests / Future Tasks
 
+### 9. Card Hover Preview in Guide Text
+**Status:** Parked for Later  
+**Priority:** LOW  
+**Discovered:** Feb 13 2026  
+**Description:** Hero guide text contains card references in format `[[Card Name||DBF_ID]]` (e.g., `[[Leeroy the Reckless||90425]]`). These should be visually distinguished and show a card image preview on hover.
+
+**Current Behavior:**
+- Card references shown as raw text including the markup syntax
+- No visual indication that text refers to a card
+
+**Desired Behavior:**
+- Parse `[[Card Name||DBF_ID]]` syntax in guide text
+- Display card name with visual highlight (underline, different color)
+- On hover: show card image tooltip/popup
+- Card images could be fetched from HearthstoneJSON or HSReplay CDN
+
+**Implementation Notes:**
+- Will need GTK4 markup or custom widget for inline card references
+- Card image caching to avoid repeated fetches
+- May need to use `GtkPopover` or similar for hover preview
+- Consider touch/click alternative for accessibility
+
+**Decision:** TBD - implement after core hero picker functionality is stable
+
+---
+
 ### 5. Show Overlay Only in Battlegrounds Mode
 **Status:** Parked for Later  
 **Priority:** MEDIUM  
