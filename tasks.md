@@ -1,8 +1,8 @@
 # Tasks - Battlegrounds Tracker Linux
 
-## Current Phase: Phase 3 - API Integration (IN PROGRESS)
+## Current Phase: Phase 4 - Session Tracking (NOT STARTED)
 
-### Current Task: Starting Phase 3 - HSReplay/Tier7 API Integration
+### Current Task: Ready to start Phase 4
 
 ## Phase 1: Foundation (Log parsing + basic game state)
 
@@ -208,9 +208,11 @@ Position overlay over Hearthstone window instead of full-screen.
 
 ---
 
-## Phase 3: API Integration (IN PROGRESS)
+## Phase 3: API Integration (COMPLETE)
 
-**Goal:** Fetch and display HSReplay/Tier7 statistics for hero, quest, and trinket picking.
+**Goal:** Fetch and display HSReplay/Tier7 statistics for hero picking.
+
+**Status:** Hero picking complete and verified (Feb 14 2026). Quest/Trinket picking moved to Phase 5.
 
 **OpenSpec Change:** `hero-picking-stats`
 
@@ -252,11 +254,13 @@ Position overlay over Hearthstone window instead of full-screen.
 
 ### Phase 3 Acceptance Criteria
 - [x] Hero stats display during hero selection (verified by user Feb 14 2026)
-- [ ] Stats filtered by MMR range (future enhancement)
-- [ ] Quest stats display when quests offered (future phase)
-- [ ] Trinket stats display when trinkets offered (future phase)
 - [x] Graceful handling of API errors
-- [ ] Caching for repeated requests (future enhancement)
+
+### Deferred to Phase 5
+- [ ] Quest stats display when quests offered
+- [ ] Trinket stats display when trinkets offered
+- [ ] Stats filtered by MMR range
+- [ ] Caching for repeated requests
 
 ### Test Count
 - 160 tests total (129 unit + 16 integration + 15 catchup)

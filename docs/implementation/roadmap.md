@@ -15,13 +15,14 @@ This document outlines the development phases for the Linux Battlegrounds Tracke
 |-------|------|----------|-----------------|
 | 1 | Foundation | 2-3 weeks | Log parsing + basic game state |
 | 2 | Overlays | 2-3 weeks | GTK4 overlay windows (Wayland) |
-| 3 | API Integration | 1-2 weeks | HSReplay/Tier7 stats |
+| 3 | API Integration | 1-2 weeks | HSReplay/Tier7 hero stats |
 | 4 | Session Tracking | 1 week | Session stats + database |
-| 5 | Simulator Core | 3-4 weeks | Basic combat simulation |
-| 6 | Simulator Complete | 3-4 weeks | Full minion abilities |
-| 7 | Polish | 2 weeks | UX improvements, edge cases |
+| 5 | Quest/Trinket Stats | 1-2 weeks | Quest and trinket picking stats |
+| 6 | Simulator Core | 3-4 weeks | Basic combat simulation |
+| 7 | Simulator Complete | 3-4 weeks | Full minion abilities |
+| 8 | Polish | 2 weeks | UX improvements, edge cases |
 
-**Total Estimated: 14-19 weeks**
+**Total Estimated: 15-21 weeks**
 
 ---
 
@@ -201,11 +202,11 @@ gtk4-layer-shell = "0.2"
 
 ---
 
-## Phase 3: API Integration
+## Phase 3: API Integration (COMPLETE)
 
-**Goal:** Fetch and display HSReplay/Tier7 statistics.
+**Goal:** Fetch and display HSReplay/Tier7 hero statistics.
 
-**Status:** Hero picking complete and verified (Feb 14 2026), Quest/Trinket pending
+**Status:** Complete and verified (Feb 14 2026). Quest/Trinket picking moved to Phase 5.
 
 ### Deliverables
 
@@ -218,8 +219,6 @@ gtk4-layer-shell = "0.2"
 2. **Tier7 Client** ✅
    - Hero stats endpoint (`get_hero_pick_stats`)
    - Hero guides endpoint (public fallback)
-   - Quest stats endpoint (pending)
-   - Trinket stats endpoint (pending)
 
 3. **Hero Picking UI** ✅
    - HeroPickingViewModel with state management
@@ -228,18 +227,10 @@ gtk4-layer-shell = "0.2"
    - Loading/error state display
    - Async API fetch (non-blocking)
 
-4. **Quest/Trinket Picking UI** (Pending)
-   - QuestPickingViewModel + Panel
-   - TrinketPickingViewModel + Panel
-
 ### Acceptance Criteria
 
 - [x] Hero stats display during hero selection
-- [ ] Stats filtered by MMR range (future enhancement)
-- [ ] Quest stats display when quests offered (future: Phase 3.5/3.6)
-- [ ] Trinket stats display when trinkets offered (future: Phase 3.5/3.6)
 - [x] Graceful handling of API errors
-- [ ] Caching for repeated requests (future enhancement)
 
 ### Technical Tasks
 
@@ -256,30 +247,16 @@ Phase 3 Tasks:
 │   ├── Create OAuth flow (optional)
 │   └── Test with real API
 │
-├── 3.3 Tier7 Client
+├── 3.3 Tier7 Client ✅
 │   ├── Implement get_hero_stats
-│   ├── Implement get_quest_stats
-│   ├── Implement get_trinket_stats
 │   ├── Parse JSON responses
 │   └── Handle available_races parameter*
 │
-├── 3.4 Hero Picking
-│   ├── Complete HeroPickingViewModel
-│   ├── Implement HeroPickingPanel
-│   ├── Add tier color coding
-│   ├── Add sorting by avg placement
-│   └── Test with live game
-│
-├── 3.5 Quest Picking
-│   ├── Create QuestPickingViewModel
-│   ├── Create QuestPickingPanel
-│   ├── Detect quest offering phase
-│   └── Test with live game
-│
-└── 3.6 Trinket Picking
-    ├── Create TrinketPickingViewModel
-    ├── Create TrinketPickingPanel
-    ├── Detect trinket offering phase
+└── 3.4 Hero Picking ✅
+    ├── Complete HeroPickingViewModel
+    ├── Implement HeroPickingPanel
+    ├── Add tier color coding
+    ├── Add sorting by avg placement
     └── Test with live game
 
 * See open-issues.md for available_races workaround
@@ -374,7 +351,51 @@ directories = "5"
 
 ---
 
-## Phase 5: Combat Simulator (Core)
+## Phase 5: Quest/Trinket Stats
+
+**Goal:** Display stats for quest and trinket picking.
+
+### Deliverables
+
+1. **Quest Picking UI**
+   - QuestPickingViewModel + Panel
+   - Quest stats endpoint (`get_quest_stats`)
+   - Detect quest offering phase in logs
+
+2. **Trinket Picking UI**
+   - TrinketPickingViewModel + Panel
+   - Trinket stats endpoint (`get_trinket_stats`)
+   - Detect trinket offering phase in logs
+
+### Acceptance Criteria
+
+- [ ] Quest stats display when quests offered
+- [ ] Trinket stats display when trinkets offered
+- [ ] Stats filtered by MMR range (optional)
+- [ ] Caching for repeated requests (optional)
+
+### Technical Tasks
+
+```
+Phase 5 Tasks:
+├── 5.1 Quest Picking
+│   ├── Create QuestPickingViewModel
+│   ├── Create QuestPickingPanel
+│   ├── Implement get_quest_stats API
+│   ├── Detect quest offering phase
+│   └── Test with live game
+│
+└── 5.2 Trinket Picking
+    ├── Create TrinketPickingViewModel
+    ├── Create TrinketPickingPanel
+    ├── Implement get_trinket_stats API
+    ├── Detect trinket offering phase
+    └── Test with live game
+```
+
+---
+
+## Phase 6: Combat Simulator (Core)
 
 **Goal:** Basic combat simulation without complex abilities.
 
@@ -413,41 +434,41 @@ directories = "5"
 ### Technical Tasks
 
 ```
-Phase 5 Tasks:
-├── 5.1 Simulation Types
+Phase 6 Tasks:
+├── 6.1 Simulation Types
 │   ├── Create SimMinion struct
 │   ├── Create SimulationState struct
 │   ├── Create SimulationResult struct
 │   └── Create CombatOutcome enum
 │
-├── 5.2 Combat Loop
+├── 6.2 Combat Loop
 │   ├── Implement attacker selection
 │   ├── Implement defender selection
 │   ├── Implement damage resolution
 │   ├── Implement death checking
 │   └── Implement win condition
 │
-├── 5.3 Basic Keywords
+├── 6.3 Basic Keywords
 │   ├── Implement Taunt (force defender)
 │   ├── Implement Divine Shield (absorb)
 │   ├── Implement Windfury (extra attack)
 │   ├── Implement Reborn (respawn)
 │   └── Unit tests for each
 │
-├── 5.4 Parallelization
+├── 6.4 Parallelization
 │   ├── Add rayon dependency
 │   ├── Implement parallel iteration
 │   ├── Aggregate results
 │   └── Benchmark performance
 │
-├── 5.5 UI Integration
+├── 6.5 UI Integration
 │   ├── Create BobsBuddyViewModel
 │   ├── Create BobsBuddyPanel
 │   ├── Add progress bars
 │   ├── Add percentage labels
 │   └── Add lethal warning
 │
-└── 5.6 Combat Detection
+└── 6.6 Combat Detection
     ├── Detect combat start from logs
     ├── Extract board states
     ├── Extract opponent board*
@@ -467,7 +488,7 @@ smallvec = "1"
 
 ---
 
-## Phase 6: Combat Simulator (Complete)
+## Phase 7: Combat Simulator (Complete)
 
 **Goal:** Full minion ability support.
 
@@ -506,45 +527,45 @@ smallvec = "1"
 ### Technical Tasks
 
 ```
-Phase 6 Tasks:
-├── 6.1 Ability System
+Phase 7 Tasks:
+├── 7.1 Ability System
 │   ├── Define DeathrattleEffect enum
 │   ├── Define StartOfCombatEffect enum
 │   ├── Define OnAttackEffect enum
 │   ├── Define OnDamageEffect enum
 │   └── Define AuraEffect struct
 │
-├── 6.2 Deathrattle Implementation
+├── 7.2 Deathrattle Implementation
 │   ├── Spawn minion effects
 │   ├── Damage effects (random, adjacent)
 │   ├── Buff effects
 │   ├── Avenge effects
 │   └── Unit tests
 │
-├── 6.3 Start of Combat
+├── 7.3 Start of Combat
 │   ├── Stat modification
 │   ├── Summon effects
 │   └── Unit tests
 │
-├── 6.4 On Attack / On Damage
+├── 7.4 On Attack / On Damage
 │   ├── Frenzy trigger
 │   ├── Cleave implementation
 │   ├── Overkill implementation
 │   └── Unit tests
 │
-├── 6.5 Auras
+├── 7.5 Auras
 │   ├── Adjacent minion detection
 │   ├── Aura application
 │   ├── Aura removal on death
 │   └── Unit tests
 │
-├── 6.6 Card Database
+├── 7.6 Card Database
 │   ├── Parse ability data from cards.json
 │   ├── Map card_id to abilities
 │   ├── Handle golden multipliers
 │   └── Create update mechanism
 │
-└── 6.7 Accuracy Testing
+└── 7.7 Accuracy Testing
     ├── Create test scenarios
     ├── Compare with known outcomes
     ├── Identify edge cases
@@ -553,7 +574,7 @@ Phase 6 Tasks:
 
 ---
 
-## Phase 7: Polish
+## Phase 8: Polish
 
 **Goal:** Production-ready application.
 
@@ -591,40 +612,40 @@ Phase 6 Tasks:
 ### Technical Tasks
 
 ```
-Phase 7 Tasks:
-├── 7.1 Styling
+Phase 8 Tasks:
+├── 8.1 Styling
 │   ├── Complete CSS theme
 │   ├── Add animations
 │   ├── Responsive panel sizing
 │   └── High-DPI support
 │
-├── 7.2 Settings
+├── 8.2 Settings
 │   ├── Complete settings window
 │   ├── Panel position adjustment
 │   ├── Feature toggles
 │   ├── Hearthstone path selection
 │   └── API key configuration
 │
-├── 7.3 Additional Panels
+├── 8.3 Additional Panels
 │   ├── Minion tier guide panel
 │   ├── Composition guide panel
 │   ├── Turn timer panel
 │   └── Opponent tracker (limited)*
 │
-├── 7.4 Packaging & CI
+├── 8.4 Packaging & CI
 │   ├── Add CI with cargo test, clippy, fmt (GitHub Actions)
 │   ├── Create AppImage build
 │   ├── Create Flatpak manifest
 │   ├── Test on multiple distros
 │   └── Create release workflow
 │
-├── 7.5 Documentation
+├── 8.5 Documentation
 │   ├── Complete README
 │   ├── Add screenshots
 │   ├── Installation guide
 │   └── Troubleshooting guide
 │
-└── 7.6 X11 Fallback Support
+└── 8.6 X11 Fallback Support
     ├── Detect X11 vs Wayland environment
     ├── Implement X11 overlay window (non-layer-shell)
     ├── Handle click-through on X11
@@ -643,16 +664,16 @@ Phase 7 Tasks:
 | M2 | 2 | Overlays display | Yes |
 | M3 | 3 | Hero picking stats | Yes |
 | M4 | 4 | Session tracking | No |
-| M5 | 5 | Basic combat sim | No |
-| M6 | 6 | Full combat sim | No |
-| M7 | 7 | Production ready | No |
+| M5 | 5 | Quest/Trinket stats | No |
+| M6 | 6 | Basic combat sim | No |
+| M7 | 7 | Full combat sim | No |
+| M8 | 8 | Production ready | No |
 
-**MVP (Minimum Viable Product) = M3**
+**MVP (Minimum Viable Product) = M3** ✅ Complete
 
 After M3, users get:
 - Real-time turn counter
 - Hero picking recommendations
-- Quest/Trinket picking recommendations
 
 This provides immediate value while more complex features are developed.
 
@@ -666,7 +687,7 @@ This provides immediate value while more complex features are developed.
 
 **Mitigation:**
 1. Phase 3: Default to all races for API calls (less accurate but functional)
-2. Phase 7: Add manual race selection UI as workaround
+2. Phase 8: Add manual race selection UI as workaround
 3. Future: Investigate if races appear in logs during mulligan
 
 ### Medium Risk: Opponent Board Detection
