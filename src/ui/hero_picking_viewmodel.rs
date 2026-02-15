@@ -154,6 +154,9 @@ pub struct HeroPickingViewModel {
     error_message: Option<String>,
     /// Whether the hero picking panel should be visible
     visible: bool,
+    /// Whether hero was selected while still loading (catchup mode).
+    /// If true, panel should clear after guides/stats arrive.
+    hero_selected_pending: bool,
 }
 
 impl HeroPickingViewModel {
@@ -197,6 +200,20 @@ impl HeroPickingViewModel {
         self.visible
     }
 
+    /// Mark that hero was selected while still loading.
+    ///
+    /// This is used during catchup mode when HeroSelected fires before the
+    /// API response arrives. The panel will stay visible until guides/stats
+    /// load, then hide automatically.
+    pub fn mark_hero_selected(&mut self) {
+        self.hero_selected_pending = true;
+    }
+
+    /// Check if hero selection is pending (selected while loading).
+    pub fn is_hero_selected_pending(&self) -> bool {
+        self.hero_selected_pending
+    }
+
     /// Set the hero choices from log parser events.
     ///
     /// This clears any existing stats and sets loading state to Loading.
@@ -236,6 +253,7 @@ impl HeroPickingViewModel {
     /// Set stats for heroes by DBF ID.
     ///
     /// Stats are matched to choices by DBF ID.
+    /// If hero was already selected (catchup mode), hides the panel after setting stats.
     pub fn set_stats(&mut self, stats: Vec<(i32, HeroStatsDisplay)>) {
         for (dbf_id, hero_stats) in stats {
             if let Some(choice) = self.choices.iter_mut().find(|c| c.dbf_id == Some(dbf_id)) {
@@ -243,11 +261,17 @@ impl HeroPickingViewModel {
             }
         }
         self.loading_state = LoadingState::Loaded;
+        // If hero was selected during loading (catchup), hide panel now
+        if self.hero_selected_pending {
+            self.visible = false;
+            self.hero_selected_pending = false;
+        }
     }
 
     /// Set guides for heroes by DBF ID.
     ///
     /// Guides are matched to choices by DBF ID.
+    /// If hero was already selected (catchup mode), hides the panel after setting guides.
     pub fn set_guides(&mut self, guides: Vec<(i32, String)>) {
         for (dbf_id, guide_text) in guides {
             if let Some(choice) = self.choices.iter_mut().find(|c| c.dbf_id == Some(dbf_id)) {
@@ -255,6 +279,11 @@ impl HeroPickingViewModel {
             }
         }
         self.loading_state = LoadingState::Loaded;
+        // If hero was selected during loading (catchup), hide panel now
+        if self.hero_selected_pending {
+            self.visible = false;
+            self.hero_selected_pending = false;
+        }
     }
 
     /// Set an error state.
@@ -306,6 +335,7 @@ impl HeroPickingViewModel {
         self.loading_state = LoadingState::Idle;
         self.error_message = None;
         self.visible = false;
+        self.hero_selected_pending = false;
     }
 
     /// Hide the panel without clearing data.
@@ -631,5 +661,94 @@ mod tests {
     #[test]
     fn test_loading_state_default() {
         assert_eq!(LoadingState::default(), LoadingState::Idle);
+    }
+
+    #[test]
+    fn test_hero_selected_pending_catchup_mode() {
+        // Simulates catchup mode: hero selected while still loading
+        let mut vm = HeroPickingViewModel::new();
+        let choices = vec![
+            make_hero_choice(10, "HERO_A", "Hero A"),
+            make_hero_choice(11, "HERO_B", "Hero B"),
+        ];
+        vm.set_choices(choices);
+        vm.resolve_dbf_ids(|card_id| match card_id {
+            "HERO_A" => Some(100),
+            "HERO_B" => Some(200),
+            _ => None,
+        });
+
+        // Panel is visible and loading
+        assert!(vm.is_visible());
+        assert!(vm.is_loading());
+        assert!(!vm.is_hero_selected_pending());
+
+        // HeroSelected fires before API response (catchup mode)
+        vm.mark_hero_selected();
+        assert!(vm.is_hero_selected_pending());
+        assert!(vm.is_visible()); // Still visible - waiting for API
+
+        // API response arrives (guides without stats)
+        let guides = vec![
+            (100, "Guide for Hero A".to_string()),
+            (200, "Guide for Hero B".to_string()),
+        ];
+        vm.set_guides(guides);
+
+        // Panel should auto-hide now
+        assert!(!vm.is_visible());
+        assert!(!vm.is_hero_selected_pending());
+        assert!(vm.is_loaded());
+        // Guides should be set despite hiding
+        assert!(vm.has_guides());
+    }
+
+    #[test]
+    fn test_hero_selected_pending_with_stats() {
+        // Same scenario but with stats instead of guides
+        let mut vm = HeroPickingViewModel::new();
+        let choices = vec![make_hero_choice(10, "HERO_A", "Hero A")];
+        vm.set_choices(choices);
+        vm.resolve_dbf_ids(|_| Some(100));
+
+        vm.mark_hero_selected();
+        assert!(vm.is_visible());
+
+        vm.set_stats(vec![(100, make_stats(2, 4.0, 15.0))]);
+
+        // Panel should auto-hide
+        assert!(!vm.is_visible());
+        assert!(!vm.is_hero_selected_pending());
+    }
+
+    #[test]
+    fn test_hero_selected_not_pending_normal_flow() {
+        // Normal flow: hero selected AFTER stats loaded
+        let mut vm = HeroPickingViewModel::new();
+        let choices = vec![make_hero_choice(10, "HERO_A", "Hero A")];
+        vm.set_choices(choices);
+        vm.resolve_dbf_ids(|_| Some(100));
+
+        // Stats arrive first
+        vm.set_stats(vec![(100, make_stats(2, 4.0, 15.0))]);
+        assert!(vm.is_visible()); // Still visible
+        assert!(!vm.is_hero_selected_pending());
+
+        // Then clear is called (normal HeroSelected)
+        vm.clear();
+        assert!(!vm.is_visible());
+        assert!(vm.choices().is_empty());
+    }
+
+    #[test]
+    fn test_clear_resets_hero_selected_pending() {
+        let mut vm = HeroPickingViewModel::new();
+        let choices = vec![make_hero_choice(10, "HERO_A", "Hero A")];
+        vm.set_choices(choices);
+        vm.mark_hero_selected();
+        assert!(vm.is_hero_selected_pending());
+
+        vm.clear();
+        assert!(!vm.is_hero_selected_pending());
     }
 }

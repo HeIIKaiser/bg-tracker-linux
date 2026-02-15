@@ -30,7 +30,22 @@
 
 ### Recent Bug Fixes (Feb 15 2026)
 
-**Issue #11: Screenshots Captured but Popup Shows "No Screenshot Available" (FIXED)**
+**Hero Picker Not Showing During Catchup Mode (FIXED)**
+- Root cause: During catchup (starting tracker mid-game), `HeroSelected` fires before API response arrives
+  - `HeroChoicesAvailable` fires → sets choices, starts API request, panel visible
+  - `HeroSelected` fires shortly after (hero already selected in log) → calls `vm.clear()`, wiping choices
+  - `HeroGuidesLoaded` arrives from API → tries to set guides but choices are empty
+- Fix: Added `hero_selected_pending` flag to `HeroPickingViewModel`
+  - When `HeroSelected` fires while still loading, mark it pending instead of clearing
+  - `set_guides()` and `set_stats()` check the flag and auto-hide panel after data arrives
+  - Panel stays visible during API wait, then hides automatically
+- Files modified:
+  - `src/main.rs:363-376` - Check `is_loading()` before clearing, call `mark_hero_selected()` if loading
+  - `src/ui/hero_picking_viewmodel.rs` - Added `hero_selected_pending` field, `mark_hero_selected()`, updated `set_guides()`/`set_stats()`/`clear()`
+- Added 4 unit tests for the catchup timing scenario
+- All 233 tests passing, clippy clean
+
+**Issue #11: Screenshots Captured but Popup Shows \"No Screenshot Available\" (FIXED)**
 - Root cause: Player ID mismatch between screenshot capture and opponent list
 - Screenshots used `NextOpponentPlayerId` (1-8 player numbers)
 - Opponent list used hero entity IDs (like 218, 125, 110) as `player_number`

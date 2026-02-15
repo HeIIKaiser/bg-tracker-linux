@@ -363,7 +363,14 @@ fn main() -> glib::ExitCode {
                     UiMessage::HeroSelected { entity_id, card_id } => {
                         info!("UI: Hero selected - {} (entity={})", card_id, entity_id);
                         if let Ok(mut vm) = handler_hero_vm.write() {
-                            vm.clear();
+                            // During catchup mode, HeroSelected may fire before API response arrives.
+                            // Only clear if not still loading - otherwise mark for delayed clear.
+                            if vm.is_loading() {
+                                info!("UI: Hero selected while loading, marking for delayed clear");
+                                vm.mark_hero_selected();
+                            } else {
+                                vm.clear();
+                            }
                         }
                     }
                     UiMessage::GameStarted => {
