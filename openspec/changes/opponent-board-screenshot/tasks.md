@@ -43,12 +43,12 @@
 
 ## 6. Combat Phase Screenshot Trigger
 
-- [ ] 6.1 Add `UiMessage::CaptureOpponentBoard { player_id: i32 }` variant
-- [ ] 6.2 Send capture message when phase changes to Combat in `main.rs`
-- [ ] 6.3 Handle capture message in GTK event loop
-- [ ] 6.4 Integrate window geometry lookup for capture coordinates
-- [ ] 6.5 Call ScreenCapture and ScreenshotStorage to save the screenshot
-- [ ] 6.6 Add logging for capture success/failure
+- [x] 6.1 Add `UiMessage::CaptureOpponentBoard { player_id: i32 }` variant
+- [x] 6.2 Send capture message when phase changes to Combat in `main.rs`
+- [x] 6.3 Handle capture message in GTK event loop
+- [x] 6.4 Integrate window geometry lookup for capture coordinates
+- [x] 6.5 Call ScreenCapture and ScreenshotStorage to save the screenshot
+- [x] 6.6 Add logging for capture success/failure
 
 ## 7. Mouse Position Query
 

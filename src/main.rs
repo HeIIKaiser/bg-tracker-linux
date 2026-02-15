@@ -26,6 +26,7 @@ use battlegrounds_tracker::data::cards::CardDatabase;
 use battlegrounds_tracker::services::api::hsreplay::HSReplayClient;
 use battlegrounds_tracker::services::log_parser::{HeroChoice, LogParser};
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
+use battlegrounds_tracker::services::screen_capture::{BoardRegion, ScreenCapture, ScreenshotStorage};
 use battlegrounds_tracker::services::window_detector::{
     WindowDetector, WindowDetectorEvent, is_hearthstone_running,
 };
@@ -234,6 +235,11 @@ fn main() -> glib::ExitCode {
             let mut hs_running = hs_running_initial;
             let mut bg_active = false;
 
+            // Screenshot capture infrastructure for opponent board tracking
+            let screen_capture = ScreenCapture::new();
+            let mut screenshot_storage: Option<ScreenshotStorage> = None;
+            let mut current_geometry: Option<battlegrounds_tracker::services::x11_geometry::WindowGeometry> = None;
+
             while let Ok(message) = rx_clone.recv().await {
                 debug!("UI received message: {:?}", message);
 
@@ -263,11 +269,14 @@ fn main() -> glib::ExitCode {
                         );
                         // Always update geometry (even when hidden) so it's ready when we show
                         handler_overlay.update_geometry(Some(*geometry));
+                        // Track geometry for screenshot capture
+                        current_geometry = Some(*geometry);
                     }
                     UiMessage::GeometryLost => {
                         debug!("Hearthstone window geometry lost");
                         // Fall back to full-screen mode when geometry is unavailable
                         handler_overlay.update_geometry(None);
+                        current_geometry = None;
                     }
                     UiMessage::HeroChoicesAvailable { choices } => {
                         info!("UI: Hero choices available ({} heroes)", choices.len());
@@ -321,11 +330,28 @@ fn main() -> glib::ExitCode {
                             info!("Showing overlay for BG game");
                             handler_overlay.show();
                         }
+                        // Initialize screenshot storage for this game session
+                        let game_id = ScreenshotStorage::generate_game_id();
+                        match ScreenshotStorage::new(&game_id) {
+                            Ok(storage) => {
+                                info!("Screenshot storage initialized: {}", storage.game_dir().display());
+                                screenshot_storage = Some(storage);
+                            }
+                            Err(e) => {
+                                warn!("Failed to create screenshot storage: {}", e);
+                                screenshot_storage = None;
+                            }
+                        }
                     }
                     UiMessage::GameEnded => {
                         info!("BG game ended - hiding overlay");
                         bg_active = false;
                         handler_overlay.hide();
+                        // Clean up screenshot storage (Drop will remove temp files)
+                        if screenshot_storage.is_some() {
+                            info!("Cleaning up screenshot storage");
+                            screenshot_storage = None;
+                        }
                     }
                     UiMessage::CatchupComplete { turn, is_game_active } => {
                         info!(
@@ -338,8 +364,58 @@ fn main() -> glib::ExitCode {
                                 info!("Mid-game start detected - showing overlay");
                                 handler_overlay.show();
                             }
+                            // Initialize screenshot storage for mid-game catchup
+                            if screenshot_storage.is_none() {
+                                let game_id = ScreenshotStorage::generate_game_id();
+                                match ScreenshotStorage::new(&game_id) {
+                                    Ok(storage) => {
+                                        info!("Screenshot storage initialized (catchup): {}", storage.game_dir().display());
+                                        screenshot_storage = Some(storage);
+                                    }
+                                    Err(e) => {
+                                        warn!("Failed to create screenshot storage: {}", e);
+                                    }
+                                }
+                            }
                         }
                         // If not game_active, overlay stays hidden
+                    }
+                    UiMessage::CaptureOpponentBoard { player_id, turn } => {
+                        // Capture screenshot of opponent's board at combat start
+                        if let (Some(storage), Some(geometry)) = (&mut screenshot_storage, &current_geometry) {
+                            let region = BoardRegion::calculate_opponent_board_region(
+                                geometry.x,
+                                geometry.y,
+                                geometry.width,
+                                geometry.height,
+                            );
+                            info!(
+                                "Capturing opponent {} board: region ({},{}) {}x{}",
+                                player_id, region.x, region.y, region.width, region.height
+                            );
+                            match screen_capture.capture_region(&region) {
+                                Ok(image) => {
+                                    match storage.save_opponent_board(*player_id, &image, *turn) {
+                                        Ok(path) => {
+                                            info!("Saved opponent {} screenshot to {}", player_id, path.display());
+                                        }
+                                        Err(e) => {
+                                            warn!("Failed to save opponent {} screenshot: {}", player_id, e);
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    warn!("Failed to capture opponent {} board: {}", player_id, e);
+                                }
+                            }
+                        } else {
+                            if screenshot_storage.is_none() {
+                                warn!("Screenshot capture requested but storage not initialized");
+                            }
+                            if current_geometry.is_none() {
+                                warn!("Screenshot capture requested but window geometry unknown");
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -719,6 +795,20 @@ fn handle_event(
                         state.set_phase(BgPhase::Combat);
                         info!("Phase: Combat (Turn {})", state.bg_turn());
                         let _ = ui_tx.send_blocking(UiMessage::CombatStarted);
+
+                        // Trigger opponent board screenshot capture if we know the opponent
+                        if let Some(opponent_id) = state.next_opponent_id() {
+                            let turn =
+                                u32::try_from(state.bg_turn()).unwrap_or(0);
+                            info!(
+                                "Triggering screenshot capture for opponent {} (turn {})",
+                                opponent_id, turn
+                            );
+                            let _ = ui_tx.send_blocking(UiMessage::CaptureOpponentBoard {
+                                player_id: opponent_id,
+                                turn,
+                            });
+                        }
                     } else if value == 1 && state.phase() == BgPhase::Combat {
                         // Combat ended, returning to recruit = increment turn
                         // Turn 1 shop → Turn 1 combat → Turn 2 shop → Turn 2 combat → etc.

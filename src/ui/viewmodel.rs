@@ -25,6 +25,13 @@ pub enum UiMessage {
     CombatStarted,
     /// Recruit phase started.
     RecruitStarted,
+    /// Capture screenshot of opponent's board at combat start.
+    CaptureOpponentBoard {
+        /// The opponent player's ID whose board should be captured.
+        player_id: i32,
+        /// Current turn number when capture was triggered.
+        turn: u32,
+    },
     /// Mid-game catchup has completed.
     /// Sent after all historical events have been processed and before tail mode begins.
     CatchupComplete {
@@ -131,9 +138,10 @@ impl GameViewModel {
             }
             UiMessage::HeroSelectionStarted
             | UiMessage::CombatStarted
-            | UiMessage::RecruitStarted => {
-                // Phase changes don't affect current state fields
-                // Future: Could track current phase here
+            | UiMessage::RecruitStarted
+            | UiMessage::CaptureOpponentBoard { .. } => {
+                // Phase changes and screenshot capture don't affect current state fields
+                // CaptureOpponentBoard is handled by the screenshot capture service
             }
             UiMessage::HearthstoneRunning
             | UiMessage::HearthstoneStopped
