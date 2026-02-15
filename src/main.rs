@@ -945,13 +945,15 @@ fn handle_event(
                     // - PlayerLeaderboardPlace changes frequently during the game (1-8 rankings)
                     // - Placement 5-8 means eliminated (lost all health)
                     // - Placement 1 only means "winner" at the end, not during hero selection
-                    // - We need to be past hero selection AND have played at least 2 turns
-                    //   to avoid false positives from initial position assignments
+                    // - We need to be past hero selection AND have played enough turns
+                    //   to avoid false positives from position shuffling
+                    // - Typically no one is eliminated before turn 5-6 (need to take enough damage)
                     let game_in_progress = state.phase() == BgPhase::Recruit
                         || state.phase() == BgPhase::Combat;
-                    let past_early_game = state.bg_turn() >= 2;
+                    let past_early_game = state.bg_turn() >= 5;
 
-                    // Eliminated (5th-8th place) - only valid after early game
+                    // Eliminated (5th-8th place) - only valid after turn 5
+                    // (earlier eliminations are very rare and likely false positives)
                     let is_eliminated = value >= 5 && past_early_game;
                     
                     // Winner (1st place) - only valid when game is well underway
@@ -1043,6 +1045,19 @@ fn handle_event(
                         // Turn is already 1 (set during BEGIN_MULLIGAN), just update phase
                         state.set_phase(BgPhase::Recruit);
                         info!("Phase: Recruit (Turn {}) - first shop", state.bg_turn());
+                        let _ = ui_tx.send_blocking(UiMessage::RecruitStarted);
+                    } else if value == 1 && state.phase() == BgPhase::GameOver {
+                        // Recovery from false positive game end detection
+                        // If we're getting BoardVisualState=1 while phase is GameOver,
+                        // the game is actually still running - restore to Recruit phase
+                        warn!("Recovering from GameOver state - game is still active!");
+                        state.set_phase(BgPhase::Recruit);
+                        info!("Phase: Recruit (Turn {}) - recovered from GameOver", state.bg_turn());
+                        
+                        // Re-show the overlay since we're back in game
+                        if !is_catchup {
+                            let _ = ui_tx.send_blocking(UiMessage::GameStarted);
+                        }
                         let _ = ui_tx.send_blocking(UiMessage::RecruitStarted);
                     }
                 }

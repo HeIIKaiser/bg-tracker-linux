@@ -4,6 +4,27 @@
 
 ### Current Task: Ready to start Phase 4
 
+### Recent Bug Fixes (Feb 15 2026)
+
+**Issue #10: Hero Picker and Opponent List Panel Overlap (FIXED)**
+- Moved opponent list from left side to right side of screen
+- Changed layer-shell anchors from `Left` to `Right` in `OpponentListWindow`
+- Screenshot popup now positions at top-center of game window (not monitor center)
+- Added `GameGeometry` type alias and `get_game_geometry()` method
+- Resized popup window from 400x250 to 1616x500 for 1600x450 screenshots
+
+**Issue #13: Overlay Vanishing Mid-Game (FIXED)**
+- Root cause: False positive game-end detection from early-game leaderboard shuffling
+- `PlayerLeaderboardPlace=5` at turn 4 incorrectly triggered elimination detection
+- Fix 1: Increased elimination threshold from `bg_turn >= 2` to `bg_turn >= 5`
+- Fix 2: Added GameOver recovery mechanism - if `BoardVisualState=1` received while
+  phase is `GameOver`, game is still active and overlay re-shows
+
+**Files Modified:**
+- `src/ui/panels/opponent_list.rs`
+- `src/ui/panels/opponent_board_popup.rs`
+- `src/main.rs`
+
 ## Phase 1: Foundation (Log parsing + basic game state)
 
 ### 1.1 Project Setup

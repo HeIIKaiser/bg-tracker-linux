@@ -39,8 +39,8 @@ impl OpponentBoardPopup {
             .decorated(false)
             .resizable(false)
             .modal(false)
-            .default_width(400)
-            .default_height(250)
+            .default_width(1616)  // 1600px screenshot + 16px padding
+            .default_height(500)  // 450px screenshot + ~50px for header/padding
             .build();
 
         // Initialize layer shell for Wayland overlay support
@@ -86,7 +86,7 @@ impl OpponentBoardPopup {
         // Picture widget for screenshot (GTK4 4.12+ preferred over Image)
         let picture = Picture::new();
         picture.add_css_class("opponent-board-image");
-        picture.set_size_request(384, 180); // 4:3ish aspect ratio for board region
+        picture.set_size_request(1600, 450); // Match actual screenshot dimensions
         picture.set_can_shrink(true);
         // Note: set_keep_aspect_ratio deprecated in GTK 4.8, use content-fit property instead
         picture.set_content_fit(gtk4::ContentFit::Contain);

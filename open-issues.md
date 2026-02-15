@@ -229,24 +229,26 @@ When Hearthstone restarts, the log watcher would find the old game and report it
 
 ## Active Issues (Opponent Board Screenshot Feature)
 
-### 10. Hero Picker and Opponent List Panel Overlap
-**Status:** Open  
+### ~~10. Hero Picker and Opponent List Panel Overlap~~ (RESOLVED)
+**Status:** FIXED ✓  
 **Priority:** MEDIUM  
 **Discovered:** Feb 15 2026  
-**Description:** At game start, the Hero Picker panel and Opponent List panel both appear in the same area (top-left of the overlay).
+**Fixed:** Feb 15 2026  
+**Description:** At game start, the Hero Picker panel and Opponent List panel both appeared in the same area (top-left of the overlay).
 
-**Observed Behavior:**
-- Hero picker appears at top-left during hero selection
-- Opponent list also defaults to top-left position
-- Both panels overlap, making the UI confusing
+**Root Cause:**
+Both panels were positioned on the left side of the screen with overlapping anchors.
 
-**Proposed Solutions:**
-1. Position opponent list on the right side of the screen
-2. Hide opponent list during hero selection phase
-3. Use different anchor positions for each panel
+**Fixes Applied:**
+1. **Moved opponent list to right side:** Changed layer-shell anchors from `Left` to `Right` in `OpponentListWindow`
+2. **Screenshot popup positioning:** Popup now centers horizontally over the game window (using stored game geometry) and positions 10px from the top
+3. **Popup window resized:** Increased from 400x250 to 1616x500 to properly fit 1600x450 screenshots
 
-**Files Affected:**
-- `src/ui/panels/opponent_list.rs` - OpponentListWindow positioning
+**Files Modified:**
+- `src/ui/panels/opponent_list.rs` - Changed anchoring to right side, added game geometry storage, updated popup positioning
+- `src/ui/panels/opponent_board_popup.rs` - Increased window and picture size
+
+**Verification:** User confirmed panels no longer overlap - opponent list appears on right, hero picker on left
 
 ---
 
@@ -301,26 +303,57 @@ When Hearthstone restarts, the log watcher would find the old game and report it
 
 ---
 
-### 13. Overlay Vanished After Some Time
-**Status:** Open - Needs Investigation  
+### ~~13. Overlay Vanished After Some Time~~ (RESOLVED)
+**Status:** FIXED ✓  
 **Priority:** MEDIUM  
 **Discovered:** Feb 15 2026  
-**Description:** During testing, the overlay (including turn counter and opponent list) vanished after some time of gameplay. The trigger is unclear.
+**Fixed:** Feb 15 2026  
+**Description:** During testing, the overlay (including turn counter and opponent list) vanished after some time of gameplay.
 
-**Possible Causes:**
-1. gtk4-layer-shell surface was destroyed by compositor
-2. Window geometry update caused recreation failure
-3. An unhandled error caused overlay manager to fail
-4. Game state change (phase transition?) triggered unexpected hide
+**Root Cause:**
+False positive game-end detection. The `PlayerLeaderboardPlace` tag was being set to 5+ during early-game position shuffling (turn 4), which incorrectly triggered elimination detection and set the phase to `GameOver`.
 
-**Investigation Steps:**
-1. Check `logs/tracker.log` for errors around the time of disappearance
-2. Add more defensive logging in overlay show/hide code
-3. Monitor for pattern (does it happen at specific game events?)
+The previous threshold (`past_early_game >= 2`) was too low - leaderboard positions shuffle frequently in early turns before any real eliminations occur.
+
+**Fixes Applied:**
+1. **Increased early-game threshold:** Changed elimination detection from `bg_turn >= 2` to `bg_turn >= 5`. Real eliminations rarely happen before turn 5-6.
+
+2. **Added GameOver recovery mechanism:** If `BoardVisualState=1` (shop phase) is received while phase is `GameOver`, the tracker now recognizes the game is still active and recovers:
+   - Logs a warning for debugging
+   - Resets phase to `Recruit`
+   - Re-sends `GameStarted` to show the overlay again
+
+**Files Modified:**
+- `src/main.rs` - Elimination detection threshold and GameOver recovery logic
+
+---
+
+### 14. Screenshot Popup Should Scale Based on Game Window Size
+**Status:** Open - Future Enhancement  
+**Priority:** LOW  
+**Discovered:** Feb 15 2026  
+**Description:** The screenshot popup currently uses fixed dimensions (1616x500 window, 1600x450 picture) which works for 1080p but won't adapt to different game window sizes.
+
+**Current Behavior:**
+- Popup window: 1616x500 fixed
+- Picture widget: 1600x450 fixed
+- Works well at 1920x1080 game resolution
+- May not fit smaller resolutions or ultra-wide monitors
+
+**Desired Behavior:**
+- Popup should scale proportionally based on game window dimensions
+- Screenshot should maintain aspect ratio while fitting available space
+- Should work correctly at common resolutions: 720p, 1080p, 1440p, 4K
+
+**Proposed Solution:**
+1. Pass game geometry to `OpponentBoardPopup::show()` or store it in the popup struct
+2. Calculate popup size as percentage of game window (e.g., 80% width)
+3. Scale picture widget dynamically based on calculated size
+4. Ensure screenshot maintains 1600:450 (32:9) aspect ratio
 
 **Files Affected:**
-- `src/ui/overlay.rs` - OverlayManager
-- `src/main.rs` - Overlay show/hide logic
+- `src/ui/panels/opponent_board_popup.rs` - Dynamic sizing in new() and show()
+- `src/ui/panels/opponent_list.rs` - Pass game geometry to popup
 
 ---
 

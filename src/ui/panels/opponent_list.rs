@@ -41,6 +41,9 @@ pub struct OpponentInfo {
 pub type HoverCallback =
     Box<dyn Fn(Option<(&OpponentInfo, Option<&PathBuf>, Option<u32>)>, i32, i32) + 'static>;
 
+/// Game window geometry: (x, y, width, height).
+pub type GameGeometry = Option<(i32, i32, u32, u32)>;
+
 /// Standalone window displaying the list of opponents with hover-to-view screenshots.
 ///
 /// Uses layer-shell to appear above the game window. Unlike the main overlay,
@@ -54,6 +57,8 @@ pub struct OpponentListWindow {
     hover_callback: Rc<RefCell<Option<HoverCallback>>>,
     /// Currently hovered opponent player number.
     current_hover: Rc<RefCell<Option<i32>>>,
+    /// Game window geometry for popup positioning.
+    game_geometry: Rc<RefCell<GameGeometry>>,
 }
 
 impl OpponentListWindow {
@@ -81,15 +86,15 @@ impl OpponentListWindow {
         // No keyboard focus needed
         window.set_keyboard_mode(KeyboardMode::None);
 
-        // Position on the left side of the screen
+        // Position on the right side of the screen
         window.set_anchor(Edge::Top, true);
-        window.set_anchor(Edge::Left, true);
+        window.set_anchor(Edge::Left, false);
         window.set_anchor(Edge::Bottom, false);
-        window.set_anchor(Edge::Right, false);
+        window.set_anchor(Edge::Right, true);
 
         // Margin from edges
         window.set_margin(Edge::Top, 100);
-        window.set_margin(Edge::Left, 20);
+        window.set_margin(Edge::Right, 20);
 
         window.add_css_class("opponent-list-panel");
 
@@ -117,6 +122,7 @@ impl OpponentListWindow {
             Rc::new(RefCell::new(HashMap::new()));
         let hover_callback: Rc<RefCell<Option<HoverCallback>>> = Rc::new(RefCell::new(None));
         let current_hover: Rc<RefCell<Option<i32>>> = Rc::new(RefCell::new(None));
+        let game_geometry: Rc<RefCell<GameGeometry>> = Rc::new(RefCell::new(None));
 
         Self {
             window,
@@ -124,6 +130,7 @@ impl OpponentListWindow {
             opponents,
             hover_callback,
             current_hover,
+            game_geometry,
         }
     }
 
@@ -203,28 +210,31 @@ impl OpponentListWindow {
     /// # Arguments
     /// * `monitor` - The monitor to position on
     /// * `margin_top` - Margin from the top edge
-    /// * `margin_left` - Margin from the left edge
-    pub fn set_position(&self, monitor: &gdk4::Monitor, margin_top: i32, margin_left: i32) {
+    /// * `margin_right` - Margin from the right edge
+    pub fn set_position(&self, monitor: &gdk4::Monitor, margin_top: i32, margin_right: i32) {
         self.window.set_monitor(monitor);
         self.window.set_margin(Edge::Top, margin_top);
-        self.window.set_margin(Edge::Left, margin_left);
+        self.window.set_margin(Edge::Right, margin_right);
     }
 
     /// Update position based on Hearthstone window geometry.
     ///
-    /// Positions the opponent list on the left side of the game window,
-    /// offset slightly inward.
+    /// Positions the opponent list on the right side of the game window,
+    /// offset slightly inward. Also stores the game geometry for popup positioning.
     ///
     /// # Arguments
     /// * `game_x` - X coordinate of the game window
     /// * `game_y` - Y coordinate of the game window
-    /// * `game_width` - Width of the game window (unused, for future positioning options)
-    /// * `game_height` - Height of the game window (unused)
-    pub fn update_geometry(&self, game_x: i32, game_y: i32, _game_width: u32, _game_height: u32) {
+    /// * `game_width` - Width of the game window
+    /// * `game_height` - Height of the game window
+    pub fn update_geometry(&self, game_x: i32, game_y: i32, game_width: u32, game_height: u32) {
         debug!(
-            "Updating opponent list position for game window at ({}, {})",
-            game_x, game_y
+            "Updating opponent list position for game window at ({}, {}) size {}x{}",
+            game_x, game_y, game_width, game_height
         );
+
+        // Store game geometry for popup positioning
+        *self.game_geometry.borrow_mut() = Some((game_x, game_y, game_width, game_height));
 
         // Get display - use default display since window may not have a surface yet
         let Some(display) = gdk4::Display::default() else {
@@ -247,18 +257,20 @@ impl OpponentListWindow {
                     && game_y < mon_geom.y() + mon_geom.height()
                 {
                     // Calculate margins relative to monitor edges
-                    // Position list at the left side of the game window, slightly inward
-                    let margin_left = game_x - mon_geom.x() + 10; // 10px inside game window
+                    // Position list at the right side of the game window, slightly inward
+                    let game_right = game_x + game_width as i32;
+                    let monitor_right = mon_geom.x() + mon_geom.width();
+                    let margin_right = monitor_right - game_right + 10; // 10px inside game window from right
                     let margin_top = game_y - mon_geom.y() + 100; // 100px from top of game
 
                     debug!(
-                        "Setting opponent list to monitor {} with margins (top={}, left={})",
-                        i, margin_top, margin_left
+                        "Setting opponent list to monitor {} with margins (top={}, right={})",
+                        i, margin_top, margin_right
                     );
 
                     self.window.set_monitor(&monitor);
                     self.window.set_margin(Edge::Top, margin_top);
-                    self.window.set_margin(Edge::Left, margin_left);
+                    self.window.set_margin(Edge::Right, margin_right);
                     return;
                 }
             }
@@ -267,7 +279,14 @@ impl OpponentListWindow {
         // Fallback: use absolute margins if we can't find the right monitor
         debug!("Could not find monitor for game window, using absolute margins");
         self.window.set_margin(Edge::Top, game_y + 100);
-        self.window.set_margin(Edge::Left, game_x + 10);
+        self.window.set_margin(Edge::Right, 10);
+    }
+
+    /// Get the stored game geometry for popup positioning.
+    ///
+    /// Returns `Some((x, y, width, height))` if geometry has been set via `update_geometry()`.
+    pub fn get_game_geometry(&self) -> Option<(i32, i32, u32, u32)> {
+        *self.game_geometry.borrow()
     }
 
     /// Rebuild the UI list from opponent data.
@@ -332,6 +351,7 @@ impl OpponentListWindow {
         let opponents_clone = Rc::clone(&self.opponents);
         let callback_clone = Rc::clone(&self.hover_callback);
         let current_hover_clone = Rc::clone(&self.current_hover);
+        let game_geometry_clone = Rc::clone(&self.game_geometry);
         let window_clone = self.window.clone();
 
         motion_controller.connect_enter(move |_controller, _x, _y| {
@@ -341,13 +361,13 @@ impl OpponentListWindow {
             if let Some(ref callback) = *callback_clone.borrow() {
                 let opponents = opponents_clone.borrow();
                 if let Some(opp) = opponents.get(&player_number) {
-                    // Get screen coordinates for popup positioning
-                    // Use the window position + row position as approximation
-                    let (screen_x, screen_y) = Self::get_screen_coords(&window_clone);
+                    // Get popup position: top-center of the game window
+                    let game_geom = *game_geometry_clone.borrow();
+                    let (popup_x, popup_y) = Self::get_popup_position(game_geom, &window_clone);
                     callback(
                         Some((opp, opp.screenshot_path.as_ref(), opp.screenshot_turn)),
-                        screen_x + 220, // Offset to the right of the list
-                        screen_y,
+                        popup_x,
+                        popup_y,
                     );
                 }
             }
@@ -369,35 +389,72 @@ impl OpponentListWindow {
         row
     }
 
-    /// Get approximate screen coordinates for the window.
+    /// Get the position for the popup window (top-center of the game window).
     ///
-    /// On Wayland, we can't get exact window position, so this uses the
-    /// layer-shell margins as an approximation.
-    fn get_screen_coords(window: &Window) -> (i32, i32) {
-        // Layer-shell margins give us the position relative to monitor edges
-        let top_margin = window.margin(Edge::Top);
-        let left_margin = window.margin(Edge::Left);
+    /// The popup should appear in the top-center of the **game window**, as shown in the
+    /// desired layout mockup. This positions it above the game board area.
+    ///
+    /// # Arguments
+    /// * `game_geometry` - Optional game window geometry `(x, y, width, height)`
+    /// * `window` - Fallback window reference if game geometry is not available
+    ///
+    /// Returns absolute screen coordinates.
+    fn get_popup_position(
+        game_geometry: Option<(i32, i32, u32, u32)>,
+        window: &Window,
+    ) -> (i32, i32) {
+        // Popup is ~1616px wide (1600px screenshot + padding)
+        let popup_width = 1616;
 
-        // Get monitor position if available
-        let mut monitor_offset_x = 0;
-        let mut monitor_offset_y = 0;
+        // Prefer game window geometry for positioning
+        if let Some((game_x, game_y, game_width, _game_height)) = game_geometry {
+            // Center popup horizontally within the game window
+            let popup_x = game_x + (game_width as i32 - popup_width) / 2;
+            // Position close to the top of the game window
+            let popup_y = game_y + 10;
 
-        if let Some(surface) = window.surface() {
-            let display = surface.display();
-            // Try to find the monitor this window is on
-            let monitors = display.monitors();
-            if let Some(item) = monitors.item(0)
-                && let Ok(monitor) = item.downcast::<gdk4::Monitor>() {
-                    let geom = monitor.geometry();
-                    monitor_offset_x = geom.x();
-                    monitor_offset_y = geom.y();
-                }
+            debug!(
+                "get_popup_position: game window ({}, {}) width={} -> popup at ({}, {})",
+                game_x, game_y, game_width, popup_x, popup_y
+            );
+
+            return (popup_x, popup_y);
         }
 
-        (
-            monitor_offset_x + left_margin,
-            monitor_offset_y + top_margin,
-        )
+        // Fallback: use monitor geometry if game geometry not available
+        let mut monitor_x = 0;
+        let mut monitor_y = 0;
+        let mut monitor_width = 1920;
+
+        // Try to get the actual monitor the window is on
+        if let Some(monitor) = window.monitor() {
+            let geom = monitor.geometry();
+            monitor_x = geom.x();
+            monitor_y = geom.y();
+            monitor_width = geom.width();
+        } else if let Some(surface) = window.surface() {
+            let display = surface.display();
+            let monitors = display.monitors();
+            if let Some(item) = monitors.item(0)
+                && let Ok(monitor) = item.downcast::<gdk4::Monitor>()
+            {
+                let geom = monitor.geometry();
+                monitor_x = geom.x();
+                monitor_y = geom.y();
+                monitor_width = geom.width();
+            }
+        }
+
+        // Position popup at top-center of the monitor (fallback)
+        let popup_x = monitor_x + (monitor_width - popup_width) / 2;
+        let popup_y = monitor_y + 50;
+
+        debug!(
+            "get_popup_position (fallback): monitor({}, {}) width={} -> popup at ({}, {})",
+            monitor_x, monitor_y, monitor_width, popup_x, popup_y
+        );
+
+        (popup_x, popup_y)
     }
 
     /// Get the underlying window.
