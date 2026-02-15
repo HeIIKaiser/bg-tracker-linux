@@ -36,6 +36,9 @@ impl BgPhase {
 pub struct BgPlayer {
     /// Player's entity ID (the PLAYER entity).
     pub entity_id: EntityId,
+    /// Player's stable player number (1-8, from PlayerID in log).
+    /// This is the number used in NextOpponentPlayerId tag and for screenshot filenames.
+    pub player_number: i32,
     /// Player's hero entity ID (the HERO entity with health/damage).
     pub hero_entity_id: Option<EntityId>,
     /// Player's account ID (if known).
@@ -62,6 +65,7 @@ impl Default for BgPlayer {
     fn default() -> Self {
         Self {
             entity_id: 0,
+            player_number: 0,
             hero_entity_id: None,
             account_id: None,
             name: String::new(),
@@ -285,6 +289,31 @@ impl GameState {
         self.players
             .iter()
             .find(|p| p.hero_entity_id == Some(hero_entity_id))
+    }
+
+    /// Returns a reference to a player by their stable player number (1-8).
+    /// This is the number used in NextOpponentPlayerId and for screenshot filenames.
+    #[must_use]
+    pub fn player_by_number(&self, player_number: i32) -> Option<&BgPlayer> {
+        self.players
+            .iter()
+            .find(|p| p.player_number == player_number)
+    }
+
+    /// Returns the player numbers of all opponents (excluding local player), sorted by leaderboard position.
+    /// Used to determine which portraits correspond to which player numbers for hover detection.
+    #[must_use]
+    pub fn opponent_player_numbers_by_leaderboard(&self) -> Vec<i32> {
+        let mut opponents: Vec<_> = self
+            .players
+            .iter()
+            .filter(|p| !p.is_local && p.player_number > 0)
+            .collect();
+
+        // Sort by leaderboard place (1 = first place, 8 = last)
+        opponents.sort_by_key(|p| p.leaderboard_place);
+
+        opponents.into_iter().map(|p| p.player_number).collect()
     }
 
     /// Resets the game state for a new game.
@@ -541,5 +570,84 @@ mod tests {
         let player = state.player_by_entity_mut(2).unwrap();
         assert_eq!(player.hero_entity_id, Some(100));
         assert_eq!(player.hero_card_id.as_deref(), Some("TB_BaconShop_Hero_01"));
+    }
+
+    #[test]
+    fn test_player_by_number() {
+        let mut state = GameState::new();
+
+        // Add players with different player numbers
+        state.add_player(BgPlayer {
+            entity_id: 2,
+            player_number: 1,
+            name: "Player1".to_string(),
+            ..Default::default()
+        });
+        state.add_player(BgPlayer {
+            entity_id: 3,
+            player_number: 5,
+            name: "Player5".to_string(),
+            ..Default::default()
+        });
+
+        // Find by player number
+        let found = state.player_by_number(1);
+        assert!(found.is_some());
+        assert_eq!(found.unwrap().name, "Player1");
+
+        let found = state.player_by_number(5);
+        assert!(found.is_some());
+        assert_eq!(found.unwrap().name, "Player5");
+
+        // Not found
+        let not_found = state.player_by_number(8);
+        assert!(not_found.is_none());
+    }
+
+    #[test]
+    fn test_opponent_player_numbers_by_leaderboard() {
+        let mut state = GameState::new();
+
+        // Add local player (should be excluded from opponents list)
+        state.add_player(BgPlayer {
+            entity_id: 2,
+            player_number: 1,
+            name: "LocalPlayer".to_string(),
+            leaderboard_place: 3,
+            is_local: true,
+            ..Default::default()
+        });
+
+        // Add opponents with different leaderboard positions
+        state.add_player(BgPlayer {
+            entity_id: 3,
+            player_number: 5,
+            name: "Opponent1".to_string(),
+            leaderboard_place: 1, // 1st place
+            ..Default::default()
+        });
+        state.add_player(BgPlayer {
+            entity_id: 4,
+            player_number: 3,
+            name: "Opponent2".to_string(),
+            leaderboard_place: 4, // 4th place
+            ..Default::default()
+        });
+        state.add_player(BgPlayer {
+            entity_id: 5,
+            player_number: 7,
+            name: "Opponent3".to_string(),
+            leaderboard_place: 2, // 2nd place
+            ..Default::default()
+        });
+
+        let opponent_numbers = state.opponent_player_numbers_by_leaderboard();
+
+        // Should be sorted by leaderboard place: 1st, 2nd, 4th
+        // Local player (3rd place) should be excluded
+        assert_eq!(opponent_numbers.len(), 3);
+        assert_eq!(opponent_numbers[0], 5); // Player 5 is in 1st place
+        assert_eq!(opponent_numbers[1], 7); // Player 7 is in 2nd place
+        assert_eq!(opponent_numbers[2], 3); // Player 3 is in 4th place
     }
 }

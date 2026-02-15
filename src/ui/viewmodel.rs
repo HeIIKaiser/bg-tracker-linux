@@ -74,6 +74,14 @@ pub enum UiMessage {
         /// Guides by DBF ID
         guides: Vec<(i32, String)>,
     },
+    /// Opponent list updated (for hover detection).
+    /// Sent when leaderboard order changes or players are eliminated.
+    OpponentListUpdated {
+        /// Player numbers in leaderboard order (1-8), excluding local player.
+        player_numbers: Vec<i32>,
+        /// Player names keyed by player number.
+        player_names: std::collections::HashMap<i32, String>,
+    },
     /// DBF IDs resolved for hero choices.
     /// Sent before stats/guides to allow matching by DBF ID.
     HeroDbfIdsResolved {
@@ -168,8 +176,10 @@ impl GameViewModel {
             | UiMessage::HeroGuidesLoaded { .. }
             | UiMessage::HeroDbfIdsResolved { .. }
             | UiMessage::HeroStatsError { .. }
-            | UiMessage::HeroSelected { .. } => {
+            | UiMessage::HeroSelected { .. }
+            | UiMessage::OpponentListUpdated { .. } => {
                 // Hero picking events are handled by HeroPickingViewModel
+                // Opponent list updates are handled by hover detection code
                 // These don't affect the basic game viewmodel state
             }
             UiMessage::CatchupComplete {
