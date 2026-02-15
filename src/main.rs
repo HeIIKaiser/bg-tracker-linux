@@ -26,10 +26,12 @@ use battlegrounds_tracker::data::cards::CardDatabase;
 use battlegrounds_tracker::services::api::hsreplay::HSReplayClient;
 use battlegrounds_tracker::services::log_parser::{HeroChoice, LogParser};
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
+use battlegrounds_tracker::services::hover_detector::{HoverDetector, HoverDetectorHandle, HoverEvent, PortraitRegion};
 use battlegrounds_tracker::services::screen_capture::{BoardRegion, ScreenCapture, ScreenshotStorage};
 use battlegrounds_tracker::services::window_detector::{
     WindowDetector, WindowDetectorEvent, is_hearthstone_running,
 };
+use battlegrounds_tracker::ui::panels::opponent_board_popup::OpponentBoardPopup;
 use battlegrounds_tracker::ui::hero_picking_viewmodel::HeroStatsDisplay;
 use battlegrounds_tracker::ui::panels::hero_picking::HeroPickingPanel;
 use battlegrounds_tracker::ui::panels::turn_counter::TurnCounterPanel;

@@ -32,6 +32,17 @@ pub enum UiMessage {
         /// Current turn number when capture was triggered.
         turn: u32,
     },
+    /// Cursor entered an opponent portrait in the leaderboard.
+    OpponentHoverEnter {
+        /// The opponent player's ID.
+        player_id: i32,
+        /// Cursor X position (screen coordinates).
+        cursor_x: i32,
+        /// Cursor Y position (screen coordinates).
+        cursor_y: i32,
+    },
+    /// Cursor left all opponent portraits.
+    OpponentHoverLeave,
     /// Mid-game catchup has completed.
     /// Sent after all historical events have been processed and before tail mode begins.
     CatchupComplete {
@@ -139,9 +150,11 @@ impl GameViewModel {
             UiMessage::HeroSelectionStarted
             | UiMessage::CombatStarted
             | UiMessage::RecruitStarted
-            | UiMessage::CaptureOpponentBoard { .. } => {
-                // Phase changes and screenshot capture don't affect current state fields
-                // CaptureOpponentBoard is handled by the screenshot capture service
+            | UiMessage::CaptureOpponentBoard { .. }
+            | UiMessage::OpponentHoverEnter { .. }
+            | UiMessage::OpponentHoverLeave => {
+                // Phase changes, screenshot capture, and hover events don't affect current state fields
+                // These are handled by their respective UI components
             }
             UiMessage::HearthstoneRunning
             | UiMessage::HearthstoneStopped

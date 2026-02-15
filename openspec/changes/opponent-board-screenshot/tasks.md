@@ -76,8 +76,8 @@
 
 ## 10. Hover Detection Integration
 
-- [ ] 10.1 Add `UiMessage::OpponentHoverEnter { player_id: i32 }` variant
-- [ ] 10.2 Add `UiMessage::OpponentHoverLeave` variant
+- [x] 10.1 Add `UiMessage::OpponentHoverEnter { player_id: i32 }` variant
+- [x] 10.2 Add `UiMessage::OpponentHoverLeave` variant
 - [ ] 10.3 Start hover detection when overlay is shown
 - [ ] 10.4 Stop hover detection when overlay is hidden
 - [ ] 10.5 Forward hover events to UI message channel
@@ -102,13 +102,13 @@
 
 ## 13. Main Integration
 
-- [ ] 13.1 Initialize ScreenCapture service in main.rs
-- [ ] 13.2 Initialize ScreenshotStorage on game start
+- [x] 13.1 Initialize ScreenCapture service in main.rs
+- [x] 13.2 Initialize ScreenshotStorage on game start
 - [ ] 13.3 Initialize HoverDetector in main.rs
 - [ ] 13.4 Initialize OpponentBoardPopup window
 - [ ] 13.5 Wire hover events to popup show/hide
-- [ ] 13.6 Cleanup storage on game end
-- [ ] 13.7 Track screenshot capture turn for display
+- [x] 13.6 Cleanup storage on game end
+- [x] 13.7 Track screenshot capture turn for display
 
 ## 14. Testing and Polish
 
