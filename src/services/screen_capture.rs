@@ -48,7 +48,7 @@ impl BoardRegion {
         // The opponent's minions appear in the upper-center of the board during combat
         // Adjusted to capture the opponent's minion row with stats visible
         const REF_BOARD_X: f64 = 463.0;
-        const REF_BOARD_Y: f64 = 360.0;
+        const REF_BOARD_Y: f64 = 310.0;
         const REF_BOARD_WIDTH: f64 = 995.0;
         const REF_BOARD_HEIGHT: f64 = 202.0;
 
@@ -358,7 +358,7 @@ mod tests {
 
         // Should be close to reference values (calibrated for actual minion positions)
         assert_eq!(region.x, 463);
-        assert_eq!(region.y, 360);
+        assert_eq!(region.y, 310);
         assert_eq!(region.width, 995);
         assert_eq!(region.height, 202);
     }
@@ -370,7 +370,7 @@ mod tests {
 
         // Should be scaled proportionally from reference coordinates
         let expected_x = (463.0 * 1280.0 / 1920.0) as i32;
-        let expected_y = (360.0 * 720.0 / 1080.0) as i32;
+        let expected_y = (310.0 * 720.0 / 1080.0) as i32;
         let expected_width = (995.0 * 1280.0 / 1920.0) as u32;
         let expected_height = (202.0 * 720.0 / 1080.0) as u32;
 
@@ -387,7 +387,7 @@ mod tests {
 
         // Board position should include window offset
         assert_eq!(region.x, 100 + 463);
-        assert_eq!(region.y, 50 + 360);
+        assert_eq!(region.y, 50 + 310);
     }
 
     #[test]
