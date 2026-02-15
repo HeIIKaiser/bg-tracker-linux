@@ -7,9 +7,9 @@
 use gdk4::Texture;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Label, Orientation, Picture, Window};
-use gtk4_layer_shell::{Edge, Layer, LayerShell};
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::path::Path;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 /// Panel ID for the opponent board popup.
 pub const OPPONENT_BOARD_POPUP_ID: &str = "opponent_board_popup";
@@ -48,12 +48,17 @@ impl OpponentBoardPopup {
         window.set_layer(Layer::Overlay);
         window.set_namespace("battlegrounds-tracker-popup");
 
-        // Anchor to top-left initially, will be updated when shown
+        // Don't reserve any exclusive space
+        window.set_exclusive_zone(-1);
+
+        // Disable keyboard focus - we don't need keyboard input
+        window.set_keyboard_mode(KeyboardMode::None);
+
+        // Initial anchor setup (will be adjusted when shown)
         window.set_anchor(Edge::Top, true);
         window.set_anchor(Edge::Left, true);
-
-        // Don't set exclusive zone - we don't want to reserve space
-        window.set_exclusive_zone(-1);
+        window.set_anchor(Edge::Bottom, false);
+        window.set_anchor(Edge::Right, false);
 
         window.add_css_class("opponent-board-popup");
 
@@ -165,7 +170,7 @@ impl OpponentBoardPopup {
             }
         }
 
-        // Position the popup
+        // Position the popup using layer-shell margins
         self.update_position(x, y);
 
         // Show the window
@@ -179,22 +184,93 @@ impl OpponentBoardPopup {
         self.window.set_visible(false);
     }
 
-    /// Updates the popup position.
+    /// Updates the popup position using layer-shell margins.
+    ///
+    /// On Wayland, we can't set arbitrary window positions. Instead, we use
+    /// layer-shell anchoring with margins to position the popup relative to
+    /// the monitor edges.
     ///
     /// # Arguments
     /// * `x` - X position (screen coordinates).
     /// * `y` - Y position (screen coordinates).
-    pub fn update_position(&self, _x: i32, _y: i32) {
-        // Note: GTK4 window positioning on Wayland is compositor-controlled
-        // We can't reliably set position. The popup will appear where the
-        // compositor decides, typically near the cursor or in the center.
-        // On X11, we could use present_with_time and set hints, but
-        // Wayland doesn't support arbitrary window positioning for security.
+    pub fn update_position(&self, x: i32, y: i32) {
+        // Find the monitor containing this position and calculate relative coordinates
+        let (monitor, rel_x, rel_y) = Self::find_monitor_for_position(x, y);
 
-        // For now, we'll rely on the compositor's default placement.
-        // Future enhancement: Use layer-shell with anchoring, or
-        // make this a popover attached to a specific widget.
-        debug!("Note: Window position control limited on Wayland");
+        if let Some(mon) = monitor {
+            self.window.set_monitor(&mon);
+            let mon_geom = mon.geometry();
+            debug!(
+                "Popup positioned on monitor {}x{} at ({}, {}) -> margin ({}, {})",
+                mon_geom.width(),
+                mon_geom.height(),
+                x,
+                y,
+                rel_x,
+                rel_y
+            );
+        } else {
+            debug!(
+                "No monitor found for position ({}, {}), using raw coordinates",
+                x, y
+            );
+        }
+
+        // Offset the popup slightly to the right/below the cursor so it doesn't
+        // immediately disappear when the mouse enters it
+        let popup_offset_x = 20;
+        let popup_offset_y = 10;
+
+        // Set margins to position the popup (anchored to top-left)
+        self.window.set_margin(Edge::Left, rel_x + popup_offset_x);
+        self.window.set_margin(Edge::Top, rel_y + popup_offset_y);
+    }
+
+    /// Find the monitor containing the given screen coordinates and return
+    /// relative coordinates within that monitor.
+    fn find_monitor_for_position(x: i32, y: i32) -> (Option<gdk4::Monitor>, i32, i32) {
+        let display = match gdk4::Display::default() {
+            Some(d) => d,
+            None => {
+                warn!("No default display, using original coordinates");
+                return (None, x, y);
+            }
+        };
+
+        let monitors = display.monitors();
+        let n_monitors = monitors.n_items();
+
+        // Find the monitor that contains this point
+        for i in 0..n_monitors {
+            if let Some(item) = monitors.item(i) {
+                if let Ok(monitor) = item.downcast::<gdk4::Monitor>() {
+                    let mon_geom = monitor.geometry();
+
+                    // Check if the point is within this monitor
+                    let in_x = x >= mon_geom.x() && x < mon_geom.x() + mon_geom.width();
+                    let in_y = y >= mon_geom.y() && y < mon_geom.y() + mon_geom.height();
+
+                    if in_x && in_y {
+                        // Found the monitor! Calculate relative coordinates
+                        let rel_x = x - mon_geom.x();
+                        let rel_y = y - mon_geom.y();
+
+                        info!(
+                            "Popup cursor at ({},{}) on monitor {} -> relative ({},{})",
+                            x, y, i, rel_x, rel_y
+                        );
+
+                        return (Some(monitor), rel_x, rel_y);
+                    }
+                }
+            }
+        }
+
+        warn!(
+            "No monitor found containing ({}, {}), using original coordinates",
+            x, y
+        );
+        (None, x, y)
     }
 
     /// Loads a screenshot from a file into the picture widget.
