@@ -45,10 +45,10 @@ impl BoardRegion {
         const REF_HEIGHT: f64 = 1080.0;
 
         // Opponent board region at 1920x1080 (calibrated from actual gameplay)
-        // The opponent's minions appear in the upper-center of the board
-        // Adjusted to capture a compact view of the opponent's board
-        const REF_BOARD_X: f64 = 350.0;
-        const REF_BOARD_Y: f64 = 200.0;
+        // The opponent's minions appear in the upper-center of the board during combat
+        // Adjusted to capture the opponent's minion row with stats visible
+        const REF_BOARD_X: f64 = 300.0;
+        const REF_BOARD_Y: f64 = 270.0;
         const REF_BOARD_WIDTH: f64 = 995.0;
         const REF_BOARD_HEIGHT: f64 = 202.0;
 
@@ -357,8 +357,8 @@ mod tests {
         let region = BoardRegion::calculate_opponent_board_region(0, 0, 1920, 1080);
 
         // Should be close to reference values (calibrated for actual minion positions)
-        assert_eq!(region.x, 350);
-        assert_eq!(region.y, 200);
+        assert_eq!(region.x, 300);
+        assert_eq!(region.y, 270);
         assert_eq!(region.width, 995);
         assert_eq!(region.height, 202);
     }
@@ -369,8 +369,8 @@ mod tests {
         let region = BoardRegion::calculate_opponent_board_region(0, 0, 1280, 720);
 
         // Should be scaled proportionally from reference coordinates
-        let expected_x = (350.0 * 1280.0 / 1920.0) as i32;
-        let expected_y = (200.0 * 720.0 / 1080.0) as i32;
+        let expected_x = (300.0 * 1280.0 / 1920.0) as i32;
+        let expected_y = (270.0 * 720.0 / 1080.0) as i32;
         let expected_width = (995.0 * 1280.0 / 1920.0) as u32;
         let expected_height = (202.0 * 720.0 / 1080.0) as u32;
 
@@ -386,8 +386,8 @@ mod tests {
         let region = BoardRegion::calculate_opponent_board_region(100, 50, 1920, 1080);
 
         // Board position should include window offset
-        assert_eq!(region.x, 100 + 350);
-        assert_eq!(region.y, 50 + 200);
+        assert_eq!(region.x, 100 + 300);
+        assert_eq!(region.y, 50 + 270);
     }
 
     #[test]
