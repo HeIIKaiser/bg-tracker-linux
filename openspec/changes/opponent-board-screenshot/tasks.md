@@ -16,30 +16,30 @@
 
 ## 3. Board Region Calculation
 
-- [ ] 3.1 Create `BoardRegion` struct with x, y, width, height fields
-- [ ] 3.2 Implement `calculate_opponent_board_region(geometry: &WindowGeometry) -> BoardRegion`
-- [ ] 3.3 Define reference coordinates for 1920x1080 resolution (measure in-game)
-- [ ] 3.4 Implement resolution scaling logic
-- [ ] 3.5 Add unit tests for region calculation at different resolutions
+- [x] 3.1 Create `BoardRegion` struct with x, y, width, height fields
+- [x] 3.2 Implement `calculate_opponent_board_region(geometry: &WindowGeometry) -> BoardRegion`
+- [x] 3.3 Define reference coordinates for 1920x1080 resolution (measure in-game)
+- [x] 3.4 Implement resolution scaling logic
+- [x] 3.5 Add unit tests for region calculation at different resolutions
 
 ## 4. Screenshot Capture Service
 
-- [ ] 4.1 Create `ScreenCapture` struct in `screen_capture.rs`
-- [ ] 4.2 Implement `ScreenCapture::new()` constructor
-- [ ] 4.3 Implement `capture_region(x, y, width, height) -> Result<RgbaImage>`
-- [ ] 4.4 Implement `save_screenshot(image, path) -> Result<()>`
-- [ ] 4.5 Add error handling for capture failures
-- [ ] 4.6 Add unit tests with mock capture (if possible)
+- [x] 4.1 Create `ScreenCapture` struct in `screen_capture.rs`
+- [x] 4.2 Implement `ScreenCapture::new()` constructor
+- [x] 4.3 Implement `capture_region(x, y, width, height) -> Result<RgbaImage>`
+- [x] 4.4 Implement `save_screenshot(image, path) -> Result<()>`
+- [x] 4.5 Add error handling for capture failures
+- [x] 4.6 Add unit tests with mock capture (if possible)
 
 ## 5. Screenshot Storage
 
-- [ ] 5.1 Create `ScreenshotStorage` struct to manage per-game screenshots
-- [ ] 5.2 Implement `ScreenshotStorage::new(game_id: &str)` - creates temp directory
-- [ ] 5.3 Implement `save_opponent_board(player_id: i32, image: RgbaImage) -> Result<PathBuf>`
-- [ ] 5.4 Implement `get_opponent_board_path(player_id: i32) -> Option<PathBuf>`
-- [ ] 5.5 Implement `cleanup()` - deletes temp directory and all screenshots
-- [ ] 5.6 Generate unique game IDs (timestamp-based or from log)
-- [ ] 5.7 Add unit tests for storage operations
+- [x] 5.1 Create `ScreenshotStorage` struct to manage per-game screenshots
+- [x] 5.2 Implement `ScreenshotStorage::new(game_id: &str)` - creates temp directory
+- [x] 5.3 Implement `save_opponent_board(player_id: i32, image: RgbaImage) -> Result<PathBuf>`
+- [x] 5.4 Implement `get_opponent_board_path(player_id: i32) -> Option<PathBuf>`
+- [x] 5.5 Implement `cleanup()` - deletes temp directory and all screenshots
+- [x] 5.6 Generate unique game IDs (timestamp-based or from log)
+- [x] 5.7 Add unit tests for storage operations
 
 ## 6. Combat Phase Screenshot Trigger
 
@@ -52,26 +52,26 @@
 
 ## 7. Mouse Position Query
 
-- [ ] 7.1 Add `query_pointer_position() -> Result<(i32, i32)>` to `X11GeometryDetector`
-- [ ] 7.2 Use `conn.query_pointer(root)?.reply()?` to get coordinates
-- [ ] 7.3 Add unit test for pointer position query
+- [x] 7.1 Add `query_pointer_position() -> Result<(i32, i32)>` to `HoverDetector`
+- [x] 7.2 Use `conn.query_pointer(root)?.reply()?` to get coordinates
+- [x] 7.3 Add unit test for pointer position query
 
 ## 8. Portrait Region Calculation
 
-- [ ] 8.1 Create `PortraitRegion` struct with player_id and bounds
-- [ ] 8.2 Implement `calculate_opponent_portrait_regions(geometry: &WindowGeometry) -> Vec<PortraitRegion>`
-- [ ] 8.3 Define reference coordinates for 8 opponent portraits (measure in-game)
-- [ ] 8.4 Implement resolution scaling for portrait regions
-- [ ] 8.5 Add unit tests for portrait region calculation
+- [x] 8.1 Create `PortraitRegion` struct with player_id and bounds
+- [x] 8.2 Implement `calculate_portrait_regions(geometry, player_ids) -> Vec<PortraitRegion>`
+- [x] 8.3 Define reference coordinates for 8 opponent portraits (approximate, needs calibration)
+- [x] 8.4 Implement resolution scaling for portrait regions
+- [x] 8.5 Add unit tests for portrait region calculation
 
 ## 9. Hover Detection Service
 
-- [ ] 9.1 Create `HoverDetector` struct with X11GeometryDetector reference
-- [ ] 9.2 Create `HoverEvent` enum with `Enter(player_id)` and `Leave` variants
-- [ ] 9.3 Implement polling loop (50ms interval) that checks cursor vs portrait regions
-- [ ] 9.4 Track current hover state to avoid duplicate events
-- [ ] 9.5 Send `HoverEvent` through async channel
-- [ ] 9.6 Add start/stop methods for polling control
+- [x] 9.1 Create `HoverDetector` struct with X11 connection
+- [x] 9.2 Create `HoverEvent` enum with `Enter(player_id)` and `Leave` variants
+- [x] 9.3 Implement polling loop (50ms interval) that checks cursor vs portrait regions
+- [x] 9.4 Track current hover state to avoid duplicate events
+- [x] 9.5 Send `HoverEvent` through async channel (mpsc)
+- [x] 9.6 Add start/stop methods for polling control (HoverDetectorHandle)
 - [ ] 9.7 Add integration with game state (poll only during active game)
 
 ## 10. Hover Detection Integration
@@ -84,20 +84,20 @@
 
 ## 11. Popup Overlay Window
 
-- [ ] 11.1 Create `OpponentBoardPopup` struct in `opponent_board_popup.rs`
-- [ ] 11.2 Implement GTK4 window creation (NOT click-through, has input region)
-- [ ] 11.3 Create layout: image widget + name label + turn label
-- [ ] 11.4 Implement `show(player_id, screenshot_path, player_name, turn)` method
-- [ ] 11.5 Implement `hide()` method
-- [ ] 11.6 Implement `update_position(x, y)` for positioning near cursor
-- [ ] 11.7 Add CSS styling for popup appearance
+- [x] 11.1 Create `OpponentBoardPopup` struct in `opponent_board_popup.rs`
+- [x] 11.2 Implement GTK4 window creation (NOT click-through, has input region)
+- [x] 11.3 Create layout: image widget + name label + turn label
+- [x] 11.4 Implement `show(player_name, screenshot_path, turn, x, y)` method
+- [x] 11.5 Implement `hide()` method
+- [x] 11.6 Implement `update_position(x, y)` for positioning near cursor (limited on Wayland)
+- [x] 11.7 Add CSS styling for popup appearance
 
 ## 12. Popup Content Management
 
-- [ ] 12.1 Load screenshot image from path into GTK Image widget
-- [ ] 12.2 Handle "No screenshot available" placeholder state
-- [ ] 12.3 Display opponent name from BgPlayer data
-- [ ] 12.4 Display turn number when screenshot was captured
+- [x] 12.1 Load screenshot image from path into GTK Picture widget
+- [x] 12.2 Handle "No screenshot available" placeholder state
+- [x] 12.3 Display opponent name from BgPlayer data
+- [x] 12.4 Display turn number when screenshot was captured
 - [ ] 12.5 Handle screenshot updates while popup is visible
 
 ## 13. Main Integration
