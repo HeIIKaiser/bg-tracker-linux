@@ -1,0 +1,1141 @@
+//! Game Controller - Core game state processing.
+//!
+//! This module extracts game logic from the UI layer, providing a clean separation
+//! of concerns. The `GameController` owns the `GameState` and processes `LogEvent`s,
+//! returning UI-neutral `StateChange` events.
+//!
+//! # Architecture
+//!
+//! ```text
+//! LogParser → LogEvent → GameController::process_event() → Vec<StateChange>
+//!                               ↓
+//!                         main.rs adapter → UiMessage sends
+//! ```
+//!
+//! # Benefits
+//!
+//! - **Testable**: Game logic can be unit tested without GTK4 dependencies
+//! - **Portable**: StateChange enum is UI-framework agnostic
+//! - **Focused**: Single responsibility for game state management
+
+use std::collections::HashMap;
+
+use tracing::{debug, info, warn};
+
+use crate::core::entity::EntityId;
+use crate::core::game_state::{BgPhase, BgPlayer, GameState};
+use crate::core::game_tag::GameTag;
+use crate::services::log_parser::{HeroChoice, LogEvent};
+
+/// UI-neutral state changes emitted by the game controller.
+///
+/// Each variant represents a state transition that the UI layer may need to react to.
+/// The adapter in main.rs maps these to `UiMessage` variants.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StateChange {
+    /// A new game has been detected.
+    GameStarted,
+    
+    /// The game has ended with an optional final placement (1-8).
+    GameEnded {
+        /// Final placement (1 = winner, 5-8 = eliminated)
+        placement: Option<i32>,
+    },
+    
+    /// The Battlegrounds turn number has advanced.
+    TurnAdvanced(u32),
+    
+    /// Hero selection phase has begun.
+    HeroSelectionStarted,
+    
+    /// Recruit/shop phase has begun.
+    RecruitStarted,
+    
+    /// Combat phase has begun.
+    CombatStarted {
+        /// The next opponent's player ID (for screenshot capture)
+        next_opponent_id: Option<i32>,
+    },
+    
+    /// Heroes are available for selection.
+    HeroChoicesAvailable {
+        /// The hero choices offered to the player
+        choices: Vec<HeroChoice>,
+    },
+    
+    /// A hero has been selected.
+    HeroSelected {
+        /// Entity ID of the selected hero
+        entity_id: u32,
+        /// Card ID of the selected hero
+        card_id: String,
+    },
+    
+    /// The opponent list has been updated (leaderboard changed).
+    OpponentListUpdated {
+        /// Player numbers in leaderboard order (1-8), excluding local player
+        player_numbers: Vec<i32>,
+        /// Player names keyed by player number
+        player_names: HashMap<i32, String>,
+    },
+    
+    /// The local player has been identified.
+    LocalPlayerIdentified {
+        /// Entity ID of the local player
+        entity_id: i32,
+        /// Blizzard account hi part
+        account_hi: u64,
+        /// Blizzard account lo part  
+        account_lo: u64,
+    },
+    
+    /// A player's health has changed (damage or armor).
+    PlayerHealthChanged {
+        /// Player number (1-8)
+        player_number: i32,
+        /// New effective health
+        health: i32,
+    },
+}
+
+/// Core game state processor.
+///
+/// Owns the `GameState` and processes `LogEvent`s, returning UI-neutral
+/// `StateChange` events. This decouples game logic from the UI layer.
+pub struct GameController {
+    /// The game state owned by this controller.
+    state: GameState,
+    
+    /// Whether we're in catchup mode (processing historical events).
+    /// Some state changes are suppressed during catchup.
+    is_catchup: bool,
+}
+
+impl GameController {
+    /// Creates a new game controller.
+    ///
+    /// # Arguments
+    ///
+    /// * `is_catchup` - Whether to start in catchup mode (suppresses some events)
+    #[must_use]
+    pub fn new(is_catchup: bool) -> Self {
+        Self {
+            state: GameState::new(),
+            is_catchup,
+        }
+    }
+    
+    /// Returns an immutable reference to the game state.
+    #[must_use]
+    pub fn state(&self) -> &GameState {
+        &self.state
+    }
+    
+    /// Returns a mutable reference to the game state.
+    ///
+    /// Use sparingly - prefer `process_event()` for state mutations.
+    pub fn state_mut(&mut self) -> &mut GameState {
+        &mut self.state
+    }
+    
+    /// Sets the catchup mode.
+    ///
+    /// When catchup is true, certain state changes (GameStarted, CombatStarted,
+    /// GameEnded) are suppressed since they represent historical events.
+    pub fn set_catchup(&mut self, is_catchup: bool) {
+        self.is_catchup = is_catchup;
+    }
+    
+    /// Returns whether the controller is in catchup mode.
+    #[must_use]
+    pub fn is_catchup(&self) -> bool {
+        self.is_catchup
+    }
+    
+    /// Processes a log event and returns UI-neutral state changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `event` - The log event to process
+    /// * `hero_name_resolver` - Optional callback to resolve hero card IDs to display names
+    ///
+    /// # Returns
+    ///
+    /// A vector of state changes that the UI layer should react to.
+    pub fn process_event<F>(&mut self, event: LogEvent, hero_name_resolver: Option<&F>) -> Vec<StateChange>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        match event {
+            LogEvent::CreateGame { game_entity_id } => {
+                self.handle_create_game(game_entity_id)
+            }
+            
+            LogEvent::TagChange { entity_id, tag, value } => {
+                self.handle_tag_change(entity_id, tag, value, hero_name_resolver)
+            }
+            
+            LogEvent::FullEntity { entity_id, card_id, tags } => {
+                self.handle_full_entity(entity_id, card_id, tags, hero_name_resolver)
+            }
+            
+            LogEvent::ShowEntity { entity_id, card_id, tags } => {
+                self.handle_show_entity(entity_id, card_id, tags)
+            }
+            
+            LogEvent::Player { entity_id, player_id, name, account_hi, account_lo } => {
+                self.handle_player(entity_id, player_id, name, account_hi, account_lo)
+            }
+            
+            LogEvent::GameEntity { entity_id, tags } => {
+                self.handle_game_entity(entity_id, tags)
+            }
+            
+            LogEvent::HeroChoicesAvailable { choices } => {
+                self.handle_hero_choices_available(choices)
+            }
+            
+            LogEvent::HeroSelected { entity_id, card_id } => {
+                self.handle_hero_selected(entity_id, card_id)
+            }
+            
+            LogEvent::BlockStart { .. } | LogEvent::BlockEnd => {
+                // Block events are reserved for future use
+                vec![]
+            }
+            
+            LogEvent::Unknown(_) => {
+                // Unknown events are ignored
+                vec![]
+            }
+        }
+    }
+    
+    // =========================================================================
+    // Event Handlers
+    // =========================================================================
+    
+    fn handle_create_game(&mut self, game_entity_id: EntityId) -> Vec<StateChange> {
+        info!("=== NEW GAME STARTED (entity_id={}) ===", game_entity_id);
+        info!(
+            "Before reset: phase={:?}, bg_turn={}",
+            self.state.phase(),
+            self.state.bg_turn()
+        );
+        
+        self.state.reset();
+        self.state.set_game_entity_id(game_entity_id);
+        
+        info!(
+            "After reset: phase={:?}, bg_turn={}",
+            self.state.phase(),
+            self.state.bg_turn()
+        );
+        
+        // Only emit GameStarted in real-time mode
+        if !self.is_catchup {
+            vec![StateChange::GameStarted]
+        } else {
+            debug!("Skipping GameStarted notification during catchup");
+            vec![]
+        }
+    }
+    
+    fn handle_tag_change<F>(
+        &mut self, 
+        entity_id: EntityId, 
+        tag: GameTag, 
+        value: i32,
+        hero_name_resolver: Option<&F>,
+    ) -> Vec<StateChange> 
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        // Debug logging for important tags
+        match tag {
+            GameTag::Turn
+            | GameTag::Step
+            | GameTag::CurrentPlayer
+            | GameTag::BoardVisualState
+            | GameTag::Damage
+            | GameTag::Armor
+            | GameTag::PlayerLeaderboardPlace
+            | GameTag::NextOpponentPlayerId
+            | GameTag::PlayerId => {
+                info!("[TAG] entity={} {:?}={}", entity_id, tag, value);
+            }
+            GameTag::Unknown(id) => {
+                if matches!(id, 89 | 478 | 20 | 23 | 44 | 292 | 2062 | 2128) {
+                    info!("[TAG] entity={} Unknown({})={}", entity_id, id, value);
+                }
+            }
+            _ => {}
+        }
+        
+        // Update entity tag
+        let entity = self.state.entities_mut().get_or_create(entity_id);
+        entity.set_tag(tag, value);
+        
+        // Handle specific tags
+        match tag {
+            GameTag::Turn => self.handle_turn_tag(value),
+            GameTag::Step => self.handle_step_tag(value),
+            GameTag::CurrentPlayer => {
+                debug!(
+                    "CurrentPlayer={} for entity {} (phase: {:?}, bg_turn: {})",
+                    value, entity_id, self.state.phase(), self.state.bg_turn()
+                );
+                vec![]
+            }
+            GameTag::BoardVisualState => self.handle_board_visual_state(value),
+            GameTag::PlayerLeaderboardPlace => {
+                self.handle_leaderboard_place(entity_id, value, hero_name_resolver)
+            }
+            GameTag::NextOpponentPlayerId => self.handle_next_opponent(value),
+            GameTag::PlayerId => self.handle_player_id_tag(entity_id, value),
+            GameTag::Damage => self.handle_damage_tag(entity_id, value),
+            GameTag::Armor => self.handle_armor_tag(entity_id, value),
+            _ => vec![]
+        }
+    }
+    
+    fn handle_turn_tag(&mut self, value: i32) -> Vec<StateChange> {
+        // Only update if turn actually changed
+        if value != self.state.turn() {
+            self.state.set_turn(value);
+            debug!("Raw turn tag: {}", value);
+        }
+        vec![]
+    }
+    
+    fn handle_step_tag(&mut self, value: i32) -> Vec<StateChange> {
+        info!(
+            "Step={} (current phase: {:?}, turn: {}, bg_turn: {})",
+            value, self.state.phase(), self.state.turn(), self.state.bg_turn()
+        );
+        
+        // Step 1 = BEGIN_MULLIGAN (hero selection in BG)
+        if value == 1 && self.state.phase() == BgPhase::None {
+            self.state.set_phase(BgPhase::HeroSelection);
+            self.state.set_bg_turn(1);
+            info!("Phase: Hero Selection (Turn 1 begins)");
+            
+            vec![
+                StateChange::HeroSelectionStarted,
+                StateChange::TurnAdvanced(1),
+            ]
+        } else {
+            vec![]
+        }
+    }
+    
+    fn handle_board_visual_state(&mut self, value: i32) -> Vec<StateChange> {
+        let mut changes = vec![];
+        
+        if value == 2 && self.state.phase() != BgPhase::Combat {
+            // Entering combat phase
+            self.state.set_phase(BgPhase::Combat);
+            info!("Phase: Combat (Turn {})", self.state.bg_turn());
+            
+            // Only emit in real-time mode (for screenshot capture)
+            if !self.is_catchup {
+                changes.push(StateChange::CombatStarted {
+                    next_opponent_id: self.state.next_opponent_id(),
+                });
+            } else {
+                debug!("Skipping CombatStarted during catchup");
+            }
+        } else if value == 1 && self.state.phase() == BgPhase::Combat {
+            // Combat ended, returning to recruit = increment turn
+            let bg_turn = self.state.increment_bg_turn();
+            self.state.set_phase(BgPhase::Recruit);
+            info!("Phase: Recruit (Turn {})", bg_turn);
+            
+            let ui_turn = u32::try_from(bg_turn).unwrap_or(0);
+            changes.push(StateChange::TurnAdvanced(ui_turn));
+            changes.push(StateChange::RecruitStarted);
+        } else if value == 1 && self.state.phase() == BgPhase::HeroSelection {
+            // First recruit phase after hero selection
+            self.state.set_phase(BgPhase::Recruit);
+            info!("Phase: Recruit (Turn {}) - first shop", self.state.bg_turn());
+            changes.push(StateChange::RecruitStarted);
+        } else if value == 1 && self.state.phase() == BgPhase::GameOver {
+            // Recovery from false positive game end detection
+            warn!("Recovering from GameOver state - game is still active!");
+            self.state.set_phase(BgPhase::Recruit);
+            info!("Phase: Recruit (Turn {}) - recovered from GameOver", self.state.bg_turn());
+            
+            if !self.is_catchup {
+                changes.push(StateChange::GameStarted);
+            }
+            changes.push(StateChange::RecruitStarted);
+        }
+        
+        changes
+    }
+    
+    fn handle_leaderboard_place<F>(
+        &mut self,
+        entity_id: EntityId,
+        value: i32,
+        hero_name_resolver: Option<&F>,
+    ) -> Vec<StateChange>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let mut changes = vec![];
+        
+        // Try to find existing player by hero entity
+        if let Some(player) = self.state.player_by_hero_entity_mut(entity_id) {
+            let old_place = player.leaderboard_place;
+            player.leaderboard_place = value;
+            
+            if old_place != value {
+                debug!(
+                    "Player {} ({}) leaderboard position: {} -> {}",
+                    player.player_number, player.name, old_place, value
+                );
+            }
+        } else {
+            // Create placeholder player for this hero entity
+            let player_number = entity_id;
+            
+            let hero_card_id = self.state.entities()
+                .get(entity_id)
+                .and_then(|e| e.card_id())
+                .map(String::from);
+            
+            let hero_name = hero_card_id
+                .as_ref()
+                .and_then(|card_id| {
+                    hero_name_resolver.and_then(|resolver| resolver(card_id))
+                })
+                .or_else(|| hero_card_id.clone())
+                .unwrap_or_else(|| format!("Player {}", entity_id));
+            
+            debug!(
+                "Creating player for hero entity {} ({}) with leaderboard position {}",
+                entity_id, hero_name, value
+            );
+            
+            let player = BgPlayer {
+                entity_id: 0,
+                player_number,
+                hero_entity_id: Some(entity_id),
+                hero_card_id,
+                name: hero_name,
+                leaderboard_place: value,
+                ..Default::default()
+            };
+            self.state.add_player(player);
+        }
+        
+        // Game end detection for local player
+        let is_local_player_hero = self.state
+            .local_player()
+            .and_then(|p| p.hero_entity_id)
+            == Some(entity_id);
+        
+        let game_in_progress = self.state.phase() == BgPhase::Recruit
+            || self.state.phase() == BgPhase::Combat;
+        let past_early_game = self.state.bg_turn() >= 5;
+        
+        let is_eliminated = value >= 5 && past_early_game;
+        let is_winner = value == 1 && self.state.bg_turn() >= 5;
+        
+        if !self.is_catchup && is_local_player_hero && game_in_progress && (is_eliminated || is_winner) {
+            info!("Your final placement: {} (turn {})", value, self.state.bg_turn());
+            self.state.set_phase(BgPhase::GameOver);
+            changes.push(StateChange::GameEnded { placement: Some(value) });
+        }
+        
+        // Send opponent list update if we have enough opponents
+        let opponents_with_positions: Vec<_> = self.state.players()
+            .iter()
+            .filter(|p| !p.is_local && p.leaderboard_place > 0)
+            .collect();
+        
+        debug!(
+            "Leaderboard update: {} opponents with positions (total players: {})",
+            opponents_with_positions.len(),
+            self.state.players().len()
+        );
+        
+        if opponents_with_positions.len() >= 2 {
+            let player_names = self.state.opponent_names();
+            let player_numbers = self.state.opponent_player_numbers_by_leaderboard();
+            
+            info!(
+                "Sending OpponentListUpdated: {} opponents in leaderboard order",
+                player_numbers.len()
+            );
+            
+            changes.push(StateChange::OpponentListUpdated {
+                player_numbers,
+                player_names,
+            });
+        }
+        
+        changes
+    }
+    
+    fn handle_next_opponent(&mut self, value: i32) -> Vec<StateChange> {
+        if value > 0 {
+            self.state.set_next_opponent_id(value);
+            info!("Next opponent player ID: {}", value);
+        } else {
+            self.state.clear_next_opponent_id();
+        }
+        vec![]
+    }
+    
+    fn handle_player_id_tag(&mut self, entity_id: EntityId, value: i32) -> Vec<StateChange> {
+        // PLAYER_ID tag maps hero entity to actual player number (1-8)
+        if value > 0 && value <= 8
+            && let Some(player) = self.state.player_by_hero_entity_mut(entity_id)
+        {
+            let old_number = player.player_number;
+            if old_number != value {
+                info!(
+                    "Fixing player_number for {} (hero_entity={}): {} -> {}",
+                    player.name, entity_id, old_number, value
+                );
+                player.player_number = value;
+            }
+        }
+        vec![]
+    }
+    
+    fn handle_damage_tag(&mut self, entity_id: EntityId, value: i32) -> Vec<StateChange> {
+        if let Some(player) = self.state.player_by_hero_entity_mut(entity_id) {
+            let new_health = player.set_damage(value);
+            info!("{} took damage: {} (health: {})", player.name, value, new_health);
+            
+            vec![StateChange::PlayerHealthChanged {
+                player_number: player.player_number,
+                health: new_health,
+            }]
+        } else {
+            vec![]
+        }
+    }
+    
+    fn handle_armor_tag(&mut self, entity_id: EntityId, value: i32) -> Vec<StateChange> {
+        if let Some(player) = self.state.player_by_hero_entity_mut(entity_id) {
+            let new_health = player.set_armor(value);
+            info!("{} armor changed: {} (health: {})", player.name, value, new_health);
+            
+            vec![StateChange::PlayerHealthChanged {
+                player_number: player.player_number,
+                health: new_health,
+            }]
+        } else {
+            vec![]
+        }
+    }
+    
+    fn handle_full_entity<F>(
+        &mut self,
+        entity_id: EntityId,
+        card_id: Option<String>,
+        tags: Vec<(GameTag, i32)>,
+        hero_name_resolver: Option<&F>,
+    ) -> Vec<StateChange>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        // Check for Battlegrounds indicator
+        let is_bg_hero = card_id
+            .as_ref()
+            .map(|cid| {
+                (cid.starts_with("TB_BaconShop_HERO") || cid.starts_with("BG"))
+                    && cid.contains("HERO")
+            })
+            .unwrap_or(false);
+        
+        let is_bg_card = card_id
+            .as_ref()
+            .map(|cid| {
+                cid.contains("BaconShop")
+                    || cid.contains("TB_BaconShop")
+                    || cid.starts_with("BG")
+            })
+            .unwrap_or(false);
+        
+        if is_bg_card && !self.state.is_battlegrounds() {
+            self.state.set_battlegrounds(true);
+            info!("Detected Battlegrounds game");
+        }
+        
+        // Extract relevant tags
+        let controller = tags.iter()
+            .find(|(tag, _)| *tag == GameTag::Controller)
+            .map(|(_, value)| *value);
+        
+        let zone = tags.iter()
+            .find(|(tag, _)| *tag == GameTag::Zone)
+            .map(|(_, value)| *value);
+        
+        let player_id_tag = tags.iter()
+            .find(|(tag, _)| *tag == GameTag::PlayerId)
+            .map(|(_, value)| *value);
+        
+        // Update entity
+        let entity = self.state.entities_mut().get_or_create(entity_id);
+        if let Some(ref cid) = card_id {
+            entity.set_card_id(cid);
+        }
+        for (tag, value) in &tags {
+            entity.set_tag(*tag, *value);
+        }
+        
+        // Link hero entity to player
+        if is_bg_hero && let Some(controller_id) = controller {
+            let in_play = zone == Some(1);
+            
+            let actual_player_number = player_id_tag
+                .filter(|&id| id > 0 && id <= 8)
+                .unwrap_or(controller_id);
+            
+            if in_play {
+                if let Some(player) = self.state.player_by_number_mut(actual_player_number) {
+                    player.hero_entity_id = Some(entity_id);
+                    player.hero_card_id = card_id.clone();
+                    info!(
+                        "Linked hero {} (id={}) to {} (player_number={})",
+                        card_id.as_deref().unwrap_or("unknown"),
+                        entity_id,
+                        player.name,
+                        player.player_number
+                    );
+                } else {
+                    // Create placeholder player
+                    debug!(
+                        "Hero {} (id={}) has player_id {} but no player exists yet, creating placeholder",
+                        card_id.as_deref().unwrap_or("unknown"),
+                        entity_id,
+                        actual_player_number
+                    );
+                    
+                    let hero_name = card_id
+                        .as_ref()
+                        .and_then(|cid| hero_name_resolver.and_then(|r| r(cid)))
+                        .unwrap_or_else(|| format!("Player {}", actual_player_number));
+                    
+                    let player = BgPlayer {
+                        entity_id: 0,
+                        player_number: actual_player_number,
+                        hero_entity_id: Some(entity_id),
+                        hero_card_id: card_id,
+                        name: hero_name,
+                        ..Default::default()
+                    };
+                    self.state.add_player(player);
+                }
+            }
+        }
+        
+        vec![]
+    }
+    
+    fn handle_show_entity(
+        &mut self,
+        entity_id: EntityId,
+        card_id: String,
+        tags: Vec<(GameTag, i32)>,
+    ) -> Vec<StateChange> {
+        let entity = self.state.entities_mut().get_or_create(entity_id);
+        entity.set_card_id(&card_id);
+        for (tag, value) in tags {
+            entity.set_tag(tag, value);
+        }
+        vec![]
+    }
+    
+    fn handle_player(
+        &mut self,
+        entity_id: EntityId,
+        player_id: i32,
+        name: String,
+        account_hi: Option<u64>,
+        account_lo: Option<u64>,
+    ) -> Vec<StateChange> {
+        info!(
+            "Player {}: entity_id={}, account_hi={:?}, account_lo={:?}",
+            player_id, entity_id, account_hi, account_lo
+        );
+        
+        let player_name = if name.is_empty() {
+            format!("Player {}", player_id)
+        } else {
+            name
+        };
+        
+        let mut player = BgPlayer {
+            entity_id,
+            player_number: player_id,
+            name: player_name,
+            ..Default::default()
+        };
+        
+        // Mark as local if has real account IDs
+        let has_real_account = matches!(
+            (account_hi, account_lo),
+            (Some(hi), Some(lo)) if hi > 0 && lo > 0
+        );
+        
+        let mut changes = vec![];
+        
+        if has_real_account {
+            player.is_local = true;
+            self.state.set_local_player_id(entity_id);
+            info!(
+                "Local player identified: {} (entity={}, player_id={})",
+                player.name, entity_id, player_id
+            );
+            
+            if let (Some(hi), Some(lo)) = (account_hi, account_lo) {
+                self.state.set_account_ids(hi, lo);
+                info!("Local player account IDs stored: hi={}, lo={}", hi, lo);
+                
+                changes.push(StateChange::LocalPlayerIdentified {
+                    entity_id,
+                    account_hi: hi,
+                    account_lo: lo,
+                });
+            }
+        }
+        
+        self.state.add_player(player);
+        changes
+    }
+    
+    fn handle_game_entity(&mut self, entity_id: EntityId, tags: Vec<(GameTag, i32)>) -> Vec<StateChange> {
+        self.state.set_game_entity_id(entity_id);
+        let entity = self.state.entities_mut().get_or_create(entity_id);
+        for (tag, value) in tags {
+            entity.set_tag(tag, value);
+        }
+        vec![]
+    }
+    
+    fn handle_hero_choices_available(&mut self, choices: Vec<HeroChoice>) -> Vec<StateChange> {
+        info!("=== HERO CHOICES AVAILABLE ({} heroes) ===", choices.len());
+        for choice in &choices {
+            info!(
+                "  - {} (entity={}, card_id={})",
+                choice.name, choice.entity_id, choice.card_id
+            );
+        }
+        vec![StateChange::HeroChoicesAvailable { choices }]
+    }
+    
+    fn handle_hero_selected(&mut self, entity_id: EntityId, card_id: String) -> Vec<StateChange> {
+        info!("=== HERO SELECTED: {} (entity={}) ===", card_id, entity_id);
+        
+        // Only link during HeroSelection phase
+        if self.state.phase() == BgPhase::HeroSelection {
+            if let Some(player) = self.state.local_player_mut() {
+                player.hero_entity_id = Some(entity_id);
+                player.hero_card_id = Some(card_id.clone());
+                info!(
+                    "Linked hero {} (entity={}) to local player {}",
+                    card_id, entity_id, player.name
+                );
+            }
+            
+            let entity_id_u32 = u32::try_from(entity_id).unwrap_or(0);
+            vec![StateChange::HeroSelected { entity_id: entity_id_u32, card_id }]
+        } else {
+            debug!(
+                "Ignoring HeroSelected outside HeroSelection phase (phase={:?})",
+                self.state.phase()
+            );
+            vec![]
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    
+    #[test]
+    fn test_controller_new_initializes_empty_state() {
+        let controller = GameController::new(false);
+        
+        assert!(!controller.is_catchup());
+        assert_eq!(controller.state().phase(), BgPhase::None);
+        assert_eq!(controller.state().turn(), 0);
+        assert_eq!(controller.state().bg_turn(), 0);
+        assert!(!controller.state().is_battlegrounds());
+    }
+    
+    #[test]
+    fn test_controller_new_catchup_mode() {
+        let controller = GameController::new(true);
+        assert!(controller.is_catchup());
+    }
+    
+    #[test]
+    fn test_create_game_emits_game_started() {
+        let mut controller = GameController::new(false);
+        
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::CreateGame { game_entity_id: 1 },
+            None,
+        );
+        
+        assert_eq!(changes.len(), 1);
+        assert!(matches!(changes[0], StateChange::GameStarted));
+        assert_eq!(controller.state().game_entity_id(), Some(1));
+    }
+    
+    #[test]
+    fn test_create_game_catchup_no_game_started() {
+        let mut controller = GameController::new(true);
+        
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::CreateGame { game_entity_id: 1 },
+            None,
+        );
+        
+        assert!(changes.is_empty());
+        assert_eq!(controller.state().game_entity_id(), Some(1));
+    }
+    
+    #[test]
+    fn test_phase_transition_to_hero_selection() {
+        let mut controller = GameController::new(false);
+        
+        // Step=1 (BEGIN_MULLIGAN) triggers hero selection
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::TagChange {
+                entity_id: 1,
+                tag: GameTag::Step,
+                value: 1,
+            },
+            None,
+        );
+        
+        assert_eq!(controller.state().phase(), BgPhase::HeroSelection);
+        assert_eq!(controller.state().bg_turn(), 1);
+        assert_eq!(changes.len(), 2);
+        assert!(matches!(changes[0], StateChange::HeroSelectionStarted));
+        assert!(matches!(changes[1], StateChange::TurnAdvanced(1)));
+    }
+    
+    #[test]
+    fn test_phase_transition_hero_selection_to_recruit() {
+        let mut controller = GameController::new(false);
+        
+        // First go to hero selection
+        controller.state_mut().set_phase(BgPhase::HeroSelection);
+        controller.state_mut().set_bg_turn(1);
+        
+        // BoardVisualState=1 transitions to recruit
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::TagChange {
+                entity_id: 1,
+                tag: GameTag::BoardVisualState,
+                value: 1,
+            },
+            None,
+        );
+        
+        assert_eq!(controller.state().phase(), BgPhase::Recruit);
+        assert_eq!(controller.state().bg_turn(), 1); // Still turn 1
+        assert_eq!(changes.len(), 1);
+        assert!(matches!(changes[0], StateChange::RecruitStarted));
+    }
+    
+    #[test]
+    fn test_phase_transition_recruit_to_combat() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::Recruit);
+        controller.state_mut().set_bg_turn(1);
+        controller.state_mut().set_next_opponent_id(5);
+        
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::TagChange {
+                entity_id: 1,
+                tag: GameTag::BoardVisualState,
+                value: 2,
+            },
+            None,
+        );
+        
+        assert_eq!(controller.state().phase(), BgPhase::Combat);
+        assert_eq!(changes.len(), 1);
+        assert!(matches!(
+            changes[0], 
+            StateChange::CombatStarted { next_opponent_id: Some(5) }
+        ));
+    }
+    
+    #[test]
+    fn test_phase_transition_combat_to_recruit_increments_turn() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::Combat);
+        controller.state_mut().set_bg_turn(1);
+        
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::TagChange {
+                entity_id: 1,
+                tag: GameTag::BoardVisualState,
+                value: 1,
+            },
+            None,
+        );
+        
+        assert_eq!(controller.state().phase(), BgPhase::Recruit);
+        assert_eq!(controller.state().bg_turn(), 2);
+        assert_eq!(changes.len(), 2);
+        assert!(matches!(changes[0], StateChange::TurnAdvanced(2)));
+        assert!(matches!(changes[1], StateChange::RecruitStarted));
+    }
+    
+    #[test]
+    fn test_game_end_elimination() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::Recruit);
+        controller.state_mut().set_bg_turn(6);
+        
+        // Create local player with hero
+        let player = BgPlayer {
+            entity_id: 2,
+            player_number: 1,
+            hero_entity_id: Some(100),
+            is_local: true,
+            name: "LocalPlayer".to_string(),
+            ..Default::default()
+        };
+        controller.state_mut().add_player(player);
+        
+        // Set leaderboard position to 5 (eliminated)
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::TagChange {
+                entity_id: 100, // hero entity
+                tag: GameTag::PlayerLeaderboardPlace,
+                value: 5,
+            },
+            None,
+        );
+        
+        assert_eq!(controller.state().phase(), BgPhase::GameOver);
+        assert!(changes.iter().any(|c| matches!(c, StateChange::GameEnded { placement: Some(5) })));
+    }
+    
+    #[test]
+    fn test_game_end_winner() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::Combat);
+        controller.state_mut().set_bg_turn(10);
+        
+        // Create local player with hero
+        let player = BgPlayer {
+            entity_id: 2,
+            player_number: 1,
+            hero_entity_id: Some(100),
+            is_local: true,
+            name: "LocalPlayer".to_string(),
+            ..Default::default()
+        };
+        controller.state_mut().add_player(player);
+        
+        // Set leaderboard position to 1 (winner)
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::TagChange {
+                entity_id: 100,
+                tag: GameTag::PlayerLeaderboardPlace,
+                value: 1,
+            },
+            None,
+        );
+        
+        assert_eq!(controller.state().phase(), BgPhase::GameOver);
+        assert!(changes.iter().any(|c| matches!(c, StateChange::GameEnded { placement: Some(1) })));
+    }
+    
+    #[test]
+    fn test_game_end_not_triggered_early() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::Recruit);
+        controller.state_mut().set_bg_turn(3); // Too early
+        
+        let player = BgPlayer {
+            entity_id: 2,
+            player_number: 1,
+            hero_entity_id: Some(100),
+            is_local: true,
+            name: "LocalPlayer".to_string(),
+            ..Default::default()
+        };
+        controller.state_mut().add_player(player);
+        
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::TagChange {
+                entity_id: 100,
+                tag: GameTag::PlayerLeaderboardPlace,
+                value: 5,
+            },
+            None,
+        );
+        
+        // Should NOT trigger game end before turn 5
+        assert_ne!(controller.state().phase(), BgPhase::GameOver);
+        assert!(!changes.iter().any(|c| matches!(c, StateChange::GameEnded { .. })));
+    }
+    
+    #[test]
+    fn test_game_over_recovery() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::GameOver);
+        controller.state_mut().set_bg_turn(5);
+        
+        // BoardVisualState=1 during GameOver should recover
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::TagChange {
+                entity_id: 1,
+                tag: GameTag::BoardVisualState,
+                value: 1,
+            },
+            None,
+        );
+        
+        assert_eq!(controller.state().phase(), BgPhase::Recruit);
+        assert!(changes.iter().any(|c| matches!(c, StateChange::GameStarted)));
+        assert!(changes.iter().any(|c| matches!(c, StateChange::RecruitStarted)));
+    }
+    
+    #[test]
+    fn test_player_event_creates_player() {
+        let mut controller = GameController::new(false);
+        
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Player {
+                entity_id: 2,
+                player_id: 1,
+                name: "TestPlayer".to_string(),
+                account_hi: Some(12345),
+                account_lo: Some(67890),
+            },
+            None,
+        );
+        
+        assert_eq!(controller.state().players().len(), 1);
+        let player = controller.state().local_player().unwrap();
+        assert_eq!(player.name, "TestPlayer");
+        assert!(player.is_local);
+        
+        assert!(changes.iter().any(|c| matches!(
+            c, 
+            StateChange::LocalPlayerIdentified { entity_id: 2, account_hi: 12345, account_lo: 67890 }
+        )));
+    }
+    
+    #[test]
+    fn test_hero_choices_available() {
+        let mut controller = GameController::new(false);
+        
+        let choices = vec![
+            HeroChoice {
+                entity_id: 10,
+                card_id: "TB_BaconShop_HERO_01".to_string(),
+                name: "A.F.Kay".to_string(),
+            },
+        ];
+        
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::HeroChoicesAvailable { choices: choices.clone() },
+            None,
+        );
+        
+        assert_eq!(changes.len(), 1);
+        assert!(matches!(&changes[0], StateChange::HeroChoicesAvailable { choices: c } if c.len() == 1));
+    }
+    
+    #[test]
+    fn test_hero_selected_during_hero_selection() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::HeroSelection);
+        
+        // Create local player
+        let player = BgPlayer {
+            entity_id: 2,
+            player_number: 1,
+            is_local: true,
+            name: "LocalPlayer".to_string(),
+            ..Default::default()
+        };
+        controller.state_mut().add_player(player);
+        controller.state_mut().set_local_player_id(2);
+        
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::HeroSelected {
+                entity_id: 100,
+                card_id: "TB_BaconShop_HERO_01".to_string(),
+            },
+            None,
+        );
+        
+        // Hero should be linked to local player
+        let player = controller.state().local_player().unwrap();
+        assert_eq!(player.hero_entity_id, Some(100));
+        
+        assert_eq!(changes.len(), 1);
+        assert!(matches!(
+            &changes[0],
+            StateChange::HeroSelected { entity_id: 100, card_id } if card_id == "TB_BaconShop_HERO_01"
+        ));
+    }
+    
+    #[test]
+    fn test_hero_selected_outside_hero_selection_ignored() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::Recruit);
+        
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::HeroSelected {
+                entity_id: 100,
+                card_id: "TB_BaconShop_HERO_01".to_string(),
+            },
+            None,
+        );
+        
+        assert!(changes.is_empty());
+    }
+    
+    #[test]
+    fn test_hero_name_resolver_callback() {
+        let mut controller = GameController::new(false);
+        
+        // Create entity with card ID first
+        let entity = controller.state_mut().entities_mut().get_or_create(100);
+        entity.set_card_id("TB_BaconShop_HERO_01");
+        
+        // Resolver that maps card ID to name
+        let resolver = |card_id: &str| -> Option<String> {
+            if card_id == "TB_BaconShop_HERO_01" {
+                Some("A.F.Kay".to_string())
+            } else {
+                None
+            }
+        };
+        
+        // Process leaderboard event which creates opponent
+        let _changes = controller.process_event(
+            LogEvent::TagChange {
+                entity_id: 100,
+                tag: GameTag::PlayerLeaderboardPlace,
+                value: 2,
+            },
+            Some(&resolver),
+        );
+        
+        // Check that the player was created with resolved name
+        let player = controller.state().player_by_hero_entity(100);
+        assert!(player.is_some());
+        assert_eq!(player.unwrap().name, "A.F.Kay");
+    }
+}

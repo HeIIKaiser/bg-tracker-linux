@@ -2,9 +2,21 @@
 
 ## Current Phase: Phase 4 - Session Tracking (NOT STARTED)
 
-### Current Task: Pre-refactor test coverage (COMPLETE)
+### Current Task: GameController extraction (COMPLETE)
 
 ### Recent Changes (Feb 15 2026)
+
+**GameController Extraction (openspec: extract-game-controller)**
+- Extracted game logic from main.rs into dedicated `GameController` module
+- Created `src/controller.rs` (1142 lines) with:
+  - `StateChange` enum - UI-neutral events emitted by controller
+  - `GameController` struct - owns `GameState`, processes `LogEvent`s
+  - 17 unit tests covering all major functionality
+- Reduced main.rs by ~500 lines (from ~1380 to ~880 lines)
+- Controller handles: phase transitions, game end detection, player/opponent tracking,
+  hero selection, turn counting, catchup mode suppression
+- main.rs now uses `process_and_dispatch()` adapter to convert `StateChange` → `UiMessage`
+- All 229 tests passing, clippy clean
 
 **Pre-Refactor Test Coverage (openspec: pre-refactor-test-coverage)**
 - Added 22 new unit tests to `game_state.rs` for GameController extraction preparation

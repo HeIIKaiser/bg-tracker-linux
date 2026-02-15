@@ -20,8 +20,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use battlegrounds_tracker::LogEvent;
-use battlegrounds_tracker::core::game_state::{BgPhase, BgPlayer, GameState};
-use battlegrounds_tracker::core::game_tag::GameTag;
+use battlegrounds_tracker::controller::{GameController, StateChange};
 use battlegrounds_tracker::data::cards::CardDatabase;
 use battlegrounds_tracker::services::api::hsreplay::HSReplayClient;
 use battlegrounds_tracker::services::log_parser::{HeroChoice, LogParser};
@@ -702,7 +701,10 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
     // Create components
     let watcher = LogWatcher::new(&log_path);
     let mut parser = LogParser::new();
-    let mut game_state = GameState::new();
+    
+    // Use GameController instead of raw GameState
+    // Start in catchup mode - switched to real-time when CATCHUP_COMPLETE_MARKER received
+    let mut controller = GameController::new(true);
 
     // Initialize card database for CardID -> DBF ID lookups
     let mut card_db = CardDatabase::new();
@@ -727,21 +729,20 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
     let mut lines_received = 0u64;
     let mut events_parsed = 0u64;
     let mut last_report = std::time::Instant::now();
-    let mut is_catchup = true; // Start in catchup mode until we see the marker
 
     while let Some(line) = rx.recv().await {
         // Check for catchup complete marker
         if line == LogWatcher::CATCHUP_COMPLETE_MARKER {
             info!(
                 "Catchup complete - current state: turn={}, is_bg={}, phase={:?}",
-                game_state.bg_turn(),
-                game_state.is_battlegrounds(),
-                game_state.phase()
+                controller.state().bg_turn(),
+                controller.state().is_battlegrounds(),
+                controller.state().phase()
             );
-            is_catchup = false; // Switch to real-time mode
+            controller.set_catchup(false); // Switch to real-time mode
             // Send CatchupComplete to UI with current state
-            let turn = u32::try_from(game_state.bg_turn()).unwrap_or(0);
-            let is_active = game_state.phase().is_in_game();
+            let turn = u32::try_from(controller.state().bg_turn()).unwrap_or(0);
+            let is_active = controller.state().phase().is_in_game();
             let _ = tx.send_blocking(UiMessage::CatchupComplete {
                 turn,
                 is_game_active: is_active,
@@ -758,13 +759,14 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
 
         if let Some(event) = parser.parse_line(&line) {
             events_parsed += 1;
-            handle_event(
-                &mut game_state,
+            
+            // Process event through controller and dispatch state changes
+            process_and_dispatch(
+                &mut controller,
                 event,
                 &tx,
                 Arc::clone(&card_db),
                 Arc::clone(&hsreplay_client),
-                is_catchup,
             );
         }
 
@@ -781,597 +783,127 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
     Ok(())
 }
 
-fn handle_event(
-    state: &mut GameState,
+/// Process a log event through the GameController and dispatch resulting state changes to UI.
+///
+/// This function acts as an adapter between the GameController (which emits UI-neutral
+/// StateChange events) and the UI layer (which expects UiMessage sends).
+///
+/// Special handling:
+/// - `HeroChoicesAvailable`: Spawns async API fetch for hero stats
+/// - `LocalPlayerIdentified`: Sets up HSReplay client with account IDs
+/// - `CombatStarted`: Triggers screenshot capture (not during catchup)
+fn process_and_dispatch(
+    controller: &mut GameController,
     event: LogEvent,
     ui_tx: &async_channel::Sender<UiMessage>,
     card_db: Arc<CardDatabase>,
     hsreplay_client: Arc<HSReplayClient>,
-    is_catchup: bool,
 ) {
-    match event {
-        LogEvent::CreateGame { game_entity_id } => {
-            info!("=== NEW GAME STARTED (entity_id={}) ===", game_entity_id);
-            info!(
-                "Before reset: phase={:?}, bg_turn={}",
-                state.phase(),
-                state.bg_turn()
-            );
-            state.reset();
-            state.set_game_entity_id(game_entity_id);
-            info!(
-                "After reset: phase={:?}, bg_turn={}",
-                state.phase(),
-                state.bg_turn()
-            );
-
-            // Notify UI of game start - only in real-time mode
-            // During catchup, CatchupComplete will handle overlay visibility
-            if !is_catchup {
+    // Capture original event data we need before controller consumes it
+    let hero_choices = match &event {
+        LogEvent::HeroChoicesAvailable { choices } => Some(choices.clone()),
+        _ => None,
+    };
+    
+    // Create hero name resolver closure from CardDatabase
+    let card_db_ref = Arc::clone(&card_db);
+    let hero_name_resolver = move |card_id: &str| -> Option<String> {
+        card_db_ref.hero_name(card_id).map(String::from)
+    };
+    
+    // Process event through controller
+    let state_changes = controller.process_event(event, Some(&hero_name_resolver));
+    
+    // Dispatch each state change to the UI
+    for change in state_changes {
+        match change {
+            StateChange::GameStarted => {
                 let _ = ui_tx.send_blocking(UiMessage::GameStarted);
-            } else {
-                debug!("Skipping GameStarted notification during catchup");
             }
-        }
-
-        LogEvent::TagChange {
-            entity_id,
-            tag,
-            value,
-        } => {
-            // DEBUG: Log important tag changes at INFO level to diagnose issues
-            match tag {
-                GameTag::Turn
-                | GameTag::Step
-                | GameTag::CurrentPlayer
-                | GameTag::BoardVisualState
-                | GameTag::Damage
-                | GameTag::Armor
-                | GameTag::PlayerLeaderboardPlace
-                | GameTag::NextOpponentPlayerId
-                | GameTag::PlayerId => {
-                    info!("[TAG] entity={} {:?}={}", entity_id, tag, value);
-                }
-                GameTag::Unknown(id) => {
-                    // Log unknown tags with IDs that might be BG-related
-                    if matches!(id, 89 | 478 | 20 | 23 | 44 | 292 | 2062 | 2128) {
-                        info!("[TAG] entity={} Unknown({})={}", entity_id, id, value);
-                    }
-                }
-                _ => {}
-            }
-
-            // Update entity tag
-            let entity = state.entities_mut().get_or_create(entity_id);
-            entity.set_tag(tag, value);
-
-            // Handle game state changes
-            match tag {
-                GameTag::Turn => {
-                    // Only update if turn actually changed (avoid duplicate events)
-                    // Note: This is the raw Hearthstone TURN tag which counts each phase
-                    // (recruit + combat) separately. For BG display, use bg_turn instead.
-                    if value != state.turn() {
-                        state.set_turn(value);
-                        debug!("Raw turn tag: {}", value);
-                    }
-                }
-                GameTag::Step => {
-                    // Step values indicate game phase transitions
-                    // 1 = BEGIN_MULLIGAN (Hero Selection in BG)
-                    // 5 = MAIN_READY (fires multiple times, not reliable for turn counting)
-                    // etc.
-                    info!(
-                        "Step={} (current phase: {:?}, turn: {}, bg_turn: {})",
-                        value,
-                        state.phase(),
-                        state.turn(),
-                        state.bg_turn()
-                    );
-                    if value == 1 && state.phase() == BgPhase::None {
-                        // BEGIN_MULLIGAN = hero selection starts
-                        state.set_phase(BgPhase::HeroSelection);
-                        // Set turn to 1 immediately - the first shop/combat cycle is Turn 1
-                        state.set_bg_turn(1);
-                        info!("Phase: Hero Selection (Turn 1 begins)");
-                        let _ = ui_tx.send_blocking(UiMessage::HeroSelectionStarted);
-                        let _ = ui_tx.send_blocking(UiMessage::TurnChanged(1));
-                    }
-                }
-                GameTag::CurrentPlayer => {
-                    // CurrentPlayer changes happen frequently, only log at debug level
-                    debug!(
-                        "CurrentPlayer={} for entity {} (phase: {:?}, bg_turn: {})",
-                        value,
-                        entity_id,
-                        state.phase(),
-                        state.bg_turn()
-                    );
-                }
-                GameTag::PlayerLeaderboardPlace => {
-                    // PlayerLeaderboardPlace is set on HERO entities, not player entities.
-                    // In BG, we track players by their hero entity since that's what has leaderboard positions.
-                    
-                    // Try to find existing player by hero entity
-                    if let Some(player) = state.player_by_hero_entity_mut(entity_id) {
-                        let old_place = player.leaderboard_place;
-                        player.leaderboard_place = value;
-                        
-                        if old_place != value {
-                            debug!(
-                                "Player {} ({}) leaderboard position: {} -> {}",
-                                player.player_number, player.name, old_place, value
-                            );
-                        }
-                    } else {
-                        // No player exists for this hero entity yet - create one
-                        // This happens for opponent heroes in BG (they all have controller=12, the ghost)
-                        // Use the hero entity_id as a unique player identifier
-                        let player_number = entity_id; // Use hero entity ID as player number
-                        
-                        // Get the hero card ID and try to resolve it to a human-readable name
-                        let hero_card_id = state.entities()
-                            .get(entity_id)
-                            .and_then(|e| e.card_id())
-                            .map(String::from);
-                        
-                        // Resolve card ID to hero name using CardDatabase, fallback to card ID or entity ID
-                        let hero_name = hero_card_id
-                            .as_ref()
-                            .and_then(|card_id| card_db.hero_name(card_id).map(String::from))
-                            .or_else(|| hero_card_id.clone())
-                            .unwrap_or_else(|| format!("Player {}", entity_id));
-                        
-                        debug!(
-                            "Creating player for hero entity {} ({}) with leaderboard position {}",
-                            entity_id, hero_name, value
-                        );
-                        
-                        let player = BgPlayer {
-                            entity_id: 0, // No player entity for opponents
-                            player_number,
-                            hero_entity_id: Some(entity_id),
-                            hero_card_id,
-                            name: hero_name,
-                            leaderboard_place: value,
-                            ..Default::default()
-                        };
-                        state.add_player(player);
-                    }
-                    
-                    // Check if this hero belongs to the local player.
-                    let is_local_player_hero = state
-                        .local_player()
-                        .and_then(|p| p.hero_entity_id)
-                        == Some(entity_id);
-
-                    // Game end detection:
-                    // - PlayerLeaderboardPlace changes frequently during the game (1-8 rankings)
-                    // - Placement 5-8 means eliminated (lost all health)
-                    // - Placement 1 only means "winner" at the end, not during hero selection
-                    // - We need to be past hero selection AND have played enough turns
-                    //   to avoid false positives from position shuffling
-                    // - Typically no one is eliminated before turn 5-6 (need to take enough damage)
-                    let game_in_progress = state.phase() == BgPhase::Recruit
-                        || state.phase() == BgPhase::Combat;
-                    let past_early_game = state.bg_turn() >= 5;
-
-                    // Eliminated (5th-8th place) - only valid after turn 5
-                    // (earlier eliminations are very rare and likely false positives)
-                    let is_eliminated = value >= 5 && past_early_game;
-                    
-                    // Winner (1st place) - only valid when game is well underway
-                    // (turn 5+ to avoid false positives from position shuffling)
-                    let is_winner = value == 1 && state.bg_turn() >= 5;
-
-                    // Game end detection - only in real-time mode
-                    // During catchup, leaderboard positions are historical data and don't
-                    // indicate the current game state. We rely on the phase detection logic
-                    // (Recruit/Combat based on BoardVisualState) to determine if a game is active.
-                    if !is_catchup && is_local_player_hero && game_in_progress && (is_eliminated || is_winner) {
-                        info!("Your final placement: {} (turn {})", value, state.bg_turn());
-
-                        // Game ended - mark phase as GameOver
-                        state.set_phase(BgPhase::GameOver);
-                        let _ = ui_tx.send_blocking(UiMessage::GameEnded);
-                    }
-                    
-                    // Send updated opponent list to UI for hover detection
-                    // (Only if we have multiple players with positions assigned)
-                    let opponents_with_positions: Vec<_> = state.players()
-                        .iter()
-                        .filter(|p| !p.is_local && p.leaderboard_place > 0)
-                        .collect();
-                    
-                    debug!(
-                        "Leaderboard update: {} opponents with positions (total players: {})",
-                        opponents_with_positions.len(),
-                        state.players().len()
-                    );
-                    
-                    if opponents_with_positions.len() >= 2 {
-                        // Use deduplicated opponent data
-                        let player_names = state.opponent_names();
-                        let player_numbers = state.opponent_player_numbers_by_leaderboard();
-                        
-                        info!(
-                            "Sending OpponentListUpdated: {} opponents in leaderboard order",
-                            player_numbers.len()
-                        );
-                        
-                        let _ = ui_tx.send_blocking(UiMessage::OpponentListUpdated {
-                            player_numbers,
-                            player_names,
-                        });
-                    }
-                }
-                GameTag::BoardVisualState => {
-                    // Board visual state changes indicate phase transitions
-                    // 1 = Shop/Recruit phase, 2 = Combat phase
-                    if value == 2 && state.phase() != BgPhase::Combat {
-                        // Entering combat phase - turn number stays the same
-                        state.set_phase(BgPhase::Combat);
-                        info!("Phase: Combat (Turn {})", state.bg_turn());
-                        let _ = ui_tx.send_blocking(UiMessage::CombatStarted);
-
-                        // Trigger opponent board screenshot capture if we know the opponent
-                        // Skip during catchup - we don't want to screenshot historical combat phases
-                        if !is_catchup {
-                            if let Some(opponent_id) = state.next_opponent_id() {
-                                let turn = u32::try_from(state.bg_turn())
-                                    .expect("bg_turn should never be negative");
-                                info!(
-                                    "Triggering screenshot capture for opponent {} (turn {})",
-                                    opponent_id, turn
-                                );
-                                let _ = ui_tx.send_blocking(UiMessage::CaptureOpponentBoard {
-                                    player_id: opponent_id,
-                                    turn,
-                                });
-                            }
-                        } else {
-                            debug!("Skipping screenshot capture during catchup");
-                        }
-                    } else if value == 1 && state.phase() == BgPhase::Combat {
-                        // Combat ended, returning to recruit = increment turn
-                        // Turn 1 shop → Turn 1 combat → Turn 2 shop → Turn 2 combat → etc.
-                        let bg_turn = state.increment_bg_turn();
-                        state.set_phase(BgPhase::Recruit);
-                        info!("Phase: Recruit (Turn {})", bg_turn);
-                        let ui_turn =
-                            u32::try_from(bg_turn).expect("bg_turn should never be negative");
-                        let _ = ui_tx.send_blocking(UiMessage::TurnChanged(ui_turn));
-                        let _ = ui_tx.send_blocking(UiMessage::RecruitStarted);
-                    } else if value == 1 && state.phase() == BgPhase::HeroSelection {
-                        // First recruit phase after hero selection
-                        // Turn is already 1 (set during BEGIN_MULLIGAN), just update phase
-                        state.set_phase(BgPhase::Recruit);
-                        info!("Phase: Recruit (Turn {}) - first shop", state.bg_turn());
-                        let _ = ui_tx.send_blocking(UiMessage::RecruitStarted);
-                    } else if value == 1 && state.phase() == BgPhase::GameOver {
-                        // Recovery from false positive game end detection
-                        // If we're getting BoardVisualState=1 while phase is GameOver,
-                        // the game is actually still running - restore to Recruit phase
-                        warn!("Recovering from GameOver state - game is still active!");
-                        state.set_phase(BgPhase::Recruit);
-                        info!("Phase: Recruit (Turn {}) - recovered from GameOver", state.bg_turn());
-                        
-                        // Re-show the overlay since we're back in game
-                        if !is_catchup {
-                            let _ = ui_tx.send_blocking(UiMessage::GameStarted);
-                        }
-                        let _ = ui_tx.send_blocking(UiMessage::RecruitStarted);
-                    }
-                }
-                GameTag::Damage => {
-                    // Check if this entity is a player's hero
-                    if let Some(player) = state.player_by_hero_entity_mut(entity_id) {
-                        let new_health = player.set_damage(value);
-                        info!(
-                            "{} took damage: {} (health: {})",
-                            player.name, value, new_health
-                        );
-                    }
-                }
-                GameTag::Armor => {
-                    // Check if this entity is a player's hero
-                    if let Some(player) = state.player_by_hero_entity_mut(entity_id) {
-                        let new_health = player.set_armor(value);
-                        info!(
-                            "{} armor changed: {} (health: {})",
-                            player.name, value, new_health
-                        );
-                    }
-                }
-                GameTag::NextOpponentPlayerId => {
-                    // Track the next opponent for screenshot capture at combat start.
-                    // This tag is set on the local player's entity before combat begins.
-                    if value > 0 {
-                        state.set_next_opponent_id(value);
-                        info!("Next opponent player ID: {}", value);
-                    } else {
-                        state.clear_next_opponent_id();
-                    }
-                }
-                GameTag::PlayerId => {
-                    // PLAYER_ID tag is set on hero entities in Battlegrounds.
-                    // This maps the hero entity to its actual player number (1-8).
-                    // We use this to fix the player_number on opponents so screenshots
-                    // can be properly matched when hovering.
-                    if value > 0 && value <= 8 {
-                        // Find the player that has this entity as their hero
-                        if let Some(player) = state.player_by_hero_entity_mut(entity_id) {
-                            let old_number = player.player_number;
-                            // Only update if the player_number was set incorrectly (using entity_id)
-                            if old_number != value {
-                                info!(
-                                    "Fixing player_number for {} (hero_entity={}): {} -> {}",
-                                    player.name, entity_id, old_number, value
-                                );
-                                player.player_number = value;
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        LogEvent::FullEntity {
-            entity_id,
-            card_id,
-            tags,
-        } => {
-            // First: Check for Battlegrounds indicator (before borrowing entity)
-            // BG heroes can have various prefixes:
-            // - TB_BaconShop_HERO_* (classic)
-            // - BG##_HERO_* (newer seasonal/expansion heroes)
-            let is_bg_hero = card_id
-                .as_ref()
-                .map(|cid| {
-                    (cid.starts_with("TB_BaconShop_HERO") || cid.starts_with("BG"))
-                        && cid.contains("HERO")
-                })
-                .unwrap_or(false);
-
-            let is_bg_card = card_id
-                .as_ref()
-                .map(|cid| {
-                    cid.contains("BaconShop")
-                        || cid.contains("TB_BaconShop")
-                        || cid.starts_with("BG")
-                })
-                .unwrap_or(false);
-
-            if is_bg_card && !state.is_battlegrounds() {
-                state.set_battlegrounds(true);
-                info!("Detected Battlegrounds game");
-            }
-
-            // Extract controller and zone tags to link hero to player
-            let controller = tags
-                .iter()
-                .find(|(tag, _)| *tag == GameTag::Controller)
-                .map(|(_, value)| *value);
-
-            // Zone 1 = PLAY in Hearthstone
-            let zone = tags
-                .iter()
-                .find(|(tag, _)| *tag == GameTag::Zone)
-                .map(|(_, value)| *value);
             
-            // Extract PLAYER_ID if present - this is the actual player number (1-8) for this hero
-            let player_id_tag = tags
-                .iter()
-                .find(|(tag, _)| *tag == GameTag::PlayerId)
-                .map(|(_, value)| *value);
-
-            // Now we can safely borrow entity mutably
-            let entity = state.entities_mut().get_or_create(entity_id);
-            if let Some(ref cid) = card_id {
-                entity.set_card_id(cid);
+            StateChange::GameEnded { placement: _ } => {
+                // Note: placement is available but UiMessage::GameEnded doesn't use it
+                let _ = ui_tx.send_blocking(UiMessage::GameEnded);
             }
-            for (tag, value) in &tags {
-                entity.set_tag(*tag, *value);
+            
+            StateChange::TurnAdvanced(turn) => {
+                let _ = ui_tx.send_blocking(UiMessage::TurnChanged(turn));
             }
-
-            // Link hero entity to player if this is a BG hero in PLAY zone
-            // Zone 1 = PLAY zone (active heroes)
-            if is_bg_hero && let Some(controller_id) = controller {
-                // Only link heroes that are in PLAY zone (zone == 1)
-                // During hero selection, heroes may not be in PLAY yet
-                let in_play = zone == Some(1);
+            
+            StateChange::HeroSelectionStarted => {
+                let _ = ui_tx.send_blocking(UiMessage::HeroSelectionStarted);
+            }
+            
+            StateChange::RecruitStarted => {
+                let _ = ui_tx.send_blocking(UiMessage::RecruitStarted);
+            }
+            
+            StateChange::CombatStarted { next_opponent_id } => {
+                let _ = ui_tx.send_blocking(UiMessage::CombatStarted);
                 
-                // Prefer PLAYER_ID tag for the actual player number, fall back to controller
-                // PLAYER_ID is the real 1-8 player number used by NextOpponentPlayerId
-                let actual_player_number = player_id_tag
-                    .filter(|&id| id > 0 && id <= 8)
-                    .unwrap_or(controller_id);
-
-                if in_play {
-                    // Find the player with matching player_number
-                    // In BG, actual_player_number corresponds to player_number, not entity_id
-                    if let Some(player) = state.player_by_number_mut(actual_player_number) {
-                        player.hero_entity_id = Some(entity_id);
-                        player.hero_card_id = card_id.clone();
-                        info!(
-                            "Linked hero {} (id={}) to {} (player_number={})",
-                            card_id.as_deref().unwrap_or("unknown"),
-                            entity_id,
-                            player.name,
-                            player.player_number
-                        );
-                    } else {
-                        // Player not created yet - this can happen if heroes appear before Player events
-                        // Create a placeholder player for this controller
-                        debug!(
-                            "Hero {} (id={}) has player_id {} but no player exists yet, creating placeholder",
-                            card_id.as_deref().unwrap_or("unknown"),
-                            entity_id,
-                            actual_player_number
-                        );
-                        
-                        // Resolve card ID to hero name using CardDatabase, fallback to player number
-                        let hero_name = card_id
-                            .as_ref()
-                            .and_then(|cid| card_db.hero_name(cid).map(String::from))
-                            .unwrap_or_else(|| format!("Player {}", actual_player_number));
-                        
-                        let player = BgPlayer {
-                            entity_id: 0, // Unknown entity_id
-                            player_number: actual_player_number,
-                            hero_entity_id: Some(entity_id),
-                            hero_card_id: card_id.clone(),
-                            name: hero_name,
-                            ..Default::default()
-                        };
-                        state.add_player(player);
-                    }
-                }
-            }
-        }
-
-        LogEvent::ShowEntity {
-            entity_id,
-            card_id,
-            tags,
-        } => {
-            let entity = state.entities_mut().get_or_create(entity_id);
-            entity.set_card_id(&card_id);
-            for (tag, value) in tags {
-                entity.set_tag(tag, value);
-            }
-        }
-
-        LogEvent::Player {
-            entity_id,
-            player_id,
-            name,
-            account_hi,
-            account_lo,
-        } => {
-            info!("Player {}: entity_id={}, account_hi={:?}, account_lo={:?}", player_id, entity_id, account_hi, account_lo);
-
-            // Create a BgPlayer for this player
-            let player_name = if name.is_empty() {
-                format!("Player {}", player_id)
-            } else {
-                name
-            };
-
-            let mut player = BgPlayer {
-                entity_id,
-                player_number: player_id,
-                name: player_name,
-                ..Default::default()
-            };
-
-            // Mark as local player if this player has real (non-zero) account IDs.
-            // In Battlegrounds, the local player has actual Blizzard account IDs,
-            // while ghost/AI players have account_hi=0, account_lo=0.
-            let has_real_account = matches!(
-                (account_hi, account_lo),
-                (Some(hi), Some(lo)) if hi > 0 && lo > 0
-            );
-
-            if has_real_account {
-                player.is_local = true;
-                state.set_local_player_id(entity_id);
-                info!(
-                    "Local player identified: {} (entity={}, player_id={})",
-                    player.name, entity_id, player_id
-                );
-                
-                // Store account IDs for API authentication (trial tokens)
-                if let (Some(hi), Some(lo)) = (account_hi, account_lo) {
-                    state.set_account_ids(hi, lo);
-                    info!("Local player account IDs stored: hi={}, lo={}", hi, lo);
-                    
-                    // Also send to HSReplayClient for trial token activation
-                    let client_clone = Arc::clone(&hsreplay_client);
-                    tokio::spawn(async move {
-                        client_clone.set_account_ids(hi, lo).await;
+                // Trigger screenshot capture for opponent board
+                // Only if we have the opponent ID and we're not in catchup mode
+                if !controller.is_catchup()
+                    && let Some(opponent_id) = next_opponent_id
+                {
+                    let turn = u32::try_from(controller.state().bg_turn())
+                        .expect("bg_turn should never be negative");
+                    info!(
+                        "Triggering screenshot capture for opponent {} (turn {})",
+                        opponent_id, turn
+                    );
+                    let _ = ui_tx.send_blocking(UiMessage::CaptureOpponentBoard {
+                        player_id: opponent_id,
+                        turn,
                     });
                 }
             }
-
-            state.add_player(player);
-        }
-
-        LogEvent::BlockStart { .. } => {
-            // Block tracking could be used for future features
-            // Combat phase is now detected via BOARD_VISUAL_STATE tag
-        }
-
-        LogEvent::BlockEnd => {
-            // Could track block nesting here
-        }
-
-        LogEvent::GameEntity { entity_id, tags } => {
-            state.set_game_entity_id(entity_id);
-            let entity = state.entities_mut().get_or_create(entity_id);
-            for (tag, value) in tags {
-                entity.set_tag(tag, value);
+            
+            StateChange::HeroChoicesAvailable { choices } => {
+                let _ = ui_tx.send_blocking(UiMessage::HeroChoicesAvailable {
+                    choices: choices.clone(),
+                });
+                
+                // Spawn async task to fetch hero stats from API
+                let tx_clone = ui_tx.clone();
+                let card_db_clone = Arc::clone(&card_db);
+                let client_clone = Arc::clone(&hsreplay_client);
+                tokio::spawn(async move {
+                    fetch_hero_stats(choices, tx_clone, card_db_clone, client_clone).await;
+                });
             }
-        }
-
-        LogEvent::HeroChoicesAvailable { choices } => {
-            info!("=== HERO CHOICES AVAILABLE ({} heroes) ===", choices.len());
-            for choice in &choices {
-                info!(
-                    "  - {} (entity={}, card_id={})",
-                    choice.name, choice.entity_id, choice.card_id
-                );
+            
+            StateChange::HeroSelected { entity_id, card_id } => {
+                let _ = ui_tx.send_blocking(UiMessage::HeroSelected {
+                    entity_id,
+                    card_id,
+                });
             }
-            // Send to UI for display
-            let _ = ui_tx.send_blocking(UiMessage::HeroChoicesAvailable {
-                choices: choices.clone(),
-            });
-
-            // Spawn async task to fetch hero stats from API
-            let tx_clone = ui_tx.clone();
-            let card_db_clone = Arc::clone(&card_db);
-            let client_clone = Arc::clone(&hsreplay_client);
-            tokio::spawn(async move {
-                fetch_hero_stats(choices, tx_clone, card_db_clone, client_clone).await;
-            });
-        }
-
-        LogEvent::HeroSelected { entity_id, card_id } => {
-            info!("=== HERO SELECTED: {} (entity={}) ===", card_id, entity_id);
-
-            // Link the selected hero to the local player for game end detection.
-            // IMPORTANT: Only link during HeroSelection phase!
-            // The m_chosenEntities pattern fires many times during the game for various heroes,
-            // but we only want to capture the actual hero selection at the start.
-            // If we update hero_entity_id later, game end detection will check the wrong entity.
-            if state.phase() == BgPhase::HeroSelection {
-                if let Some(player) = state.local_player_mut() {
-                    player.hero_entity_id = Some(entity_id);
-                    player.hero_card_id = Some(card_id.clone());
-                    info!(
-                        "Linked hero {} (entity={}) to local player {}",
-                        card_id, entity_id, player.name
-                    );
-                }
-            } else {
-                debug!(
-                    "Ignoring HeroSelected outside HeroSelection phase (phase={:?})",
-                    state.phase()
-                );
+            
+            StateChange::OpponentListUpdated { player_numbers, player_names } => {
+                let _ = ui_tx.send_blocking(UiMessage::OpponentListUpdated {
+                    player_numbers,
+                    player_names,
+                });
             }
-
-            // Send to UI to hide hero picking panel
-            // Convert i32 EntityId to UiMessage (entity IDs are always positive)
-            let entity_id_u32 = u32::try_from(entity_id).unwrap_or(0);
-            let _ = ui_tx.send_blocking(UiMessage::HeroSelected {
-                entity_id: entity_id_u32,
-                card_id,
-            });
-        }
-
-        LogEvent::Unknown(_) => {
-            // Ignore unknown events
+            
+            StateChange::LocalPlayerIdentified { entity_id: _, account_hi, account_lo } => {
+                // Set up HSReplay client with account IDs for trial token activation
+                let client_clone = Arc::clone(&hsreplay_client);
+                tokio::spawn(async move {
+                    client_clone.set_account_ids(account_hi, account_lo).await;
+                });
+            }
+            
+            StateChange::PlayerHealthChanged { player_number: _, health: _ } => {
+                // Health changes are tracked in GameState but not currently sent to UI
+                // This could be added to UiMessage if we want to display health overlays
+            }
         }
     }
+    
+    // Special handling for HeroChoicesAvailable that needs the original choices
+    // (This is handled above in the StateChange match, but kept here as comment for clarity)
+    // The hero_choices capture above is now unused since we get choices from StateChange
+    let _ = hero_choices; // Suppress unused warning
 }
