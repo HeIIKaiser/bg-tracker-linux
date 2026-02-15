@@ -2,7 +2,19 @@
 
 ## Current Phase: Phase 4 - Session Tracking (NOT STARTED)
 
-### Current Task: Ready to start Phase 4
+### Current Task: Pre-refactor test coverage (COMPLETE)
+
+### Recent Changes (Feb 15 2026)
+
+**Pre-Refactor Test Coverage (openspec: pre-refactor-test-coverage)**
+- Added 22 new unit tests to `game_state.rs` for GameController extraction preparation
+- Coverage improved: `game_state.rs` from 59.9% (88/147 lines) to 98.6% (145/147 lines)
+- Test groups added:
+  - Accessor method tests (entities, game_entity_id, local_player_id, account_ids)
+  - Player lookup method tests (local_player_mut, player_by_number_mut)
+  - Merge player logic tests (10 tests for deduplication edge cases)
+  - Opponent names tests (exclusion, deduplication)
+- Ready to proceed with GameController extraction (Priority 1 tech debt)
 
 ### Recent Bug Fixes (Feb 15 2026)
 
