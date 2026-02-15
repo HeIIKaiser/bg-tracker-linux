@@ -617,7 +617,8 @@ fn handle_event(
                 | GameTag::BoardVisualState
                 | GameTag::Damage
                 | GameTag::Armor
-                | GameTag::PlayerLeaderboardPlace => {
+                | GameTag::PlayerLeaderboardPlace
+                | GameTag::NextOpponentPlayerId => {
                     info!("[TAG] entity={} {:?}={}", entity_id, tag, value);
                 }
                 GameTag::Unknown(id) => {
@@ -754,6 +755,16 @@ fn handle_event(
                             "{} armor changed: {} (health: {})",
                             player.name, value, new_health
                         );
+                    }
+                }
+                GameTag::NextOpponentPlayerId => {
+                    // Track the next opponent for screenshot capture at combat start.
+                    // This tag is set on the local player's entity before combat begins.
+                    if value > 0 {
+                        state.set_next_opponent_id(value);
+                        info!("Next opponent player ID: {}", value);
+                    } else {
+                        state.clear_next_opponent_id();
                     }
                 }
                 _ => {}

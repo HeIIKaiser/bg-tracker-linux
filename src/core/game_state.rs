@@ -119,6 +119,8 @@ pub struct GameState {
     account_hi: Option<u64>,
     /// Blizzard account lo part (for HSReplay API authentication).
     account_lo: Option<u64>,
+    /// Next opponent's player ID (for screenshot capture at combat start).
+    next_opponent_id: Option<i32>,
 }
 
 impl GameState {
@@ -227,6 +229,22 @@ impl GameState {
         self.account_lo = Some(lo);
     }
 
+    /// Returns the next opponent's player ID (for screenshot capture at combat start).
+    #[must_use]
+    pub fn next_opponent_id(&self) -> Option<i32> {
+        self.next_opponent_id
+    }
+
+    /// Sets the next opponent's player ID.
+    pub fn set_next_opponent_id(&mut self, player_id: i32) {
+        self.next_opponent_id = Some(player_id);
+    }
+
+    /// Clears the next opponent's player ID.
+    pub fn clear_next_opponent_id(&mut self) {
+        self.next_opponent_id = None;
+    }
+
     /// Returns the local player, if set.
     #[must_use]
     pub fn local_player(&self) -> Option<&BgPlayer> {
@@ -279,6 +297,7 @@ impl GameState {
         self.local_player_id = None;
         self.game_entity_id = None;
         self.players.clear();
+        self.next_opponent_id = None;
         // Note: We preserve account_hi/account_lo across game resets since they're tied to the Blizzard account
     }
 
@@ -336,6 +355,7 @@ mod tests {
         state.set_phase(BgPhase::Combat);
         state.set_turn(10);
         state.set_bg_turn(5);
+        state.set_next_opponent_id(3);
 
         state.reset();
 
@@ -343,6 +363,27 @@ mod tests {
         assert_eq!(state.phase(), BgPhase::None);
         assert_eq!(state.turn(), 0);
         assert_eq!(state.bg_turn(), 0);
+        assert_eq!(state.next_opponent_id(), None);
+    }
+
+    #[test]
+    fn test_next_opponent_id_tracking() {
+        let mut state = GameState::new();
+
+        // Initially no opponent
+        assert_eq!(state.next_opponent_id(), None);
+
+        // Set next opponent
+        state.set_next_opponent_id(5);
+        assert_eq!(state.next_opponent_id(), Some(5));
+
+        // Update to different opponent
+        state.set_next_opponent_id(3);
+        assert_eq!(state.next_opponent_id(), Some(3));
+
+        // Clear opponent
+        state.clear_next_opponent_id();
+        assert_eq!(state.next_opponent_id(), None);
     }
 
     #[test]

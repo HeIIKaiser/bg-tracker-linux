@@ -8,11 +8,11 @@
 
 ## 2. Opponent Tracking in Game State
 
-- [ ] 2.1 Add `NextOpponentPlayerId` variant to `GameTag` enum in `game_tag.rs`
-- [ ] 2.2 Add `next_opponent_id: Option<i32>` field to `GameState`
-- [ ] 2.3 Add `set_next_opponent_id()` and `next_opponent_id()` methods to `GameState`
-- [ ] 2.4 Handle `NextOpponentPlayerId` tag changes in `main.rs` event handler
-- [ ] 2.5 Add unit test for next opponent tracking
+- [x] 2.1 Add `NextOpponentPlayerId` variant to `GameTag` enum in `game_tag.rs`
+- [x] 2.2 Add `next_opponent_id: Option<i32>` field to `GameState`
+- [x] 2.3 Add `set_next_opponent_id()` and `next_opponent_id()` methods to `GameState`
+- [x] 2.4 Handle `NextOpponentPlayerId` tag changes in `main.rs` event handler
+- [x] 2.5 Add unit test for next opponent tracking
 
 ## 3. Board Region Calculation
 

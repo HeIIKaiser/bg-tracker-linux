@@ -68,6 +68,8 @@ pub enum GameTag {
     BaconDummy,
     /// Board visual state (1 = Shop/Recruit, 2 = Combat)
     BoardVisualState,
+    /// Next opponent player ID (for Battlegrounds combat)
+    NextOpponentPlayerId,
     /// Unknown tag (stores the raw tag ID)
     Unknown(i32),
 }
@@ -105,6 +107,7 @@ impl GameTag {
             "NUM_MINIONS_PLAYER_KILLED_THIS_TURN" => Self::NumMinionsPlayerKilledThisTurn,
             "BACON_DUMMY" => Self::BaconDummy,
             "BOARD_VISUAL_STATE" => Self::BoardVisualState,
+            "NEXT_OPPONENT_PLAYER_ID" => Self::NextOpponentPlayerId,
             _ => Self::Unknown(0), // Will be overwritten if numeric
         }
     }
@@ -136,6 +139,7 @@ impl GameTag {
             2128 => Self::PlayerTechLevel,
             2062 => Self::PlayerLeaderboardPlace,
             478 => Self::BoardVisualState,
+            1360 => Self::NextOpponentPlayerId,
             _ => Self::Unknown(id),
         }
     }
@@ -227,6 +231,10 @@ mod from_name_tests {
         assert_eq!(
             GameTag::from_name("BOARD_VISUAL_STATE"),
             GameTag::BoardVisualState
+        );
+        assert_eq!(
+            GameTag::from_name("NEXT_OPPONENT_PLAYER_ID"),
+            GameTag::NextOpponentPlayerId
         );
     }
 }
