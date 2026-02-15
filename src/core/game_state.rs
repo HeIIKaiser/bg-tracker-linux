@@ -300,6 +300,13 @@ impl GameState {
             .find(|p| p.player_number == player_number)
     }
 
+    /// Returns a mutable reference to a player by their stable player number (1-8).
+    pub fn player_by_number_mut(&mut self, player_number: i32) -> Option<&mut BgPlayer> {
+        self.players
+            .iter_mut()
+            .find(|p| p.player_number == player_number)
+    }
+
     /// Returns the player numbers of all opponents (excluding local player), sorted by leaderboard position.
     /// Used to determine which portraits correspond to which player numbers for hover detection.
     #[must_use]

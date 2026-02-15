@@ -2,11 +2,12 @@
 //!
 //! Displays a popup window with the opponent's board screenshot
 //! when the user hovers over an opponent portrait in the leaderboard.
-//! Unlike the main overlay, this popup is NOT click-through.
+//! Uses gtk4-layer-shell to ensure it appears above the game window.
 
 use gdk4::Texture;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Label, Orientation, Picture, Window};
+use gtk4_layer_shell::{Edge, Layer, LayerShell};
 use std::path::Path;
 use tracing::{debug, warn};
 
@@ -32,7 +33,7 @@ impl OpponentBoardPopup {
     ///
     /// The popup starts hidden and should be shown via `show()` when needed.
     pub fn new() -> Self {
-        // Create window without gtk4-layer-shell (regular window, not click-through)
+        // Create window with gtk4-layer-shell to ensure it appears above the game
         let window = Window::builder()
             .title("Opponent Board")
             .decorated(false)
@@ -41,6 +42,18 @@ impl OpponentBoardPopup {
             .default_width(400)
             .default_height(250)
             .build();
+
+        // Initialize layer shell for Wayland overlay support
+        window.init_layer_shell();
+        window.set_layer(Layer::Overlay);
+        window.set_namespace("battlegrounds-tracker-popup");
+
+        // Anchor to top-left initially, will be updated when shown
+        window.set_anchor(Edge::Top, true);
+        window.set_anchor(Edge::Left, true);
+
+        // Don't set exclusive zone - we don't want to reserve space
+        window.set_exclusive_zone(-1);
 
         window.add_css_class("opponent-board-popup");
 

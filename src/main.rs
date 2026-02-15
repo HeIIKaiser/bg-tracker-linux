@@ -255,6 +255,8 @@ fn main() -> glib::ExitCode {
             let current_hover_player: Rc<RefCell<Option<i32>>> = Rc::new(RefCell::new(None));
             // Source ID for hover polling timer (so we can stop it)
             let hover_poll_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+            // Persistent HoverDetector instance to reuse X11 connection (created lazily)
+            let hover_detector: Rc<RefCell<Option<HoverDetector>>> = Rc::new(RefCell::new(None));
 
             while let Ok(message) = rx_clone.recv().await {
                 debug!("UI received message: {:?}", message);
@@ -382,6 +384,8 @@ fn main() -> glib::ExitCode {
                         *opponent_player_numbers.borrow_mut() = Vec::new();
                         *opponent_player_names.borrow_mut() = std::collections::HashMap::new();
                         *current_hover_player.borrow_mut() = None;
+                        // Release hover detector X11 connection
+                        *hover_detector.borrow_mut() = None;
                     }
                     UiMessage::CatchupComplete { turn, is_game_active } => {
                         info!(
@@ -418,10 +422,10 @@ fn main() -> glib::ExitCode {
                         let player_id = *player_id;
                         let turn = *turn;
                         
-                        info!("Scheduling screenshot capture for opponent {} in 1.5 seconds", player_id);
+                        info!("Scheduling screenshot capture for opponent {} in 4 seconds", player_id);
                         
                         glib::timeout_add_local_once(
-                            std::time::Duration::from_millis(1500),
+                            std::time::Duration::from_millis(4000),
                             move || {
                                 let geometry_guard = geometry_clone.borrow();
                                 let mut storage_guard = storage_clone.borrow_mut();
@@ -466,7 +470,7 @@ fn main() -> glib::ExitCode {
                         );
                     }
                     UiMessage::OpponentListUpdated { player_numbers, player_names } => {
-                        info!("Opponent list updated: {:?}", player_numbers);
+                        debug!("Opponent list updated: {:?}", player_numbers);
                         *opponent_player_numbers.borrow_mut() = player_numbers.clone();
                         *opponent_player_names.borrow_mut() = player_names.clone();
                         
@@ -478,109 +482,121 @@ fn main() -> glib::ExitCode {
                             let storage_clone = Rc::clone(&screenshot_storage);
                             let popup_clone = Rc::clone(&opponent_popup);
                             let hover_state_clone = Rc::clone(&current_hover_player);
+                            let detector_clone = Rc::clone(&hover_detector);
                             
                             info!("Starting hover detection polling");
+                            
+                            // Initialize hover detector lazily (create once, reuse connection)
+                            if detector_clone.borrow().is_none() {
+                                match HoverDetector::new() {
+                                    Ok(detector) => {
+                                        info!("HoverDetector initialized with X11 connection");
+                                        *detector_clone.borrow_mut() = Some(detector);
+                                    }
+                                    Err(e) => {
+                                        warn!("Failed to create HoverDetector: {}", e);
+                                    }
+                                }
+                            }
                             
                             let source_id = glib::timeout_add_local(
                                 std::time::Duration::from_millis(100), // Poll every 100ms
                                 move || {
-                                    // Query cursor position via X11
-                                    match HoverDetector::new() {
-                                        Ok(detector) => {
-                                            match detector.query_pointer_position() {
-                                                Ok((cursor_x, cursor_y)) => {
-                                                    let geometry_guard = geometry_clone.borrow();
-                                                    let player_numbers = player_numbers_clone.borrow();
-                                                    let player_names = player_names_clone.borrow();
-                                                    let storage_guard = storage_clone.borrow();
-                                                    let mut hover_state = hover_state_clone.borrow_mut();
-                                                    
-                                                    if let Some(geometry) = geometry_guard.as_ref() {
-                                                        // Calculate portrait regions for current opponents
-                                                        let regions = PortraitRegion::calculate_portrait_regions(
-                                                            geometry,
-                                                            &player_numbers,
+                                    // Use the persistent HoverDetector's X11 connection
+                                    let detector_guard = detector_clone.borrow();
+                                    let Some(detector) = detector_guard.as_ref() else {
+                                        return glib::ControlFlow::Continue;
+                                    };
+                                    
+                                    match detector.query_pointer_position() {
+                                        Ok((cursor_x, cursor_y)) => {
+                                            let geometry_guard = geometry_clone.borrow();
+                                            let player_numbers = player_numbers_clone.borrow();
+                                            let player_names = player_names_clone.borrow();
+                                            let storage_guard = storage_clone.borrow();
+                                            let mut hover_state = hover_state_clone.borrow_mut();
+                                            
+                                            if let Some(geometry) = geometry_guard.as_ref() {
+                                                // Calculate portrait regions for current opponents
+                                                let regions = PortraitRegion::calculate_portrait_regions(
+                                                    geometry,
+                                                    &player_numbers,
+                                                );
+                                                
+                                                // Check which portrait (if any) the cursor is over
+                                                let hovered_player = regions
+                                                    .iter()
+                                                    .find(|r| r.contains(cursor_x, cursor_y))
+                                                    .map(|r| r.player_id);
+                                                
+                                                // Handle state changes
+                                                match (*hover_state, hovered_player) {
+                                                    (None, Some(player_id)) => {
+                                                        // Entered a portrait - show popup
+                                                        debug!("Hover enter: player {}", player_id);
+                                                        *hover_state = Some(player_id);
+                                                        
+                                                        let player_name = player_names
+                                                            .get(&player_id)
+                                                            .map(|s| s.as_str())
+                                                            .unwrap_or("Unknown");
+                                                        
+                                                        let screenshot_path = storage_guard
+                                                            .as_ref()
+                                                            .and_then(|s| s.get_opponent_board_path(player_id));
+                                                        
+                                                        let capture_turn = storage_guard
+                                                            .as_ref()
+                                                            .and_then(|s| s.get_capture_turn(player_id));
+                                                        
+                                                        popup_clone.show(
+                                                            player_name,
+                                                            screenshot_path.as_deref(),
+                                                            capture_turn,
+                                                            cursor_x,
+                                                            cursor_y,
                                                         );
-                                                        
-                                                        // Check which portrait (if any) the cursor is over
-                                                        let hovered_player = regions
-                                                            .iter()
-                                                            .find(|r| r.contains(cursor_x, cursor_y))
-                                                            .map(|r| r.player_id);
-                                                        
-                                                        // Handle state changes
-                                                        match (*hover_state, hovered_player) {
-                                                            (None, Some(player_id)) => {
-                                                                // Entered a portrait - show popup
-                                                                debug!("Hover enter: player {}", player_id);
-                                                                *hover_state = Some(player_id);
-                                                                
-                                                                let player_name = player_names
-                                                                    .get(&player_id)
-                                                                    .map(|s| s.as_str())
-                                                                    .unwrap_or("Unknown");
-                                                                
-                                                                let screenshot_path = storage_guard
-                                                                    .as_ref()
-                                                                    .and_then(|s| s.get_opponent_board_path(player_id));
-                                                                
-                                                                let capture_turn = storage_guard
-                                                                    .as_ref()
-                                                                    .and_then(|s| s.get_capture_turn(player_id));
-                                                                
-                                                                popup_clone.show(
-                                                                    player_name,
-                                                                    screenshot_path.as_deref(),
-                                                                    capture_turn,
-                                                                    cursor_x,
-                                                                    cursor_y,
-                                                                );
-                                                            }
-                                                            (Some(prev_id), Some(new_id)) if prev_id != new_id => {
-                                                                // Moved from one portrait to another
-                                                                debug!("Hover change: player {} -> {}", prev_id, new_id);
-                                                                *hover_state = Some(new_id);
-                                                                
-                                                                let player_name = player_names
-                                                                    .get(&new_id)
-                                                                    .map(|s| s.as_str())
-                                                                    .unwrap_or("Unknown");
-                                                                
-                                                                let screenshot_path = storage_guard
-                                                                    .as_ref()
-                                                                    .and_then(|s| s.get_opponent_board_path(new_id));
-                                                                
-                                                                let capture_turn = storage_guard
-                                                                    .as_ref()
-                                                                    .and_then(|s| s.get_capture_turn(new_id));
-                                                                
-                                                                popup_clone.show(
-                                                                    player_name,
-                                                                    screenshot_path.as_deref(),
-                                                                    capture_turn,
-                                                                    cursor_x,
-                                                                    cursor_y,
-                                                                );
-                                                            }
-                                                            (Some(_prev_id), None) => {
-                                                                // Left all portraits - hide popup
-                                                                debug!("Hover leave");
-                                                                *hover_state = None;
-                                                                popup_clone.hide();
-                                                            }
-                                                            _ => {
-                                                                // No change
-                                                            }
-                                                        }
                                                     }
-                                                }
-                                                Err(e) => {
-                                                    debug!("Failed to query pointer position: {}", e);
+                                                    (Some(prev_id), Some(new_id)) if prev_id != new_id => {
+                                                        // Moved from one portrait to another
+                                                        debug!("Hover change: player {} -> {}", prev_id, new_id);
+                                                        *hover_state = Some(new_id);
+                                                        
+                                                        let player_name = player_names
+                                                            .get(&new_id)
+                                                            .map(|s| s.as_str())
+                                                            .unwrap_or("Unknown");
+                                                        
+                                                        let screenshot_path = storage_guard
+                                                            .as_ref()
+                                                            .and_then(|s| s.get_opponent_board_path(new_id));
+                                                        
+                                                        let capture_turn = storage_guard
+                                                            .as_ref()
+                                                            .and_then(|s| s.get_capture_turn(new_id));
+                                                        
+                                                        popup_clone.show(
+                                                            player_name,
+                                                            screenshot_path.as_deref(),
+                                                            capture_turn,
+                                                            cursor_x,
+                                                            cursor_y,
+                                                        );
+                                                    }
+                                                    (Some(_prev_id), None) => {
+                                                        // Left all portraits - hide popup
+                                                        debug!("Hover leave");
+                                                        *hover_state = None;
+                                                        popup_clone.hide();
+                                                    }
+                                                    _ => {
+                                                        // No change
+                                                    }
                                                 }
                                             }
                                         }
                                         Err(e) => {
-                                            debug!("Failed to create hover detector: {}", e);
+                                            debug!("Failed to query pointer position: {}", e);
                                         }
                                     }
                                     
@@ -784,6 +800,7 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
     let mut lines_received = 0u64;
     let mut events_parsed = 0u64;
     let mut last_report = std::time::Instant::now();
+    let mut is_catchup = true; // Start in catchup mode until we see the marker
 
     while let Some(line) = rx.recv().await {
         // Check for catchup complete marker
@@ -794,6 +811,7 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
                 game_state.is_battlegrounds(),
                 game_state.phase()
             );
+            is_catchup = false; // Switch to real-time mode
             // Send CatchupComplete to UI with current state
             let turn = u32::try_from(game_state.bg_turn()).unwrap_or(0);
             let is_active = game_state.phase().is_in_game();
@@ -819,6 +837,7 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
                 &tx,
                 Arc::clone(&card_db),
                 Arc::clone(&hsreplay_client),
+                is_catchup,
             );
         }
 
@@ -841,6 +860,7 @@ fn handle_event(
     ui_tx: &async_channel::Sender<UiMessage>,
     card_db: Arc<CardDatabase>,
     hsreplay_client: Arc<HSReplayClient>,
+    is_catchup: bool,
 ) {
     match event {
         LogEvent::CreateGame { game_entity_id } => {
@@ -937,7 +957,9 @@ fn handle_event(
                 }
                 GameTag::PlayerLeaderboardPlace => {
                     // PlayerLeaderboardPlace is set on HERO entities, not player entities.
-                    // Update the player's leaderboard position
+                    // In BG, we track players by their hero entity since that's what has leaderboard positions.
+                    
+                    // Try to find existing player by hero entity
                     if let Some(player) = state.player_by_hero_entity_mut(entity_id) {
                         let old_place = player.leaderboard_place;
                         player.leaderboard_place = value;
@@ -948,6 +970,34 @@ fn handle_event(
                                 player.player_number, player.name, old_place, value
                             );
                         }
+                    } else {
+                        // No player exists for this hero entity yet - create one
+                        // This happens for opponent heroes in BG (they all have controller=12, the ghost)
+                        // Use the hero entity_id as a unique player identifier
+                        let player_number = entity_id; // Use hero entity ID as player number
+                        
+                        // Try to get the hero card name from the entity
+                        let hero_name = state.entities()
+                            .get(entity_id)
+                            .and_then(|e| e.card_id())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| format!("Player {}", entity_id));
+                        
+                        debug!(
+                            "Creating player for hero entity {} ({}) with leaderboard position {}",
+                            entity_id, hero_name, value
+                        );
+                        
+                        let player = BgPlayer {
+                            entity_id: 0, // No player entity for opponents
+                            player_number,
+                            hero_entity_id: Some(entity_id),
+                            hero_card_id: state.entities().get(entity_id).and_then(|e| e.card_id().map(String::from)),
+                            name: hero_name,
+                            leaderboard_place: value,
+                            ..Default::default()
+                        };
+                        state.add_player(player);
                     }
                     
                     // Check if this hero belongs to the local player.
@@ -989,12 +1039,23 @@ fn handle_event(
                         .filter(|p| !p.is_local && p.leaderboard_place > 0)
                         .collect();
                     
+                    debug!(
+                        "Leaderboard update: {} opponents with positions (total players: {})",
+                        opponents_with_positions.len(),
+                        state.players().len()
+                    );
+                    
                     if opponents_with_positions.len() >= 2 {
                         let mut player_names = std::collections::HashMap::new();
                         for p in state.players() {
                             player_names.insert(p.player_number, p.name.clone());
                         }
                         let player_numbers = state.opponent_player_numbers_by_leaderboard();
+                        
+                        info!(
+                            "Sending OpponentListUpdated: {} opponents in leaderboard order",
+                            player_numbers.len()
+                        );
                         
                         let _ = ui_tx.send_blocking(UiMessage::OpponentListUpdated {
                             player_numbers,
@@ -1012,17 +1073,22 @@ fn handle_event(
                         let _ = ui_tx.send_blocking(UiMessage::CombatStarted);
 
                         // Trigger opponent board screenshot capture if we know the opponent
-                        if let Some(opponent_id) = state.next_opponent_id() {
-                            let turn = u32::try_from(state.bg_turn())
-                                .expect("bg_turn should never be negative");
-                            info!(
-                                "Triggering screenshot capture for opponent {} (turn {})",
-                                opponent_id, turn
-                            );
-                            let _ = ui_tx.send_blocking(UiMessage::CaptureOpponentBoard {
-                                player_id: opponent_id,
-                                turn,
-                            });
+                        // Skip during catchup - we don't want to screenshot historical combat phases
+                        if !is_catchup {
+                            if let Some(opponent_id) = state.next_opponent_id() {
+                                let turn = u32::try_from(state.bg_turn())
+                                    .expect("bg_turn should never be negative");
+                                info!(
+                                    "Triggering screenshot capture for opponent {} (turn {})",
+                                    opponent_id, turn
+                                );
+                                let _ = ui_tx.send_blocking(UiMessage::CaptureOpponentBoard {
+                                    player_id: opponent_id,
+                                    turn,
+                                });
+                            }
+                        } else {
+                            debug!("Skipping screenshot capture during catchup");
                         }
                     } else if value == 1 && state.phase() == BgPhase::Combat {
                         // Combat ended, returning to recruit = increment turn
@@ -1131,26 +1197,41 @@ fn handle_event(
             // Link hero entity to player if this is a BG hero in PLAY zone
             // Zone 1 = PLAY zone (active heroes)
             if is_bg_hero && let Some(controller_id) = controller {
-                // Only link heroes that are in PLAY zone (zone == 1) or for player 1 initially
+                // Only link heroes that are in PLAY zone (zone == 1)
                 // During hero selection, heroes may not be in PLAY yet
                 let in_play = zone == Some(1);
-                let is_local_player = controller_id == 1;
 
-                if in_play || is_local_player {
-                    // Find the player with matching controller/player_id
-                    // In BG, player entities have entity_id = controller_id + 1
-                    // (GameEntity=1, Player1=2, Player2=3, etc.)
-                    let player_entity_id = controller_id + 1;
-                    if let Some(player) = state.player_by_entity_mut(player_entity_id) {
+                if in_play {
+                    // Find the player with matching player_number (controller_id = player number 1-8)
+                    // In BG, controller_id corresponds to player_number, not entity_id
+                    if let Some(player) = state.player_by_number_mut(controller_id) {
                         player.hero_entity_id = Some(entity_id);
                         player.hero_card_id = card_id.clone();
                         info!(
-                            "Linked hero {} (id={}) to {} (entity {})",
+                            "Linked hero {} (id={}) to {} (player_number={})",
                             card_id.as_deref().unwrap_or("unknown"),
                             entity_id,
                             player.name,
-                            player.entity_id
+                            player.player_number
                         );
+                    } else {
+                        // Player not created yet - this can happen if heroes appear before Player events
+                        // Create a placeholder player for this controller
+                        debug!(
+                            "Hero {} (id={}) has controller {} but no player exists yet, creating placeholder",
+                            card_id.as_deref().unwrap_or("unknown"),
+                            entity_id,
+                            controller_id
+                        );
+                        let player = BgPlayer {
+                            entity_id: 0, // Unknown entity_id
+                            player_number: controller_id,
+                            hero_entity_id: Some(entity_id),
+                            hero_card_id: card_id.clone(),
+                            name: format!("Player {}", controller_id),
+                            ..Default::default()
+                        };
+                        state.add_player(player);
                     }
                 }
             }
