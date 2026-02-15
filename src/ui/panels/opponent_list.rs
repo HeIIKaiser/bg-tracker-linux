@@ -424,8 +424,8 @@ impl OpponentListWindow {
         game_geometry: Option<(i32, i32, u32, u32)>,
         window: &Window,
     ) -> (i32, i32) {
-        // Popup is ~1616px wide (1600px screenshot + padding)
-        let popup_width = 1616;
+        // Popup is ~1343px wide (1327px screenshot + padding)
+        let popup_width = 1343;
 
         // Prefer game window geometry for positioning
         if let Some((game_x, game_y, game_width, _game_height)) = game_geometry {
