@@ -4,7 +4,9 @@
 //! parsing, window detection, and API integrations.
 
 pub mod api;
+pub mod hover_detector;
 pub mod log_parser;
 pub mod log_watcher;
+pub mod screen_capture;
 pub mod window_detector;
 pub mod x11_geometry;

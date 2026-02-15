@@ -1,0 +1,273 @@
+//! Opponent board screenshot popup panel.
+//!
+//! Displays a popup window with the opponent's board screenshot
+//! when the user hovers over an opponent portrait in the leaderboard.
+//! Unlike the main overlay, this popup is NOT click-through.
+
+use gdk4::Texture;
+use gtk4::prelude::*;
+use gtk4::{Box as GtkBox, Label, Orientation, Picture, Window};
+use std::path::Path;
+use tracing::{debug, warn};
+
+/// Panel ID for the opponent board popup.
+pub const OPPONENT_BOARD_POPUP_ID: &str = "opponent_board_popup";
+
+/// Popup window displaying opponent board screenshots.
+///
+/// This is a separate window from the main overlay because:
+/// 1. It needs to accept input (not click-through) so users can interact with it
+/// 2. It should appear near the cursor, not pinned to the game window
+/// 3. It has a different lifecycle than the main overlay
+pub struct OpponentBoardPopup {
+    window: Window,
+    picture: Picture,
+    name_label: Label,
+    turn_label: Label,
+    no_screenshot_label: Label,
+}
+
+impl OpponentBoardPopup {
+    /// Creates a new opponent board popup.
+    ///
+    /// The popup starts hidden and should be shown via `show()` when needed.
+    pub fn new() -> Self {
+        // Create window without gtk4-layer-shell (regular window, not click-through)
+        let window = Window::builder()
+            .title("Opponent Board")
+            .decorated(false)
+            .resizable(false)
+            .modal(false)
+            .default_width(400)
+            .default_height(250)
+            .build();
+
+        window.add_css_class("opponent-board-popup");
+
+        // Main container
+        let container = GtkBox::new(Orientation::Vertical, 8);
+        container.set_margin_top(8);
+        container.set_margin_bottom(8);
+        container.set_margin_start(8);
+        container.set_margin_end(8);
+
+        // Header with opponent name and turn info
+        let header = GtkBox::new(Orientation::Horizontal, 8);
+
+        let name_label = Label::new(Some("Opponent"));
+        name_label.add_css_class("opponent-name");
+        name_label.set_hexpand(true);
+        name_label.set_halign(gtk4::Align::Start);
+
+        let turn_label = Label::new(Some("Turn: --"));
+        turn_label.add_css_class("opponent-turn");
+
+        header.append(&name_label);
+        header.append(&turn_label);
+
+        // Picture widget for screenshot (GTK4 4.12+ preferred over Image)
+        let picture = Picture::new();
+        picture.add_css_class("opponent-board-image");
+        picture.set_size_request(384, 180); // 4:3ish aspect ratio for board region
+        picture.set_can_shrink(true);
+        // Note: set_keep_aspect_ratio deprecated in GTK 4.8, use content-fit property instead
+        picture.set_content_fit(gtk4::ContentFit::Contain);
+
+        // Placeholder for when no screenshot is available
+        let no_screenshot_label = Label::new(Some("No screenshot available"));
+        no_screenshot_label.add_css_class("no-screenshot");
+        no_screenshot_label.set_visible(false);
+
+        container.append(&header);
+        container.append(&picture);
+        container.append(&no_screenshot_label);
+
+        window.set_child(Some(&container));
+        window.set_visible(false);
+
+        Self {
+            window,
+            picture,
+            name_label,
+            turn_label,
+            no_screenshot_label,
+        }
+    }
+
+    /// Shows the popup with the specified opponent's board screenshot.
+    ///
+    /// # Arguments
+    /// * `player_name` - The name of the opponent.
+    /// * `screenshot_path` - Path to the screenshot file, or None if no screenshot available.
+    /// * `turn` - The turn number when the screenshot was captured.
+    /// * `x` - X position to show the popup at (screen coordinates).
+    /// * `y` - Y position to show the popup at (screen coordinates).
+    pub fn show(
+        &self,
+        player_name: &str,
+        screenshot_path: Option<&Path>,
+        turn: Option<u32>,
+        x: i32,
+        y: i32,
+    ) {
+        debug!(
+            "Showing opponent board popup for {} at ({}, {})",
+            player_name, x, y
+        );
+
+        // Update labels
+        self.name_label.set_text(player_name);
+
+        if let Some(turn) = turn {
+            self.turn_label.set_text(&format!("Turn: {}", turn));
+            self.turn_label.set_visible(true);
+        } else {
+            self.turn_label.set_visible(false);
+        }
+
+        // Load and display screenshot
+        match screenshot_path {
+            Some(path) => {
+                if path.exists() {
+                    match self.load_screenshot(path) {
+                        Ok(()) => {
+                            self.picture.set_visible(true);
+                            self.no_screenshot_label.set_visible(false);
+                        }
+                        Err(e) => {
+                            warn!("Failed to load screenshot: {}", e);
+                            self.picture.set_visible(false);
+                            self.no_screenshot_label.set_visible(true);
+                        }
+                    }
+                } else {
+                    debug!("Screenshot file does not exist: {}", path.display());
+                    self.picture.set_visible(false);
+                    self.no_screenshot_label.set_visible(true);
+                }
+            }
+            None => {
+                self.picture.set_visible(false);
+                self.no_screenshot_label.set_visible(true);
+            }
+        }
+
+        // Position the popup
+        self.update_position(x, y);
+
+        // Show the window
+        self.window.set_visible(true);
+        self.window.present();
+    }
+
+    /// Hides the popup.
+    pub fn hide(&self) {
+        debug!("Hiding opponent board popup");
+        self.window.set_visible(false);
+    }
+
+    /// Updates the popup position.
+    ///
+    /// # Arguments
+    /// * `x` - X position (screen coordinates).
+    /// * `y` - Y position (screen coordinates).
+    pub fn update_position(&self, _x: i32, _y: i32) {
+        // Note: GTK4 window positioning on Wayland is compositor-controlled
+        // We can't reliably set position. The popup will appear where the
+        // compositor decides, typically near the cursor or in the center.
+        // On X11, we could use present_with_time and set hints, but
+        // Wayland doesn't support arbitrary window positioning for security.
+
+        // For now, we'll rely on the compositor's default placement.
+        // Future enhancement: Use layer-shell with anchoring, or
+        // make this a popover attached to a specific widget.
+        debug!("Note: Window position control limited on Wayland");
+    }
+
+    /// Loads a screenshot from a file into the picture widget.
+    fn load_screenshot(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        // Use GFile for loading which is the GTK4 way
+        let file = gtk4::gio::File::for_path(path);
+
+        // Load texture from file (GTK4 4.12+ preferred method)
+        let texture = Texture::from_file(&file)?;
+
+        // Picture handles scaling automatically via keep_aspect_ratio
+        self.picture.set_paintable(Some(&texture));
+        Ok(())
+    }
+
+    /// Returns whether the popup is currently visible.
+    pub fn is_visible(&self) -> bool {
+        self.window.is_visible()
+    }
+
+    /// Gets the underlying window for additional configuration.
+    pub fn window(&self) -> &Window {
+        &self.window
+    }
+
+    /// Applies CSS styling to the popup.
+    pub fn apply_css() -> String {
+        r#"
+        .opponent-board-popup {
+            background-color: rgba(30, 30, 40, 0.95);
+            border-radius: 8px;
+            border: 2px solid rgba(100, 100, 120, 0.8);
+        }
+
+        .opponent-name {
+            font-size: 14px;
+            font-weight: bold;
+            color: #ffffff;
+        }
+
+        .opponent-turn {
+            font-size: 12px;
+            color: #aaaaaa;
+        }
+
+        .opponent-board-image {
+            border-radius: 4px;
+            background-color: rgba(0, 0, 0, 0.3);
+        }
+
+        .no-screenshot {
+            font-size: 12px;
+            color: #888888;
+            font-style: italic;
+            padding: 60px 20px;
+        }
+        "#
+        .to_string()
+    }
+}
+
+impl Default for OpponentBoardPopup {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Note: GTK widget tests require GTK to be initialized,
+    // which isn't always available in test environments.
+    // These tests focus on non-widget functionality.
+
+    #[test]
+    fn test_popup_css_generation() {
+        let css = OpponentBoardPopup::apply_css();
+        assert!(css.contains(".opponent-board-popup"));
+        assert!(css.contains(".opponent-name"));
+        assert!(css.contains(".opponent-turn"));
+        assert!(css.contains(".no-screenshot"));
+    }
+
+    #[test]
+    fn test_popup_panel_id() {
+        assert_eq!(OPPONENT_BOARD_POPUP_ID, "opponent_board_popup");
+    }
+}
