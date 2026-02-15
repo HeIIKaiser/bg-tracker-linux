@@ -1,0 +1,502 @@
+//! Opponent list window showing all opponents with hover-to-view screenshots.
+//!
+//! This is a standalone layer-shell window (not part of the main overlay) that
+//! displays a list of opponents during combat/recruit phases.
+//! When the user hovers over an opponent in the list, their board screenshot
+//! is shown in a popup.
+
+use gtk4::prelude::*;
+use gtk4::{Box as GtkBox, EventControllerMotion, Label, Orientation, Window};
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use tracing::{debug, info};
+
+/// Panel ID for the opponent list.
+pub const OPPONENT_LIST_PANEL_ID: &str = "opponent_list";
+
+/// Information about an opponent for display.
+#[derive(Clone, Debug)]
+pub struct OpponentInfo {
+    /// Player number (1-8, stable identifier).
+    pub player_number: i32,
+    /// Display name (hero name or player name).
+    pub display_name: String,
+    /// Hero card ID (for resolving to proper name).
+    pub hero_card_id: Option<String>,
+    /// Path to board screenshot, if available.
+    pub screenshot_path: Option<PathBuf>,
+    /// Turn when screenshot was captured.
+    pub screenshot_turn: Option<u32>,
+    /// Current leaderboard position (1-8).
+    pub leaderboard_place: i32,
+    /// Whether the player is eliminated (dead).
+    pub is_eliminated: bool,
+}
+
+/// Callback type for hover events.
+/// Parameters: Option<(opponent_info, screenshot_path, screenshot_turn)>, cursor_x, cursor_y
+pub type HoverCallback =
+    Box<dyn Fn(Option<(&OpponentInfo, Option<&PathBuf>, Option<u32>)>, i32, i32) + 'static>;
+
+/// Standalone window displaying the list of opponents with hover-to-view screenshots.
+///
+/// Uses layer-shell to appear above the game window. Unlike the main overlay,
+/// this window is NOT click-through - users can hover over items.
+pub struct OpponentListWindow {
+    window: Window,
+    list_box: GtkBox,
+    /// Current opponent list, keyed by player number.
+    opponents: Rc<RefCell<HashMap<i32, OpponentInfo>>>,
+    /// Callback when user hovers over an opponent.
+    hover_callback: Rc<RefCell<Option<HoverCallback>>>,
+    /// Currently hovered opponent player number.
+    current_hover: Rc<RefCell<Option<i32>>>,
+}
+
+impl OpponentListWindow {
+    /// Create a new opponent list window.
+    ///
+    /// The window starts hidden and should be shown via `show()` when a game is active.
+    pub fn new() -> Self {
+        let window = Window::builder()
+            .title("Opponents")
+            .decorated(false)
+            .resizable(false)
+            .modal(false)
+            .default_width(200)
+            .default_height(300)
+            .build();
+
+        // Initialize layer shell for Wayland overlay support
+        window.init_layer_shell();
+        window.set_layer(Layer::Overlay);
+        window.set_namespace("battlegrounds-tracker-opponents");
+
+        // Don't reserve exclusive space
+        window.set_exclusive_zone(-1);
+
+        // No keyboard focus needed
+        window.set_keyboard_mode(KeyboardMode::None);
+
+        // Position on the left side of the screen
+        window.set_anchor(Edge::Top, true);
+        window.set_anchor(Edge::Left, true);
+        window.set_anchor(Edge::Bottom, false);
+        window.set_anchor(Edge::Right, false);
+
+        // Margin from edges
+        window.set_margin(Edge::Top, 100);
+        window.set_margin(Edge::Left, 20);
+
+        window.add_css_class("opponent-list-panel");
+
+        // Main container
+        let container = GtkBox::new(Orientation::Vertical, 4);
+        container.set_margin_top(8);
+        container.set_margin_bottom(8);
+        container.set_margin_start(8);
+        container.set_margin_end(8);
+
+        // Header
+        let header = Label::new(Some("Opponents"));
+        header.add_css_class("opponent-list-header");
+        container.append(&header);
+
+        // List of opponents
+        let list_box = GtkBox::new(Orientation::Vertical, 2);
+        list_box.add_css_class("opponent-list");
+        container.append(&list_box);
+
+        window.set_child(Some(&container));
+        window.set_visible(false);
+
+        let opponents: Rc<RefCell<HashMap<i32, OpponentInfo>>> =
+            Rc::new(RefCell::new(HashMap::new()));
+        let hover_callback: Rc<RefCell<Option<HoverCallback>>> = Rc::new(RefCell::new(None));
+        let current_hover: Rc<RefCell<Option<i32>>> = Rc::new(RefCell::new(None));
+
+        Self {
+            window,
+            list_box,
+            opponents,
+            hover_callback,
+            current_hover,
+        }
+    }
+
+    /// Show the opponent list window.
+    pub fn show(&self) {
+        info!("Showing opponent list window");
+        self.window.present();
+    }
+
+    /// Hide the opponent list window.
+    pub fn hide(&self) {
+        debug!("Hiding opponent list window");
+        self.window.set_visible(false);
+    }
+
+    /// Check if the window is visible.
+    pub fn is_visible(&self) -> bool {
+        self.window.is_visible()
+    }
+
+    /// Set the callback for hover events.
+    ///
+    /// The callback receives:
+    /// - `Some((opponent_info, screenshot_path, screenshot_turn))` when hovering over an opponent
+    /// - `None` when leaving all opponents
+    /// - Cursor x, y coordinates (screen coordinates for positioning popup)
+    pub fn set_hover_callback<F>(&self, callback: F)
+    where
+        F: Fn(Option<(&OpponentInfo, Option<&PathBuf>, Option<u32>)>, i32, i32) + 'static,
+    {
+        *self.hover_callback.borrow_mut() = Some(Box::new(callback));
+    }
+
+    /// Update the opponent list.
+    ///
+    /// Called when opponent data changes (leaderboard updates, eliminations, etc.).
+    pub fn update_opponents(&self, opponents: Vec<OpponentInfo>) {
+        info!("Updating opponent list with {} opponents", opponents.len());
+
+        // Update stored opponents
+        {
+            let mut stored = self.opponents.borrow_mut();
+            stored.clear();
+            for opp in &opponents {
+                stored.insert(opp.player_number, opp.clone());
+            }
+        }
+
+        // Rebuild the UI list
+        self.rebuild_list(&opponents);
+    }
+
+    /// Update screenshot info for a specific opponent.
+    pub fn update_screenshot(&self, player_number: i32, path: PathBuf, turn: u32) {
+        debug!(
+            "Updating screenshot for player {}: {:?} (turn {})",
+            player_number, path, turn
+        );
+        let mut stored = self.opponents.borrow_mut();
+        if let Some(opp) = stored.get_mut(&player_number) {
+            opp.screenshot_path = Some(path);
+            opp.screenshot_turn = Some(turn);
+        }
+    }
+
+    /// Clear the opponent list (e.g., on game end).
+    pub fn clear(&self) {
+        debug!("Clearing opponent list");
+        self.opponents.borrow_mut().clear();
+        while let Some(child) = self.list_box.first_child() {
+            self.list_box.remove(&child);
+        }
+    }
+
+    /// Position the window relative to a monitor.
+    ///
+    /// # Arguments
+    /// * `monitor` - The monitor to position on
+    /// * `margin_top` - Margin from the top edge
+    /// * `margin_left` - Margin from the left edge
+    pub fn set_position(&self, monitor: &gdk4::Monitor, margin_top: i32, margin_left: i32) {
+        self.window.set_monitor(monitor);
+        self.window.set_margin(Edge::Top, margin_top);
+        self.window.set_margin(Edge::Left, margin_left);
+    }
+
+    /// Update position based on Hearthstone window geometry.
+    ///
+    /// Positions the opponent list on the left side of the game window,
+    /// offset slightly inward.
+    ///
+    /// # Arguments
+    /// * `game_x` - X coordinate of the game window
+    /// * `game_y` - Y coordinate of the game window
+    /// * `game_width` - Width of the game window (unused, for future positioning options)
+    /// * `game_height` - Height of the game window (unused)
+    pub fn update_geometry(&self, game_x: i32, game_y: i32, _game_width: u32, _game_height: u32) {
+        debug!(
+            "Updating opponent list position for game window at ({}, {})",
+            game_x, game_y
+        );
+
+        // Get display - use default display since window may not have a surface yet
+        let Some(display) = gdk4::Display::default() else {
+            debug!("No default display available");
+            return;
+        };
+        let monitors = display.monitors();
+
+        // Find the monitor that contains the game window's top-left corner
+        for i in 0..monitors.n_items() {
+            if let Some(item) = monitors.item(i)
+                && let Ok(monitor) = item.downcast::<gdk4::Monitor>()
+            {
+                let mon_geom = monitor.geometry();
+
+                // Check if game window's top-left is on this monitor
+                if game_x >= mon_geom.x()
+                    && game_x < mon_geom.x() + mon_geom.width()
+                    && game_y >= mon_geom.y()
+                    && game_y < mon_geom.y() + mon_geom.height()
+                {
+                    // Calculate margins relative to monitor edges
+                    // Position list at the left side of the game window, slightly inward
+                    let margin_left = game_x - mon_geom.x() + 10; // 10px inside game window
+                    let margin_top = game_y - mon_geom.y() + 100; // 100px from top of game
+
+                    debug!(
+                        "Setting opponent list to monitor {} with margins (top={}, left={})",
+                        i, margin_top, margin_left
+                    );
+
+                    self.window.set_monitor(&monitor);
+                    self.window.set_margin(Edge::Top, margin_top);
+                    self.window.set_margin(Edge::Left, margin_left);
+                    return;
+                }
+            }
+        }
+
+        // Fallback: use absolute margins if we can't find the right monitor
+        debug!("Could not find monitor for game window, using absolute margins");
+        self.window.set_margin(Edge::Top, game_y + 100);
+        self.window.set_margin(Edge::Left, game_x + 10);
+    }
+
+    /// Rebuild the UI list from opponent data.
+    fn rebuild_list(&self, opponents: &[OpponentInfo]) {
+        // Remove existing children
+        while let Some(child) = self.list_box.first_child() {
+            self.list_box.remove(&child);
+        }
+
+        // Sort by leaderboard position
+        let mut sorted = opponents.to_vec();
+        sorted.sort_by_key(|o| o.leaderboard_place);
+
+        // Add a row for each opponent
+        for opp in &sorted {
+            let row = self.create_opponent_row(opp);
+            self.list_box.append(&row);
+        }
+    }
+
+    /// Create a row widget for an opponent.
+    fn create_opponent_row(&self, opp: &OpponentInfo) -> GtkBox {
+        let row = GtkBox::new(Orientation::Horizontal, 8);
+        row.add_css_class("opponent-row");
+        row.set_margin_start(4);
+        row.set_margin_end(4);
+        row.set_margin_top(2);
+        row.set_margin_bottom(2);
+
+        // Position indicator
+        let position_label = Label::new(Some(&format!("#{}", opp.leaderboard_place)));
+        position_label.add_css_class("opponent-position");
+        position_label.set_width_chars(3);
+        row.append(&position_label);
+
+        // Name - use display_name which should be resolved hero name
+        let name_label = Label::new(Some(&opp.display_name));
+        name_label.add_css_class("opponent-name");
+        name_label.set_hexpand(true);
+        name_label.set_halign(gtk4::Align::Start);
+        name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        name_label.set_max_width_chars(18);
+        row.append(&name_label);
+
+        // Screenshot indicator
+        let screenshot_indicator = if opp.screenshot_path.is_some() {
+            Label::new(Some("📷"))
+        } else {
+            Label::new(Some("  "))
+        };
+        screenshot_indicator.add_css_class("screenshot-indicator");
+        row.append(&screenshot_indicator);
+
+        // Style eliminated players differently
+        if opp.is_eliminated {
+            row.add_css_class("opponent-eliminated");
+        }
+
+        // Add hover detection
+        let motion_controller = EventControllerMotion::new();
+        let player_number = opp.player_number;
+        let opponents_clone = Rc::clone(&self.opponents);
+        let callback_clone = Rc::clone(&self.hover_callback);
+        let current_hover_clone = Rc::clone(&self.current_hover);
+        let window_clone = self.window.clone();
+
+        motion_controller.connect_enter(move |_controller, _x, _y| {
+            debug!("Opponent list hover enter: player {}", player_number);
+            *current_hover_clone.borrow_mut() = Some(player_number);
+
+            if let Some(ref callback) = *callback_clone.borrow() {
+                let opponents = opponents_clone.borrow();
+                if let Some(opp) = opponents.get(&player_number) {
+                    // Get screen coordinates for popup positioning
+                    // Use the window position + row position as approximation
+                    let (screen_x, screen_y) = Self::get_screen_coords(&window_clone);
+                    callback(
+                        Some((opp, opp.screenshot_path.as_ref(), opp.screenshot_turn)),
+                        screen_x + 220, // Offset to the right of the list
+                        screen_y,
+                    );
+                }
+            }
+        });
+
+        let callback_clone2 = Rc::clone(&self.hover_callback);
+        let current_hover_clone2 = Rc::clone(&self.current_hover);
+
+        motion_controller.connect_leave(move |_controller| {
+            debug!("Opponent list hover leave");
+            *current_hover_clone2.borrow_mut() = None;
+
+            if let Some(ref callback) = *callback_clone2.borrow() {
+                callback(None, 0, 0);
+            }
+        });
+
+        row.add_controller(motion_controller);
+        row
+    }
+
+    /// Get approximate screen coordinates for the window.
+    ///
+    /// On Wayland, we can't get exact window position, so this uses the
+    /// layer-shell margins as an approximation.
+    fn get_screen_coords(window: &Window) -> (i32, i32) {
+        // Layer-shell margins give us the position relative to monitor edges
+        let top_margin = window.margin(Edge::Top);
+        let left_margin = window.margin(Edge::Left);
+
+        // Get monitor position if available
+        let mut monitor_offset_x = 0;
+        let mut monitor_offset_y = 0;
+
+        if let Some(surface) = window.surface() {
+            let display = surface.display();
+            // Try to find the monitor this window is on
+            let monitors = display.monitors();
+            if let Some(item) = monitors.item(0)
+                && let Ok(monitor) = item.downcast::<gdk4::Monitor>() {
+                    let geom = monitor.geometry();
+                    monitor_offset_x = geom.x();
+                    monitor_offset_y = geom.y();
+                }
+        }
+
+        (
+            monitor_offset_x + left_margin,
+            monitor_offset_y + top_margin,
+        )
+    }
+
+    /// Get the underlying window.
+    pub fn window(&self) -> &Window {
+        &self.window
+    }
+}
+
+impl Default for OpponentListWindow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// CSS for the opponent list panel.
+pub fn opponent_list_css() -> &'static str {
+    r#"
+    .opponent-list-panel {
+        background-color: rgba(20, 20, 30, 0.9);
+        border: 1px solid rgba(100, 100, 120, 0.6);
+        border-radius: 8px;
+    }
+
+    .opponent-list-header {
+        font-size: 12px;
+        font-weight: bold;
+        color: #cccccc;
+        margin-bottom: 4px;
+    }
+
+    .opponent-list {
+        /* Container for opponent rows */
+    }
+
+    .opponent-row {
+        padding: 4px 8px;
+        border-radius: 4px;
+        background-color: rgba(40, 40, 50, 0.6);
+    }
+
+    .opponent-row:hover {
+        background-color: rgba(80, 80, 100, 0.8);
+    }
+
+    .opponent-position {
+        font-size: 11px;
+        color: #888888;
+        font-family: monospace;
+    }
+
+    .opponent-name {
+        font-size: 12px;
+        color: #ffffff;
+    }
+
+    .opponent-eliminated {
+        opacity: 0.5;
+    }
+
+    .opponent-eliminated .opponent-name {
+        text-decoration: line-through;
+    }
+
+    .screenshot-indicator {
+        font-size: 10px;
+    }
+    "#
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_opponent_info_default() {
+        let info = OpponentInfo {
+            player_number: 1,
+            display_name: "Test Hero".to_string(),
+            hero_card_id: Some("BG_TEST_HERO".to_string()),
+            screenshot_path: None,
+            screenshot_turn: None,
+            leaderboard_place: 1,
+            is_eliminated: false,
+        };
+        assert_eq!(info.player_number, 1);
+        assert_eq!(info.display_name, "Test Hero");
+        assert!(!info.is_eliminated);
+    }
+
+    #[test]
+    fn test_panel_id() {
+        assert_eq!(OPPONENT_LIST_PANEL_ID, "opponent_list");
+    }
+
+    #[test]
+    fn test_css_generation() {
+        let css = opponent_list_css();
+        assert!(css.contains(".opponent-list-panel"));
+        assert!(css.contains(".opponent-row"));
+        assert!(css.contains(".opponent-eliminated"));
+    }
+}

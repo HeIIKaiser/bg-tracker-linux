@@ -227,6 +227,103 @@ When Hearthstone restarts, the log watcher would find the old game and report it
 
 ---
 
+## Active Issues (Opponent Board Screenshot Feature)
+
+### 10. Hero Picker and Opponent List Panel Overlap
+**Status:** Open  
+**Priority:** MEDIUM  
+**Discovered:** Feb 15 2026  
+**Description:** At game start, the Hero Picker panel and Opponent List panel both appear in the same area (top-left of the overlay).
+
+**Observed Behavior:**
+- Hero picker appears at top-left during hero selection
+- Opponent list also defaults to top-left position
+- Both panels overlap, making the UI confusing
+
+**Proposed Solutions:**
+1. Position opponent list on the right side of the screen
+2. Hide opponent list during hero selection phase
+3. Use different anchor positions for each panel
+
+**Files Affected:**
+- `src/ui/panels/opponent_list.rs` - OpponentListWindow positioning
+
+---
+
+### 11. Screenshots Captured but Popup Shows "No Screenshot Available"
+**Status:** Open - CRITICAL  
+**Priority:** HIGH  
+**Discovered:** Feb 15 2026  
+**Description:** Screenshots are being saved to `/tmp/bg_screenshots_*` folders during combat, but when hovering over opponents in the list, the popup displays "No screenshot available" instead of the captured image.
+
+**Observed Behavior:**
+- Combat phase triggers screenshot capture (verified by files in /tmp)
+- Popup appears correctly when hovering over opponent list
+- Popup shows placeholder text instead of actual screenshot
+- Screenshot files exist on disk
+
+**Likely Causes:**
+1. Path mismatch between `ScreenshotStorage.get_opponent_board_path()` and popup's image loading
+2. Player ID used for storage doesn't match player ID used for lookup
+3. Image loading in popup is failing silently
+
+**Investigation Steps:**
+1. Check if `player_id` is consistent between capture and lookup
+2. Verify `get_opponent_board_path()` returns correct path
+3. Add logging to trace the screenshot path lookup
+
+**Files Affected:**
+- `src/services/screen_capture.rs` - ScreenshotStorage
+- `src/ui/panels/opponent_board_popup.rs` - Image loading
+- `src/main.rs` - Screenshot capture and popup show logic
+
+---
+
+### 12. New Temp Folder Created on Each Restart
+**Status:** Open  
+**Priority:** LOW  
+**Discovered:** Feb 15 2026  
+**Description:** `ScreenshotStorage` creates a new temporary folder each time the tracker starts, meaning screenshots cannot be recovered after a crash or restart.
+
+**Current Behavior:**
+- Each tracker start creates `/tmp/bg_screenshots_<timestamp>/`
+- Previous screenshots are not accessible
+- If tracker crashes mid-game, board history is lost
+
+**Proposed Solutions:**
+1. Use a consistent folder per game (based on game ID from log)
+2. Check for existing screenshots on startup
+3. Implement persistent storage outside /tmp
+4. Add cleanup on normal game end, preserve on crash
+
+**Files Affected:**
+- `src/services/screen_capture.rs` - ScreenshotStorage::new()
+
+---
+
+### 13. Overlay Vanished After Some Time
+**Status:** Open - Needs Investigation  
+**Priority:** MEDIUM  
+**Discovered:** Feb 15 2026  
+**Description:** During testing, the overlay (including turn counter and opponent list) vanished after some time of gameplay. The trigger is unclear.
+
+**Possible Causes:**
+1. gtk4-layer-shell surface was destroyed by compositor
+2. Window geometry update caused recreation failure
+3. An unhandled error caused overlay manager to fail
+4. Game state change (phase transition?) triggered unexpected hide
+
+**Investigation Steps:**
+1. Check `logs/tracker.log` for errors around the time of disappearance
+2. Add more defensive logging in overlay show/hide code
+3. Monitor for pattern (does it happen at specific game events?)
+
+**Files Affected:**
+- `src/ui/overlay.rs` - OverlayManager
+- `src/main.rs` - Overlay show/hide logic
+
+---
+
 ## Blocked Items
 
 *(None currently)*

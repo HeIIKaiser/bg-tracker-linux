@@ -173,14 +173,25 @@ impl OpponentBoardPopup {
         // Position the popup using layer-shell margins
         self.update_position(x, y);
 
-        // Show the window
-        self.window.set_visible(true);
+        // Show the window using present() - avoid set_visible() due to gtk4-layer-shell issues
+        // See: https://github.com/wmww/gtk4-layer-shell/issues/23
+        info!(
+            "Popup window presenting (was_visible={}, realized={})",
+            self.window.is_visible(),
+            self.window.is_realized()
+        );
         self.window.present();
+        info!(
+            "Popup window after present (visible={}, realized={})",
+            self.window.is_visible(),
+            self.window.is_realized()
+        );
     }
 
     /// Hides the popup.
     pub fn hide(&self) {
         debug!("Hiding opponent board popup");
+        // Use set_visible(false) for hiding - this should work even with layer-shell
         self.window.set_visible(false);
     }
 
@@ -242,8 +253,8 @@ impl OpponentBoardPopup {
 
         // Find the monitor that contains this point
         for i in 0..n_monitors {
-            if let Some(item) = monitors.item(i) {
-                if let Ok(monitor) = item.downcast::<gdk4::Monitor>() {
+            if let Some(item) = monitors.item(i)
+                && let Ok(monitor) = item.downcast::<gdk4::Monitor>() {
                     let mon_geom = monitor.geometry();
 
                     // Check if the point is within this monitor
@@ -263,7 +274,6 @@ impl OpponentBoardPopup {
                         return (Some(monitor), rel_x, rel_y);
                     }
                 }
-            }
         }
 
         warn!(
