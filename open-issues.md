@@ -276,7 +276,38 @@ Player ID mismatch between screenshot capture and opponent list lookup:
 - `src/main.rs` - Screenshot update call, PLAYER_ID handling
 - `src/ui/panels/opponent_list.rs` - Preserve screenshot paths during updates
 
-**Verification:** Pending user testing
+**Verification:** User confirmed screenshots now display correctly when hovering over opponents.
+
+---
+
+### ~~15. Opponent List Shows Duplicate Entries~~ (RESOLVED)
+**Status:** FIXED ✓  
+**Priority:** HIGH  
+**Discovered:** Feb 15 2026  
+**Fixed:** Feb 15 2026  
+**Description:** The opponent list showed duplicate entries - the same player appearing multiple times (e.g., "Reno Jackson" at positions #1, #8, #11). Up to 16 entries were displayed when there should be max 7.
+
+**Root Cause:**
+Player data comes from two different sources that weren't being properly merged:
+1. `LogEvent::Player` - creates entries with `player_number` 1-10 but NO `hero_entity_id`
+2. `PlayerLeaderboardPlace` tag - creates entries WITH `hero_entity_id` but initially wrong `player_number` (set to entity_id like 152, 182)
+
+When `PLAYER_ID` tag arrives later, it fixes the second entry's `player_number` to the correct 1-8 value, but now there are TWO separate `BgPlayer` entries with the same `player_number`.
+
+The initial fix attempted to merge by `player_number` in `add_player()`, but this didn't work because the entries were created with different player numbers initially.
+
+**Fixes Applied:**
+1. Rewrote `add_player()` to merge by `hero_entity_id` first (most reliable identifier), then by valid `player_number` (1-8)
+2. Added `merge_player()` helper that prefers valid player_number (1-8) over entity_id-based numbers
+3. Modified `opponent_player_numbers_by_leaderboard()` to deduplicate at query time using HashMap, keeping entries with `hero_entity_id` set
+4. Added `opponent_names()` method for deduplicated player name lookup
+5. Updated main.rs to use `opponent_names()` instead of iterating all players
+
+**Files Modified:**
+- `src/core/game_state.rs` - Rewrote `add_player()`, added `merge_player()`, `opponent_names()`, updated `opponent_player_numbers_by_leaderboard()`
+- `src/main.rs` - Use `opponent_names()` for deduplicated names
+
+**Verification:** User confirmed opponent list now shows max 7 unique entries with no duplicates.
 
 ---
 

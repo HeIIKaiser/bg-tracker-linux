@@ -17,3 +17,4 @@
     - For pushing you want to use gh-cli 
     - You only want to push changes inside ./battlegrounds-tracker/
 - You must use openspec (./openspec/) framework to implement features
+- You don't need to do a release build unless being told so. The user usually runs the last version by running `cargo run`

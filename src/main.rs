@@ -990,10 +990,8 @@ fn handle_event(
                     );
                     
                     if opponents_with_positions.len() >= 2 {
-                        let mut player_names = std::collections::HashMap::new();
-                        for p in state.players() {
-                            player_names.insert(p.player_number, p.name.clone());
-                        }
+                        // Use deduplicated opponent data
+                        let player_names = state.opponent_names();
                         let player_numbers = state.opponent_player_numbers_by_leaderboard();
                         
                         info!(

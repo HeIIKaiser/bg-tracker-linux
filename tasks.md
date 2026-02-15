@@ -16,6 +16,19 @@
 - Fix 4: Extract and use PLAYER_ID tag in FullEntity when creating placeholder players
 - Now screenshots can be properly matched when hovering over opponents
 
+**Issue #15: Opponent List Shows Duplicate Entries (FIXED)**
+- Root cause: Player data from multiple sources wasn't being properly merged
+  - `LogEvent::Player` creates entries with `player_number` 1-10 but NO `hero_entity_id`
+  - `PlayerLeaderboardPlace` tag creates entries WITH `hero_entity_id` but initially
+    wrong `player_number` (set to entity_id like 152, 182)
+  - When `PLAYER_ID` tag arrives later, it fixes the player_number, but now TWO entries exist
+- Fix 1: Rewrote `add_player()` to merge by `hero_entity_id` first, then by valid `player_number` (1-8)
+- Fix 2: Added `merge_player()` helper that prefers valid player_number over entity_id-based numbers
+- Fix 3: Modified `opponent_player_numbers_by_leaderboard()` to deduplicate at query time using HashMap
+- Fix 4: Added `opponent_names()` method for deduplicated player name lookup
+- Fix 5: Updated main.rs to use `opponent_names()` instead of iterating all players
+- Code review: Applied rust-skills optimizations (entry API, with_capacity for HashMap)
+
 **Issue #10: Hero Picker and Opponent List Panel Overlap (FIXED)**
 - Moved opponent list from left side to right side of screen
 - Changed layer-shell anchors from `Left` to `Right` in `OpponentListWindow`
@@ -31,9 +44,10 @@
   phase is `GameOver`, game is still active and overlay re-shows
 
 **Files Modified:**
-- `src/ui/panels/opponent_list.rs`
-- `src/ui/panels/opponent_board_popup.rs`
-- `src/main.rs`
+- `src/core/game_state.rs` - Rewrote `add_player()`, added `merge_player()`, `opponent_names()`, optimized `opponent_player_numbers_by_leaderboard()`
+- `src/ui/panels/opponent_list.rs` - Preserve screenshot paths, right-side positioning
+- `src/ui/panels/opponent_board_popup.rs` - Popup sizing
+- `src/main.rs` - PLAYER_ID handling, use `opponent_names()` for deduplicated names
 
 ## Phase 1: Foundation (Log parsing + basic game state)
 

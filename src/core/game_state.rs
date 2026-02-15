@@ -266,9 +266,89 @@ impl GameState {
         &self.players
     }
 
-    /// Adds a player to the game.
+    /// Adds a player to the game, or merges with an existing player.
+    ///
+    /// Deduplication is done in this priority order:
+    /// 1. By `hero_entity_id` - this is the most reliable identifier since each hero entity
+    ///    is unique in a game. This handles the case where a player is first created with
+    ///    `player_number = entity_id` and later updated with the correct player_number.
+    /// 2. By `player_number` (1-8) - for players created from LogEvent::Player before
+    ///    their hero entity is known.
+    ///
+    /// When merging, we always prefer:
+    /// - The actual player_number (1-8) over entity_id-based player numbers (>8)
+    /// - Non-empty names over "Player N" placeholders
+    /// - Non-zero values over zero/default values
     pub fn add_player(&mut self, player: BgPlayer) {
+        // First, try to find existing player by hero_entity_id (most reliable)
+        if let Some(hero_eid) = player.hero_entity_id
+            && let Some(existing) = self
+                .players
+                .iter_mut()
+                .find(|p| p.hero_entity_id == Some(hero_eid))
+            {
+                Self::merge_player(existing, &player);
+                return;
+            }
+
+        // Second, try to find existing player by player_number (1-8 only, not entity IDs)
+        // A valid player_number is 1-8 in Battlegrounds
+        let is_valid_player_number = player.player_number >= 1 && player.player_number <= 8;
+        if is_valid_player_number
+            && let Some(existing) = self
+                .players
+                .iter_mut()
+                .find(|p| p.player_number == player.player_number)
+            {
+                Self::merge_player(existing, &player);
+                return;
+            }
+
+        // No existing player found - add new one
         self.players.push(player);
+    }
+
+    /// Merges new player data into existing player, preferring non-default values.
+    fn merge_player(existing: &mut BgPlayer, new: &BgPlayer) {
+        // Prefer valid entity_id
+        if new.entity_id != 0 && existing.entity_id == 0 {
+            existing.entity_id = new.entity_id;
+        }
+
+        // Prefer valid player_number (1-8) over entity_id-based numbers (>8)
+        let new_is_valid = new.player_number >= 1 && new.player_number <= 8;
+        let existing_is_valid = existing.player_number >= 1 && existing.player_number <= 8;
+        if new_is_valid && !existing_is_valid {
+            existing.player_number = new.player_number;
+        }
+
+        // Prefer hero_entity_id if not already set
+        if new.hero_entity_id.is_some() && existing.hero_entity_id.is_none() {
+            existing.hero_entity_id = new.hero_entity_id;
+        }
+
+        // Prefer hero_card_id if not already set
+        if new.hero_card_id.is_some() && existing.hero_card_id.is_none() {
+            existing.hero_card_id.clone_from(&new.hero_card_id);
+        }
+
+        // Prefer real names over "Player N" placeholders
+        if !new.name.is_empty()
+            && !new.name.starts_with("Player ")
+            && existing.name.starts_with("Player ")
+        {
+            existing.name.clone_from(&new.name);
+        }
+
+        // Prefer non-zero leaderboard place
+        if new.leaderboard_place > 0 {
+            existing.leaderboard_place = new.leaderboard_place;
+        }
+
+        // Propagate is_local flag
+        if new.is_local {
+            existing.is_local = true;
+        }
     }
 
     /// Returns a mutable reference to a player by entity ID.
@@ -309,18 +389,79 @@ impl GameState {
 
     /// Returns the player numbers of all opponents (excluding local player), sorted by leaderboard position.
     /// Used to determine which portraits correspond to which player numbers for hover detection.
+    ///
+    /// Only returns players with valid player numbers (1-8). Players that still have
+    /// entity_id-based player numbers (>8) are excluded until their proper player_number is set.
+    ///
+    /// When multiple players have the same player_number (can happen due to data from different
+    /// sources not being fully merged), we keep only the one with a `hero_entity_id` set
+    /// (the more complete entry from PlayerLeaderboardPlace events).
     #[must_use]
     pub fn opponent_player_numbers_by_leaderboard(&self) -> Vec<i32> {
-        let mut opponents: Vec<_> = self
-            .players
-            .iter()
-            .filter(|p| !p.is_local && p.player_number > 0)
-            .collect();
+        use std::collections::HashMap;
+
+        // Collect best candidate for each player_number (max 8 players)
+        // Prefer entries with hero_entity_id set (more complete data)
+        let mut best_by_number: HashMap<i32, &BgPlayer> = HashMap::with_capacity(8);
+
+        for player in &self.players {
+            // Skip local player and invalid player numbers
+            if player.is_local || player.player_number < 1 || player.player_number > 8 {
+                continue;
+            }
+
+            // Use entry API to avoid double lookup
+            best_by_number
+                .entry(player.player_number)
+                .and_modify(|existing| {
+                    // Replace if new has hero_entity_id and existing doesn't
+                    if player.hero_entity_id.is_some() && existing.hero_entity_id.is_none() {
+                        *existing = player;
+                    }
+                })
+                .or_insert(player);
+        }
 
         // Sort by leaderboard place (1 = first place, 8 = last)
+        let mut opponents: Vec<_> = best_by_number.values().collect();
         opponents.sort_by_key(|p| p.leaderboard_place);
 
         opponents.into_iter().map(|p| p.player_number).collect()
+    }
+
+    /// Returns a map of player_number -> name for all opponents (excluding local player).
+    ///
+    /// This is deduplicated: when multiple players have the same player_number,
+    /// we use the name from the entry with hero_entity_id set (more complete data).
+    #[must_use]
+    pub fn opponent_names(&self) -> std::collections::HashMap<i32, String> {
+        use std::collections::HashMap;
+
+        // Max 8 players, so preallocate
+        let mut best_by_number: HashMap<i32, &BgPlayer> = HashMap::with_capacity(8);
+
+        for player in &self.players {
+            // Skip local player and invalid player numbers
+            if player.is_local || player.player_number < 1 || player.player_number > 8 {
+                continue;
+            }
+
+            // Use entry API to avoid double lookup
+            best_by_number
+                .entry(player.player_number)
+                .and_modify(|existing| {
+                    // Replace if new has hero_entity_id and existing doesn't
+                    if player.hero_entity_id.is_some() && existing.hero_entity_id.is_none() {
+                        *existing = player;
+                    }
+                })
+                .or_insert(player);
+        }
+
+        best_by_number
+            .into_iter()
+            .map(|(num, p)| (num, p.name.clone()))
+            .collect()
     }
 
     /// Resets the game state for a new game.
