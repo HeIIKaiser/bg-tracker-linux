@@ -238,9 +238,11 @@ fn main() -> glib::ExitCode {
             let mut bg_active = false;
 
             // Screenshot capture infrastructure for opponent board tracking
-            let screen_capture = ScreenCapture::new();
-            let mut screenshot_storage: Option<ScreenshotStorage> = None;
-            let mut current_geometry: Option<battlegrounds_tracker::services::x11_geometry::WindowGeometry> = None;
+            // Using Rc<RefCell<>> to allow delayed captures via glib::timeout
+            use std::cell::RefCell;
+            use std::rc::Rc;
+            let screenshot_storage: Rc<RefCell<Option<ScreenshotStorage>>> = Rc::new(RefCell::new(None));
+            let current_geometry: Rc<RefCell<Option<battlegrounds_tracker::services::x11_geometry::WindowGeometry>>> = Rc::new(RefCell::new(None));
 
             while let Ok(message) = rx_clone.recv().await {
                 debug!("UI received message: {:?}", message);
@@ -272,13 +274,13 @@ fn main() -> glib::ExitCode {
                         // Always update geometry (even when hidden) so it's ready when we show
                         handler_overlay.update_geometry(Some(*geometry));
                         // Track geometry for screenshot capture
-                        current_geometry = Some(*geometry);
+                        *current_geometry.borrow_mut() = Some(*geometry);
                     }
                     UiMessage::GeometryLost => {
                         debug!("Hearthstone window geometry lost");
                         // Fall back to full-screen mode when geometry is unavailable
                         handler_overlay.update_geometry(None);
-                        current_geometry = None;
+                        *current_geometry.borrow_mut() = None;
                     }
                     UiMessage::HeroChoicesAvailable { choices } => {
                         info!("UI: Hero choices available ({} heroes)", choices.len());
@@ -337,11 +339,11 @@ fn main() -> glib::ExitCode {
                         match ScreenshotStorage::new(&game_id) {
                             Ok(storage) => {
                                 info!("Screenshot storage initialized: {}", storage.game_dir().display());
-                                screenshot_storage = Some(storage);
+                                *screenshot_storage.borrow_mut() = Some(storage);
                             }
                             Err(e) => {
                                 warn!("Failed to create screenshot storage: {}", e);
-                                screenshot_storage = None;
+                                *screenshot_storage.borrow_mut() = None;
                             }
                         }
                     }
@@ -350,9 +352,9 @@ fn main() -> glib::ExitCode {
                         bg_active = false;
                         handler_overlay.hide();
                         // Clean up screenshot storage (Drop will remove temp files)
-                        if screenshot_storage.is_some() {
+                        if screenshot_storage.borrow().is_some() {
                             info!("Cleaning up screenshot storage");
-                            screenshot_storage = None;
+                            *screenshot_storage.borrow_mut() = None;
                         }
                     }
                     UiMessage::CatchupComplete { turn, is_game_active } => {
@@ -367,12 +369,12 @@ fn main() -> glib::ExitCode {
                                 handler_overlay.show();
                             }
                             // Initialize screenshot storage for mid-game catchup
-                            if screenshot_storage.is_none() {
+                            if screenshot_storage.borrow().is_none() {
                                 let game_id = ScreenshotStorage::generate_game_id();
                                 match ScreenshotStorage::new(&game_id) {
                                     Ok(storage) => {
                                         info!("Screenshot storage initialized (catchup): {}", storage.game_dir().display());
-                                        screenshot_storage = Some(storage);
+                                        *screenshot_storage.borrow_mut() = Some(storage);
                                     }
                                     Err(e) => {
                                         warn!("Failed to create screenshot storage: {}", e);
@@ -383,41 +385,59 @@ fn main() -> glib::ExitCode {
                         // If not game_active, overlay stays hidden
                     }
                     UiMessage::CaptureOpponentBoard { player_id, turn } => {
-                        // Capture screenshot of opponent's board at combat start
-                        if let (Some(storage), Some(geometry)) = (&mut screenshot_storage, &current_geometry) {
-                            let region = BoardRegion::calculate_opponent_board_region(
-                                geometry.x,
-                                geometry.y,
-                                geometry.width,
-                                geometry.height,
-                            );
-                            info!(
-                                "Capturing opponent {} board: region ({},{}) {}x{}",
-                                player_id, region.x, region.y, region.width, region.height
-                            );
-                            match screen_capture.capture_region(&region) {
-                                Ok(image) => {
-                                    match storage.save_opponent_board(*player_id, &image, *turn) {
-                                        Ok(path) => {
-                                            info!("Saved opponent {} screenshot to {}", player_id, path.display());
+                        // Capture screenshot of opponent's board after a delay
+                        // The delay allows the combat animation to settle and show the opponent's board
+                        let storage_clone = Rc::clone(&screenshot_storage);
+                        let geometry_clone = Rc::clone(&current_geometry);
+                        let player_id = *player_id;
+                        let turn = *turn;
+                        
+                        info!("Scheduling screenshot capture for opponent {} in 1.5 seconds", player_id);
+                        
+                        glib::timeout_add_local_once(
+                            std::time::Duration::from_millis(1500),
+                            move || {
+                                let geometry_guard = geometry_clone.borrow();
+                                let mut storage_guard = storage_clone.borrow_mut();
+                                
+                                if let (Some(storage), Some(geometry)) = (storage_guard.as_mut(), geometry_guard.as_ref()) {
+                                    let region = BoardRegion::calculate_opponent_board_region(
+                                        geometry.x,
+                                        geometry.y,
+                                        geometry.width,
+                                        geometry.height,
+                                    );
+                                    info!(
+                                        "Capturing opponent {} board: region ({},{}) {}x{}",
+                                        player_id, region.x, region.y, region.width, region.height
+                                    );
+                                    
+                                    let screen_capture = ScreenCapture::new();
+                                    match screen_capture.capture_region(&region) {
+                                        Ok(image) => {
+                                            match storage.save_opponent_board(player_id, &image, turn) {
+                                                Ok(path) => {
+                                                    info!("Saved opponent {} screenshot to {}", player_id, path.display());
+                                                }
+                                                Err(e) => {
+                                                    warn!("Failed to save opponent {} screenshot: {}", player_id, e);
+                                                }
+                                            }
                                         }
                                         Err(e) => {
-                                            warn!("Failed to save opponent {} screenshot: {}", player_id, e);
+                                            warn!("Failed to capture opponent {} board: {}", player_id, e);
                                         }
                                     }
+                                } else {
+                                    if storage_guard.is_none() {
+                                        warn!("Screenshot capture requested but storage not initialized");
+                                    }
+                                    if geometry_guard.is_none() {
+                                        warn!("Screenshot capture requested but window geometry unknown");
+                                    }
                                 }
-                                Err(e) => {
-                                    warn!("Failed to capture opponent {} board: {}", player_id, e);
-                                }
                             }
-                        } else {
-                            if screenshot_storage.is_none() {
-                                warn!("Screenshot capture requested but storage not initialized");
-                            }
-                            if current_geometry.is_none() {
-                                warn!("Screenshot capture requested but window geometry unknown");
-                            }
-                        }
+                        );
                     }
                     _ => {}
                 }
