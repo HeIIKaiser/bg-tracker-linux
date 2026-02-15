@@ -800,8 +800,8 @@ fn handle_event(
 
                         // Trigger opponent board screenshot capture if we know the opponent
                         if let Some(opponent_id) = state.next_opponent_id() {
-                            let turn =
-                                u32::try_from(state.bg_turn()).unwrap_or(0);
+                            let turn = u32::try_from(state.bg_turn())
+                                .expect("bg_turn should never be negative");
                             info!(
                                 "Triggering screenshot capture for opponent {} (turn {})",
                                 opponent_id, turn
