@@ -433,6 +433,7 @@ fn main() -> glib::ExitCode {
                         // The delay allows the combat animation to settle and show the opponent's board
                         let storage_clone = Rc::clone(&screenshot_storage);
                         let geometry_clone = Rc::clone(&current_geometry);
+                        let opponent_list_clone = Rc::clone(&opponent_list);
                         let player_id = *player_id;
                         let turn = *turn;
                         
@@ -462,6 +463,8 @@ fn main() -> glib::ExitCode {
                                             match storage.save_opponent_board(player_id, &image, turn) {
                                                 Ok(path) => {
                                                     info!("Saved opponent {} screenshot to {}", player_id, path.display());
+                                                    // Update the opponent list so hover shows the screenshot
+                                                    opponent_list_clone.update_screenshot(player_id, path, turn);
                                                 }
                                                 Err(e) => {
                                                     warn!("Failed to save opponent {} screenshot: {}", player_id, e);
@@ -825,7 +828,8 @@ fn handle_event(
                 | GameTag::Damage
                 | GameTag::Armor
                 | GameTag::PlayerLeaderboardPlace
-                | GameTag::NextOpponentPlayerId => {
+                | GameTag::NextOpponentPlayerId
+                | GameTag::PlayerId => {
                     info!("[TAG] entity={} {:?}={}", entity_id, tag, value);
                 }
                 GameTag::Unknown(id) => {
@@ -1091,6 +1095,26 @@ fn handle_event(
                         state.clear_next_opponent_id();
                     }
                 }
+                GameTag::PlayerId => {
+                    // PLAYER_ID tag is set on hero entities in Battlegrounds.
+                    // This maps the hero entity to its actual player number (1-8).
+                    // We use this to fix the player_number on opponents so screenshots
+                    // can be properly matched when hovering.
+                    if value > 0 && value <= 8 {
+                        // Find the player that has this entity as their hero
+                        if let Some(player) = state.player_by_hero_entity_mut(entity_id) {
+                            let old_number = player.player_number;
+                            // Only update if the player_number was set incorrectly (using entity_id)
+                            if old_number != value {
+                                info!(
+                                    "Fixing player_number for {} (hero_entity={}): {} -> {}",
+                                    player.name, entity_id, old_number, value
+                                );
+                                player.player_number = value;
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -1137,6 +1161,12 @@ fn handle_event(
                 .iter()
                 .find(|(tag, _)| *tag == GameTag::Zone)
                 .map(|(_, value)| *value);
+            
+            // Extract PLAYER_ID if present - this is the actual player number (1-8) for this hero
+            let player_id_tag = tags
+                .iter()
+                .find(|(tag, _)| *tag == GameTag::PlayerId)
+                .map(|(_, value)| *value);
 
             // Now we can safely borrow entity mutably
             let entity = state.entities_mut().get_or_create(entity_id);
@@ -1153,11 +1183,17 @@ fn handle_event(
                 // Only link heroes that are in PLAY zone (zone == 1)
                 // During hero selection, heroes may not be in PLAY yet
                 let in_play = zone == Some(1);
+                
+                // Prefer PLAYER_ID tag for the actual player number, fall back to controller
+                // PLAYER_ID is the real 1-8 player number used by NextOpponentPlayerId
+                let actual_player_number = player_id_tag
+                    .filter(|&id| id > 0 && id <= 8)
+                    .unwrap_or(controller_id);
 
                 if in_play {
-                    // Find the player with matching player_number (controller_id = player number 1-8)
-                    // In BG, controller_id corresponds to player_number, not entity_id
-                    if let Some(player) = state.player_by_number_mut(controller_id) {
+                    // Find the player with matching player_number
+                    // In BG, actual_player_number corresponds to player_number, not entity_id
+                    if let Some(player) = state.player_by_number_mut(actual_player_number) {
                         player.hero_entity_id = Some(entity_id);
                         player.hero_card_id = card_id.clone();
                         info!(
@@ -1171,21 +1207,21 @@ fn handle_event(
                         // Player not created yet - this can happen if heroes appear before Player events
                         // Create a placeholder player for this controller
                         debug!(
-                            "Hero {} (id={}) has controller {} but no player exists yet, creating placeholder",
+                            "Hero {} (id={}) has player_id {} but no player exists yet, creating placeholder",
                             card_id.as_deref().unwrap_or("unknown"),
                             entity_id,
-                            controller_id
+                            actual_player_number
                         );
                         
                         // Resolve card ID to hero name using CardDatabase, fallback to player number
                         let hero_name = card_id
                             .as_ref()
                             .and_then(|cid| card_db.hero_name(cid).map(String::from))
-                            .unwrap_or_else(|| format!("Player {}", controller_id));
+                            .unwrap_or_else(|| format!("Player {}", actual_player_number));
                         
                         let player = BgPlayer {
                             entity_id: 0, // Unknown entity_id
-                            player_number: controller_id,
+                            player_number: actual_player_number,
                             hero_entity_id: Some(entity_id),
                             hero_card_id: card_id.clone(),
                             name: hero_name,

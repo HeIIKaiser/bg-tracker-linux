@@ -6,6 +6,16 @@
 
 ### Recent Bug Fixes (Feb 15 2026)
 
+**Issue #11: Screenshots Captured but Popup Shows "No Screenshot Available" (FIXED)**
+- Root cause: Player ID mismatch between screenshot capture and opponent list
+- Screenshots used `NextOpponentPlayerId` (1-8 player numbers)
+- Opponent list used hero entity IDs (like 218, 125, 110) as `player_number`
+- Fix 1: Added `opponent_list.update_screenshot()` call after screenshot save (main.rs:467)
+- Fix 2: Modified `update_opponents()` to preserve screenshot paths (opponent_list.rs:170-200)
+- Fix 3: Added `GameTag::PlayerId` handler to map hero entities to real player numbers (1-8)
+- Fix 4: Extract and use PLAYER_ID tag in FullEntity when creating placeholder players
+- Now screenshots can be properly matched when hovering over opponents
+
 **Issue #10: Hero Picker and Opponent List Panel Overlap (FIXED)**
 - Moved opponent list from left side to right side of screen
 - Changed layer-shell anchors from `Left` to `Right` in `OpponentListWindow`

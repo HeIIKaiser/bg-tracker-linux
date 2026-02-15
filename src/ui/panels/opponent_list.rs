@@ -167,20 +167,41 @@ impl OpponentListWindow {
     /// Update the opponent list.
     ///
     /// Called when opponent data changes (leaderboard updates, eliminations, etc.).
+    /// Preserves existing screenshot paths that were set via `update_screenshot()`.
     pub fn update_opponents(&self, opponents: Vec<OpponentInfo>) {
         info!("Updating opponent list with {} opponents", opponents.len());
 
-        // Update stored opponents
-        {
+        // Update stored opponents, preserving existing screenshot data
+        let updated_opponents: Vec<OpponentInfo> = {
             let mut stored = self.opponents.borrow_mut();
+            
+            // Build updated list, preserving screenshot paths from existing entries
+            let updated: Vec<OpponentInfo> = opponents
+                .into_iter()
+                .map(|mut opp| {
+                    // If we already have screenshot data for this player, preserve it
+                    if let Some(existing) = stored.get(&opp.player_number)
+                        && opp.screenshot_path.is_none()
+                        && existing.screenshot_path.is_some()
+                    {
+                        opp.screenshot_path = existing.screenshot_path.clone();
+                        opp.screenshot_turn = existing.screenshot_turn;
+                    }
+                    opp
+                })
+                .collect();
+            
+            // Replace stored opponents with updated list
             stored.clear();
-            for opp in &opponents {
+            for opp in &updated {
                 stored.insert(opp.player_number, opp.clone());
             }
-        }
+            
+            updated
+        };
 
         // Rebuild the UI list
-        self.rebuild_list(&opponents);
+        self.rebuild_list(&updated_opponents);
     }
 
     /// Update screenshot info for a specific opponent.

@@ -252,32 +252,31 @@ Both panels were positioned on the left side of the screen with overlapping anch
 
 ---
 
-### 11. Screenshots Captured but Popup Shows "No Screenshot Available"
-**Status:** Open - CRITICAL  
+### ~~11. Screenshots Captured but Popup Shows "No Screenshot Available"~~ (RESOLVED)
+**Status:** FIXED ✓  
 **Priority:** HIGH  
 **Discovered:** Feb 15 2026  
+**Fixed:** Feb 15 2026  
 **Description:** Screenshots are being saved to `/tmp/bg_screenshots_*` folders during combat, but when hovering over opponents in the list, the popup displays "No screenshot available" instead of the captured image.
 
-**Observed Behavior:**
-- Combat phase triggers screenshot capture (verified by files in /tmp)
-- Popup appears correctly when hovering over opponent list
-- Popup shows placeholder text instead of actual screenshot
-- Screenshot files exist on disk
+**Root Cause:**
+Player ID mismatch between screenshot capture and opponent list lookup:
+- Screenshots were captured using `NextOpponentPlayerId` which returns values 1-8 (actual player numbers)
+- Opponent list was using hero entity IDs (like 218, 125, 110) as `player_number`
+- The code incorrectly set `player_number = entity_id` for opponents created from `PlayerLeaderboardPlace` tag
+- Hero entities have a `PLAYER_ID` tag that contains the actual player number (1-8)
 
-**Likely Causes:**
-1. Path mismatch between `ScreenshotStorage.get_opponent_board_path()` and popup's image loading
-2. Player ID used for storage doesn't match player ID used for lookup
-3. Image loading in popup is failing silently
+**Fixes Applied:**
+1. Added `opponent_list.update_screenshot()` call after screenshot save (main.rs:467)
+2. Modified `update_opponents()` to preserve screenshot paths when updating (opponent_list.rs:170-200)
+3. Added handler for `GameTag::PlayerId` in TagChange to fix player_number mapping (main.rs:1098-1116)
+4. Extract and use PLAYER_ID tag in FullEntity when creating placeholder players (main.rs:1165-1170, 1187-1192)
 
-**Investigation Steps:**
-1. Check if `player_id` is consistent between capture and lookup
-2. Verify `get_opponent_board_path()` returns correct path
-3. Add logging to trace the screenshot path lookup
+**Files Modified:**
+- `src/main.rs` - Screenshot update call, PLAYER_ID handling
+- `src/ui/panels/opponent_list.rs` - Preserve screenshot paths during updates
 
-**Files Affected:**
-- `src/services/screen_capture.rs` - ScreenshotStorage
-- `src/ui/panels/opponent_board_popup.rs` - Image loading
-- `src/main.rs` - Screenshot capture and popup show logic
+**Verification:** Pending user testing
 
 ---
 
