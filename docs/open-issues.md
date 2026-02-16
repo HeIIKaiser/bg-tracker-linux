@@ -6,31 +6,6 @@ Tracking bugs and issues requiring investigation for the Battlegrounds Tracker L
 
 ## Active Bugs
 
-### 16. Hero Names Not Resolving Correctly - "Player X" Issue
-**Status:** Open  
-**Priority:** MEDIUM  
-**Discovered:** Feb 16 2026  
-**Description:** Sometimes hero names in the opponent list are not resolved correctly and display as "Player X" (where X is a number between 1 and 15). In one particularly bad game, only "Player 9" was shown in the entire opponent list, making it impossible to identify who was played against.
-
-**Observed Behavior:**
-- Almost every game has at least one hero showing as "Player X" instead of actual hero name
-- Numbers observed range from 1 to 15 (higher than the 8 players in a BG match)
-- In worst case, ALL opponents showed as "Player X" variants
-- User cannot identify their opponents, degrading the usefulness of the opponent list
-
-**Potential Root Causes to Investigate:**
-1. Hero entity creation timing vs name resolution
-2. Race condition between Player event and hero entity data
-3. Fallback to player_number when hero name lookup fails
-4. Player numbers > 8 suggest entity IDs might be leaking into display
-
-**Files to Investigate:**
-- `src/core/game_state.rs` - Player/opponent name resolution
-- `src/main.rs` - Player event handling
-- `src/ui/panels/opponent_list.rs` - Display logic
-
----
-
 ### 3. Available Races Detection
 **Status:** Needs Design Decision  
 **Priority:** MEDIUM  
@@ -146,6 +121,25 @@ Added all STEP enum values to `parse_value()`, simplified turn logic.
 **Discovered:** Feb 15 2026  
 **Description:** Same player appearing multiple times in opponent list (up to 16 entries).
 **Root Cause:** Player data from two sources not being properly merged.
+
+---
+
+### ~~16. Hero Names Not Resolving Correctly - "Player X" Issue~~ (RESOLVED)
+**Status:** FIXED  
+**Priority:** MEDIUM  
+**Discovered:** Feb 16 2026  
+**Fixed:** Feb 16 2026  
+**Description:** Hero names in the opponent list showed as "Player X" (where X could be any internal ID like 7, 13, 15) instead of actual hero names like "Captain Hooktusk" or "Sir Finley Mrrgglton".
+
+**Root Cause:**
+- `LogEvent::Player` creates players with `name="Player {internal_id}"` as a placeholder
+- The internal player IDs in BG games can be any number (7, 13, 15, etc.), not just 1-8
+- When heroes were linked to existing players, the name wasn't being updated from the placeholder
+- The `PLAYER_ID` tag fixes the player_number (e.g., 13→7) but didn't update the name
+
+**Fix Applied:**
+1. In `handle_full_entity()`: When linking a hero to an existing player, now checks if name is a "Player N" placeholder and updates it to the resolved hero name
+2. In `handle_player_id_tag()`: Added fallback that also resolves hero name if it's still a placeholder after fixing the player_number
 
 ---
 

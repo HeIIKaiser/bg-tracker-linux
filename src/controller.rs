@@ -292,7 +292,7 @@ impl GameController {
                 self.handle_leaderboard_place(entity_id, value, hero_name_resolver)
             }
             GameTag::NextOpponentPlayerId => self.handle_next_opponent(value),
-            GameTag::PlayerId => self.handle_player_id_tag(entity_id, value),
+            GameTag::PlayerId => self.handle_player_id_tag(entity_id, value, hero_name_resolver),
             GameTag::Damage => self.handle_damage_tag(entity_id, value),
             GameTag::Armor => self.handle_armor_tag(entity_id, value),
             _ => vec![]
@@ -489,7 +489,15 @@ impl GameController {
         vec![]
     }
     
-    fn handle_player_id_tag(&mut self, entity_id: EntityId, value: i32) -> Vec<StateChange> {
+    fn handle_player_id_tag<F>(
+        &mut self, 
+        entity_id: EntityId, 
+        value: i32,
+        hero_name_resolver: Option<&F>,
+    ) -> Vec<StateChange> 
+    where
+        F: Fn(&str) -> Option<String>,
+    {
         // PLAYER_ID tag maps hero entity to actual player number (1-8)
         if value > 0 && value <= 8
             && let Some(player) = self.state.player_by_hero_entity_mut(entity_id)
@@ -501,6 +509,18 @@ impl GameController {
                     player.name, entity_id, old_number, value
                 );
                 player.player_number = value;
+            }
+            
+            // Also fix name if it's still a placeholder
+            if player.name.starts_with("Player ")
+                && let Some(hero_card_id) = player.hero_card_id.clone()
+                && let Some(hero_name) = hero_name_resolver.and_then(|r| r(&hero_card_id))
+            {
+                info!(
+                    "Updated player name: {} -> {} (via PLAYER_ID tag)",
+                    player.name, hero_name
+                );
+                player.name = hero_name;
             }
         }
         vec![]
@@ -601,6 +621,20 @@ impl GameController {
                 if let Some(player) = self.state.player_by_number_mut(actual_player_number) {
                     player.hero_entity_id = Some(entity_id);
                     player.hero_card_id = card_id.clone();
+                    
+                    // Update player name to hero name if current name is a placeholder
+                    if player.name.starts_with("Player ")
+                        && let Some(hero_name) = card_id
+                            .as_ref()
+                            .and_then(|cid| hero_name_resolver.and_then(|r| r(cid)))
+                    {
+                        info!(
+                            "Updated player name: {} -> {} (hero_entity={})",
+                            player.name, hero_name, entity_id
+                        );
+                        player.name = hero_name;
+                    }
+                    
                     info!(
                         "Linked hero {} (id={}) to {} (player_number={})",
                         card_id.as_deref().unwrap_or("unknown"),
