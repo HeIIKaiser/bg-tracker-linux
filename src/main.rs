@@ -387,15 +387,20 @@ fn main() -> glib::ExitCode {
                             handler_overlay.show();
                         }
                         // Initialize screenshot storage for this game session using stable game_id
-                        match ScreenshotStorage::new(game_id) {
-                            Ok(storage) => {
-                                info!("Screenshot storage initialized: {}", storage.game_dir().display());
-                                *screenshot_storage.borrow_mut() = Some(storage);
+                        // Only create if not already initialized (e.g., from CatchupComplete or previous GameStarted)
+                        // This prevents GameOver recovery from replacing the correct storage with a fallback ID
+                        if screenshot_storage.borrow().is_none() {
+                            match ScreenshotStorage::new(game_id) {
+                                Ok(storage) => {
+                                    info!("Screenshot storage initialized: {}", storage.game_dir().display());
+                                    *screenshot_storage.borrow_mut() = Some(storage);
+                                }
+                                Err(e) => {
+                                    warn!("Failed to create screenshot storage: {}", e);
+                                }
                             }
-                            Err(e) => {
-                                warn!("Failed to create screenshot storage: {}", e);
-                                *screenshot_storage.borrow_mut() = None;
-                            }
+                        } else {
+                            debug!("Screenshot storage already initialized, skipping (game_id={})", game_id);
                         }
                     }
                     UiMessage::GameEnded => {
