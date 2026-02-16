@@ -412,10 +412,10 @@ fn main() -> glib::ExitCode {
                         opponent_list.hide();
                         opponent_list.clear();
                     }
-                    UiMessage::CatchupComplete { turn, is_game_active } => {
+                    UiMessage::CatchupComplete { turn, is_game_active, game_id } => {
                         info!(
-                            "Catchup complete: turn={}, game_active={}",
-                            turn, is_game_active
+                            "Catchup complete: turn={}, game_active={}, game_id={:?}",
+                            turn, is_game_active, game_id
                         );
                         if *is_game_active {
                             bg_active = true;
@@ -424,9 +424,10 @@ fn main() -> glib::ExitCode {
                                 handler_overlay.show();
                             }
                             // Initialize screenshot storage for mid-game catchup
+                            // Use provided game_id (from log timestamp) or generate new one
                             if screenshot_storage.borrow().is_none() {
-                                let game_id = ScreenshotStorage::generate_game_id();
-                                match ScreenshotStorage::new(&game_id) {
+                                let storage_game_id = game_id.clone().unwrap_or_else(ScreenshotStorage::generate_game_id);
+                                match ScreenshotStorage::new(&storage_game_id) {
                                     Ok(storage) => {
                                         info!("Screenshot storage initialized (catchup): {}", storage.game_dir().display());
                                         *screenshot_storage.borrow_mut() = Some(storage);
@@ -755,12 +756,16 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
                 controller.state().phase()
             );
             controller.set_catchup(false); // Switch to real-time mode
-            // Send CatchupComplete to UI with current state
+            // Send CatchupComplete to UI with current state and game_id for screenshot recovery
             let turn = u32::try_from(controller.state().bg_turn()).unwrap_or(0);
             let is_active = controller.state().phase().is_in_game();
+            // Take pending_game_id - it was captured during catchup when CREATE_GAME was parsed
+            let game_id = pending_game_id.take();
+            info!("CatchupComplete with game_id: {:?}", game_id);
             let _ = tx.send_blocking(UiMessage::CatchupComplete {
                 turn,
                 is_game_active: is_active,
+                game_id,
             });
             continue;
         }

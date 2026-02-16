@@ -54,6 +54,9 @@ pub enum UiMessage {
         turn: u32,
         /// Whether a game is currently active after catchup.
         is_game_active: bool,
+        /// Game ID for screenshot storage persistence (if game is active).
+        /// Derived from CREATE_GAME log timestamp during catchup.
+        game_id: Option<String>,
     },
     /// Hearthstone process started running.
     HearthstoneRunning,
@@ -189,6 +192,7 @@ impl GameViewModel {
             UiMessage::CatchupComplete {
                 turn,
                 is_game_active,
+                game_id: _,
             } => {
                 self.set_turn(*turn);
                 self.set_game_active(*is_game_active);
@@ -254,10 +258,12 @@ impl UiSender {
         &self,
         turn: u32,
         is_game_active: bool,
+        game_id: Option<String>,
     ) -> Result<(), async_channel::SendError<UiMessage>> {
         self.send(UiMessage::CatchupComplete {
             turn,
             is_game_active,
+            game_id,
         })
     }
 }
