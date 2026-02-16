@@ -8,6 +8,11 @@ use image::RgbaImage;
 use std::path::Path;
 use tracing::{debug, info};
 
+/// Helper function to determine if a year is a leap year.
+fn is_leap_year(year: u64) -> bool {
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+}
+
 /// Represents a region of the screen to capture.
 #[derive(Debug, Clone, Copy)]
 pub struct BoardRegion {
@@ -193,39 +198,80 @@ pub struct ScreenshotStorage {
 }
 
 impl ScreenshotStorage {
-    /// Creates a new screenshot storage for a game session.
+    /// Creates or recovers screenshot storage for a game session.
+    ///
+    /// If the directory already exists (from a previous tracker run), this will
+    /// recover any existing screenshots and populate the capture_turns map.
+    /// This enables screenshot persistence across tracker crashes/restarts.
     ///
     /// # Arguments
-    /// * `game_id` - A unique identifier for this game (e.g., timestamp or game ID from logs).
+    /// * `game_id` - A unique identifier for this game (derived from log timestamp for stability).
     ///
     /// # Returns
-    /// A new ScreenshotStorage, or an error if the directory cannot be created.
+    /// A ScreenshotStorage instance, either newly created or recovered with existing screenshots.
     ///
     /// # Errors
-    /// Returns an error if the temporary directory cannot be created.
+    /// Returns an error if the directory cannot be created or read.
     pub fn new(game_id: &str) -> Result<Self> {
         let base_dir = std::env::temp_dir()
             .join("battlegrounds-tracker")
             .join("screenshots");
         let game_dir = base_dir.join(game_id);
 
-        std::fs::create_dir_all(&game_dir).with_context(|| {
-            format!(
-                "Failed to create screenshot directory: {}",
-                game_dir.display()
-            )
-        })?;
+        let mut capture_turns = std::collections::HashMap::with_capacity(7);
 
-        info!("Created screenshot storage at {}", game_dir.display());
+        if game_dir.exists() {
+            // Recovery mode: folder exists from previous tracker run
+            info!("Recovering screenshot storage from {}", game_dir.display());
 
-        // Battlegrounds has 8 players, so pre-allocate for 7 opponents
+            // Scan for existing opponent_*.png files
+            if let Ok(entries) = std::fs::read_dir(&game_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if let Some(filename) = path.file_name().and_then(|n| n.to_str()) {
+                        // Parse opponent_<player_id>.png format
+                        if filename.starts_with("opponent_") && filename.ends_with(".png")
+                            && let Ok(player_id) = filename
+                                .strip_prefix("opponent_")
+                                .and_then(|s| s.strip_suffix(".png"))
+                                .unwrap_or("")
+                                .parse::<i32>()
+                        {
+                            // Use turn 0 as placeholder for recovered screenshots
+                            // (we don't know what turn they were captured on)
+                            capture_turns.insert(player_id, 0);
+                            info!(
+                                "Recovered screenshot for player {} (turn unknown)",
+                                player_id
+                            );
+                        }
+                    }
+                }
+            }
+
+            info!(
+                "Recovered {} screenshots from previous session",
+                capture_turns.len()
+            );
+        } else {
+            // Normal mode: create new directory
+            std::fs::create_dir_all(&game_dir).with_context(|| {
+                format!(
+                    "Failed to create screenshot directory: {}",
+                    game_dir.display()
+                )
+            })?;
+            info!("Created screenshot storage at {}", game_dir.display());
+        }
+
         Ok(Self {
             game_dir,
-            capture_turns: std::collections::HashMap::with_capacity(7),
+            capture_turns,
         })
     }
 
     /// Generates a unique game ID based on the current timestamp.
+    /// This is used as a fallback when log timestamp parsing fails.
     #[must_use]
     pub fn generate_game_id() -> String {
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -236,6 +282,132 @@ impl ScreenshotStorage {
             .unwrap_or(0);
 
         format!("game_{}", timestamp)
+    }
+
+    /// Parses a game ID from a Power.log timestamp.
+    ///
+    /// Log lines have the format: `D HH:MM:SS.mmmmmmm ...`
+    /// This extracts the timestamp and combines it with the provided date
+    /// to create a unique game identifier that is stable across tracker restarts.
+    ///
+    /// # Arguments
+    /// * `log_line` - A line from Power.log containing a timestamp
+    /// * `date` - The date string in YYYYMMDD format (e.g., "20260216")
+    ///
+    /// # Returns
+    /// A game ID in format `game_<YYYYMMDD>_<HHMMSS>_<mmm>`, or None if parsing fails.
+    ///
+    /// # Example
+    /// ```
+    /// use battlegrounds_tracker::services::screen_capture::ScreenshotStorage;
+    /// let line = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() - CREATE_GAME";
+    /// let game_id = ScreenshotStorage::parse_game_id_from_log_timestamp(line, "20260216");
+    /// assert_eq!(game_id, Some("game_20260216_123456_789".to_string()));
+    /// ```
+    #[must_use]
+    pub fn parse_game_id_from_log_timestamp(log_line: &str, date: &str) -> Option<String> {
+        // Log format: "D HH:MM:SS.mmmmmmm ..."
+        // We need at least "D HH:MM:SS.mmm" = 15 characters
+        if log_line.len() < 15 {
+            return None;
+        }
+
+        // Check for the "D " prefix
+        if !log_line.starts_with("D ") {
+            return None;
+        }
+
+        // Extract timestamp portion: "HH:MM:SS.mmmmmmm"
+        let timestamp_part = &log_line[2..];
+
+        // Find the space after the timestamp
+        let space_pos = timestamp_part.find(' ')?;
+        let timestamp = &timestamp_part[..space_pos];
+
+        // Parse HH:MM:SS.m[mm...]
+        // Expected format: "12:34:56.7890123" (at least "12:34:56.7" = 10 chars)
+        if timestamp.len() < 10 {
+            return None;
+        }
+
+        // Validate format: check for colons and dot
+        if timestamp.chars().nth(2) != Some(':')
+            || timestamp.chars().nth(5) != Some(':')
+            || timestamp.chars().nth(8) != Some('.')
+        {
+            return None;
+        }
+
+        // Extract components
+        let hours = &timestamp[0..2];
+        let minutes = &timestamp[3..5];
+        let seconds = &timestamp[6..8];
+        let millis = &timestamp[9..12.min(timestamp.len())];
+
+        // Validate that components are numeric
+        if !hours.chars().all(|c| c.is_ascii_digit())
+            || !minutes.chars().all(|c| c.is_ascii_digit())
+            || !seconds.chars().all(|c| c.is_ascii_digit())
+            || !millis.chars().all(|c| c.is_ascii_digit())
+        {
+            return None;
+        }
+
+        // Pad millis to 3 digits if shorter
+        let millis_padded = format!("{:0<3}", millis);
+
+        Some(format!(
+            "game_{}_{}{}{}_{}",
+            date,
+            hours,
+            minutes,
+            seconds,
+            &millis_padded[..3]
+        ))
+    }
+
+    /// Gets the current date as YYYYMMDD string for game ID generation.
+    #[must_use]
+    pub fn get_current_date() -> String {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        // Simple date calculation (not accounting for leap seconds, but good enough)
+        let days = secs / 86400;
+        let mut year = 1970;
+        let mut remaining_days = days;
+
+        loop {
+            let days_in_year = if is_leap_year(year) { 366 } else { 365 };
+            if remaining_days < days_in_year {
+                break;
+            }
+            remaining_days -= days_in_year;
+            year += 1;
+        }
+
+        let mut month = 1u32;
+        let days_in_months = if is_leap_year(year) {
+            [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        } else {
+            [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        };
+
+        for days_in_month in days_in_months {
+            if remaining_days < days_in_month {
+                break;
+            }
+            remaining_days -= days_in_month;
+            month += 1;
+        }
+
+        let day = remaining_days + 1; // 1-indexed
+
+        format!("{:04}{:02}{:02}", year, month, day)
     }
 
     /// Saves an opponent's board screenshot.
@@ -305,8 +477,9 @@ impl ScreenshotStorage {
 
     /// Cleans up all screenshots and removes the game directory.
     ///
-    /// This is called automatically when the storage is dropped,
-    /// but can be called manually for explicit cleanup.
+    /// NOTE: This must be called explicitly on game end. Screenshots are NOT
+    /// automatically cleaned up on drop to enable recovery across tracker restarts.
+    /// Use `cleanup_stale_folders()` at startup to clean up abandoned folders.
     pub fn cleanup(&mut self) {
         if self.game_dir.exists() {
             if let Err(e) = std::fs::remove_dir_all(&self.game_dir) {
@@ -316,13 +489,69 @@ impl ScreenshotStorage {
                     e
                 );
             } else {
-                debug!(
+                info!(
                     "Cleaned up screenshot directory {}",
                     self.game_dir.display()
                 );
             }
         }
         self.capture_turns.clear();
+    }
+
+    /// Cleans up stale screenshot folders that are older than the specified age.
+    ///
+    /// This should be called at tracker startup to clean up folders from games
+    /// that ended without proper cleanup (e.g., tracker crash, system shutdown).
+    ///
+    /// # Arguments
+    /// * `max_age_hours` - Maximum age in hours before a folder is considered stale.
+    ///
+    /// # Returns
+    /// The number of folders that were cleaned up.
+    pub fn cleanup_stale_folders(max_age_hours: u64) -> usize {
+        let base_dir = std::env::temp_dir()
+            .join("battlegrounds-tracker")
+            .join("screenshots");
+
+        let mut cleaned_count = 0;
+
+        if !base_dir.exists() {
+            return 0;
+        }
+
+        let max_age = std::time::Duration::from_secs(max_age_hours * 3600);
+        let now = std::time::SystemTime::now();
+
+        if let Ok(entries) = std::fs::read_dir(&base_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+
+                // Check modification time
+                if let Ok(metadata) = entry.metadata()
+                    && let Ok(modified) = metadata.modified()
+                    && let Ok(age) = now.duration_since(modified)
+                    && age > max_age
+                {
+                    info!(
+                        "Cleaning up stale screenshot folder: {} (age: {} hours)",
+                        path.display(),
+                        age.as_secs() / 3600
+                    );
+                    if std::fs::remove_dir_all(&path).is_ok() {
+                        cleaned_count += 1;
+                    }
+                }
+            }
+        }
+
+        if cleaned_count > 0 {
+            info!("Cleaned up {} stale screenshot folders", cleaned_count);
+        }
+
+        cleaned_count
     }
 
     /// Returns the path to the game's screenshot directory.
@@ -332,11 +561,8 @@ impl ScreenshotStorage {
     }
 }
 
-impl Drop for ScreenshotStorage {
-    fn drop(&mut self) {
-        self.cleanup();
-    }
-}
+// NOTE: Drop does NOT cleanup screenshots to enable recovery across tracker restarts.
+// Call cleanup() explicitly on game end, and cleanup_stale_folders() at startup.
 
 #[cfg(test)]
 mod tests {
@@ -422,13 +648,14 @@ mod tests {
     #[test]
     fn test_screenshot_storage_new_creates_directory() {
         let game_id = format!("test_game_{}", std::process::id());
-        let storage = ScreenshotStorage::new(&game_id).expect("Should create storage");
+        let mut storage = ScreenshotStorage::new(&game_id).expect("Should create storage");
 
         // Directory should exist
         assert!(storage.game_dir().exists());
         assert!(storage.game_dir().is_dir());
 
-        // Cleanup happens on drop
+        // Manual cleanup (Drop no longer auto-cleans)
+        storage.cleanup();
     }
 
     #[test]
@@ -458,16 +685,21 @@ mod tests {
 
         // Verify turn tracking
         assert_eq!(storage.get_capture_turn(42), Some(5));
+
+        // Cleanup
+        storage.cleanup();
     }
 
     #[test]
     fn test_screenshot_storage_get_nonexistent_player() {
         let game_id = format!("test_nonexistent_{}", std::process::id());
-        let storage = ScreenshotStorage::new(&game_id).expect("Should create storage");
+        let mut storage = ScreenshotStorage::new(&game_id).expect("Should create storage");
 
         // No screenshot for player 999
         assert!(storage.get_opponent_board_path(999).is_none());
         assert!(storage.get_capture_turn(999).is_none());
+
+        storage.cleanup();
     }
 
     #[test]
@@ -503,6 +735,8 @@ mod tests {
         // Path should still exist
         let path = storage.get_opponent_board_path(10);
         assert!(path.is_some());
+
+        storage.cleanup();
     }
 
     #[test]
@@ -531,7 +765,8 @@ mod tests {
     }
 
     #[test]
-    fn test_screenshot_storage_drop_cleans_up() {
+    fn test_screenshot_storage_drop_does_not_cleanup() {
+        // Drop should NOT cleanup to enable recovery across tracker restarts
         let game_id = format!("test_drop_{}", std::process::id());
         let dir_path;
 
@@ -542,8 +777,49 @@ mod tests {
             // storage is dropped here
         }
 
-        // Directory should be cleaned up after drop
-        assert!(!dir_path.exists());
+        // Directory should still exist after drop (for recovery)
+        assert!(dir_path.exists());
+
+        // Manual cleanup for test hygiene
+        let _ = std::fs::remove_dir_all(&dir_path);
+    }
+
+    #[test]
+    fn test_screenshot_storage_recovery() {
+        let game_id = format!("test_recovery_{}", std::process::id());
+        let dir_path;
+
+        // First session: create storage and save screenshots
+        {
+            let mut storage = ScreenshotStorage::new(&game_id).expect("Should create storage");
+            dir_path = storage.game_dir().to_path_buf();
+
+            let image = RgbaImage::new(1, 1);
+            storage
+                .save_opponent_board(5, &image, 3)
+                .expect("Should save");
+            storage
+                .save_opponent_board(7, &image, 4)
+                .expect("Should save");
+            // Drop without cleanup (simulates crash)
+        }
+
+        // Second session: recover storage
+        {
+            let storage = ScreenshotStorage::new(&game_id).expect("Should recover storage");
+
+            // Should find existing screenshots
+            assert!(storage.get_opponent_board_path(5).is_some());
+            assert!(storage.get_opponent_board_path(7).is_some());
+
+            // Turn should be 0 for recovered screenshots (unknown)
+            assert_eq!(storage.get_capture_turn(5), Some(0));
+            assert_eq!(storage.get_capture_turn(7), Some(0));
+
+            // Clean up for test hygiene
+        }
+
+        let _ = std::fs::remove_dir_all(&dir_path);
     }
 
     #[test]
@@ -573,5 +849,104 @@ mod tests {
         assert_eq!(storage.get_capture_turn(1), Some(2));
         assert_eq!(storage.get_capture_turn(2), Some(3));
         assert_eq!(storage.get_capture_turn(3), Some(4));
+
+        storage.cleanup();
+    }
+
+    // Task 1.4: Unit tests for timestamp parsing
+
+    #[test]
+    fn test_parse_game_id_from_log_timestamp_valid() {
+        let line = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() - CREATE_GAME";
+        let game_id = ScreenshotStorage::parse_game_id_from_log_timestamp(line, "20260216");
+        assert_eq!(game_id, Some("game_20260216_123456_789".to_string()));
+    }
+
+    #[test]
+    fn test_parse_game_id_from_log_timestamp_different_time() {
+        let line = "D 09:05:01.1234567 PowerTaskList.DebugPrintPower() - TAG_CHANGE";
+        let game_id = ScreenshotStorage::parse_game_id_from_log_timestamp(line, "20260101");
+        assert_eq!(game_id, Some("game_20260101_090501_123".to_string()));
+    }
+
+    #[test]
+    fn test_parse_game_id_from_log_timestamp_short_millis() {
+        // Some log lines might have fewer decimal places
+        let line = "D 23:59:59.12 PowerTaskList.DebugPrintPower()";
+        let game_id = ScreenshotStorage::parse_game_id_from_log_timestamp(line, "20251231");
+        assert_eq!(game_id, Some("game_20251231_235959_120".to_string()));
+    }
+
+    #[test]
+    fn test_parse_game_id_from_log_timestamp_invalid_prefix() {
+        let line = "W 12:34:56.7890123 Some warning";
+        let game_id = ScreenshotStorage::parse_game_id_from_log_timestamp(line, "20260216");
+        assert!(game_id.is_none());
+    }
+
+    #[test]
+    fn test_parse_game_id_from_log_timestamp_too_short() {
+        let line = "D 12:34";
+        let game_id = ScreenshotStorage::parse_game_id_from_log_timestamp(line, "20260216");
+        assert!(game_id.is_none());
+    }
+
+    #[test]
+    fn test_parse_game_id_from_log_timestamp_malformed() {
+        let line = "D 12-34-56.789 Something";
+        let game_id = ScreenshotStorage::parse_game_id_from_log_timestamp(line, "20260216");
+        assert!(game_id.is_none());
+    }
+
+    #[test]
+    fn test_parse_game_id_from_log_timestamp_empty() {
+        let line = "";
+        let game_id = ScreenshotStorage::parse_game_id_from_log_timestamp(line, "20260216");
+        assert!(game_id.is_none());
+    }
+
+    #[test]
+    fn test_get_current_date_format() {
+        let date = ScreenshotStorage::get_current_date();
+        // Should be 8 characters: YYYYMMDD
+        assert_eq!(date.len(), 8);
+        // Should be all digits
+        assert!(date.chars().all(|c| c.is_ascii_digit()));
+        // Year should be reasonable (2020+)
+        let year: u32 = date[0..4].parse().unwrap();
+        assert!(year >= 2020);
+    }
+
+    #[test]
+    fn test_cleanup_stale_folders() {
+        // Create a test folder that simulates an old game
+        let base_dir = std::env::temp_dir()
+            .join("battlegrounds-tracker")
+            .join("screenshots");
+        let old_game_dir = base_dir.join("test_stale_game");
+        std::fs::create_dir_all(&old_game_dir).expect("Should create dir");
+
+        // Create a fresh folder that should NOT be cleaned up
+        let fresh_game_id = format!("test_fresh_{}", std::process::id());
+        let fresh_storage = ScreenshotStorage::new(&fresh_game_id).expect("Should create");
+        let fresh_dir = fresh_storage.game_dir().to_path_buf();
+
+        // Set modification time to old (manually simulate, but since we can't easily
+        // set mtime in portable Rust, just verify the function runs without error)
+        assert!(old_game_dir.exists());
+        assert!(fresh_dir.exists());
+
+        // Cleanup with 24 hour max age - fresh folder should survive
+        let cleaned = ScreenshotStorage::cleanup_stale_folders(24);
+
+        // Fresh folder should still exist (created just now)
+        assert!(fresh_dir.exists());
+
+        // Cleanup test folders manually
+        let _ = std::fs::remove_dir_all(&old_game_dir);
+        let _ = std::fs::remove_dir_all(&fresh_dir);
+
+        // cleaned could be 0 or more depending on what old folders exist
+        let _ = cleaned;
     }
 }

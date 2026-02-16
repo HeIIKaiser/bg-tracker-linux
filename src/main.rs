@@ -75,6 +75,12 @@ fn main() -> glib::ExitCode {
 
     info!("Battlegrounds Tracker starting...");
 
+    // Cleanup stale screenshot folders from previous sessions (e.g., tracker crash, system shutdown)
+    let stale_cleaned = ScreenshotStorage::cleanup_stale_folders(24);
+    if stale_cleaned > 0 {
+        info!("Cleaned up {} stale screenshot folders at startup", stale_cleaned);
+    }
+
     // Determine log path from args or use default
     let log_path = std::env::args()
         .nth(1)
@@ -373,16 +379,15 @@ fn main() -> glib::ExitCode {
                             }
                         }
                     }
-                    UiMessage::GameStarted => {
-                        info!("BG game started");
+                    UiMessage::GameStarted { game_id } => {
+                        info!("BG game started (game_id={})", game_id);
                         bg_active = true;
                         if hs_running {
                             info!("Showing overlay for BG game");
                             handler_overlay.show();
                         }
-                        // Initialize screenshot storage for this game session
-                        let game_id = ScreenshotStorage::generate_game_id();
-                        match ScreenshotStorage::new(&game_id) {
+                        // Initialize screenshot storage for this game session using stable game_id
+                        match ScreenshotStorage::new(game_id) {
                             Ok(storage) => {
                                 info!("Screenshot storage initialized: {}", storage.game_dir().display());
                                 *screenshot_storage.borrow_mut() = Some(storage);
@@ -397,10 +402,10 @@ fn main() -> glib::ExitCode {
                         info!("BG game ended - hiding overlay");
                         bg_active = false;
                         handler_overlay.hide();
-                        // Clean up screenshot storage (Drop will remove temp files)
-                        if screenshot_storage.borrow().is_some() {
+                        // Explicitly clean up screenshot storage (Drop no longer auto-cleans)
+                        if let Some(mut storage) = screenshot_storage.borrow_mut().take() {
                             info!("Cleaning up screenshot storage");
-                            *screenshot_storage.borrow_mut() = None;
+                            storage.cleanup();
                         }
                         // Hide popup and opponent list
                         opponent_popup.hide();
@@ -736,6 +741,9 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
     let mut lines_received = 0u64;
     let mut events_parsed = 0u64;
     let mut last_report = std::time::Instant::now();
+    
+    // Track game_id from CREATE_GAME log line for screenshot persistence
+    let mut pending_game_id: Option<String> = None;
 
     while let Some(line) = rx.recv().await {
         // Check for catchup complete marker
@@ -763,6 +771,18 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
         if lines_received <= 5 || lines_received.is_multiple_of(100) {
             debug!("Line {}: {}", lines_received, &line[..line.len().min(120)]);
         }
+        
+        // Check for CREATE_GAME in raw log line to extract stable game_id
+        // This happens before parsing so we have access to the raw timestamp
+        if line.contains("CREATE_GAME") {
+            let date = ScreenshotStorage::get_current_date();
+            if let Some(game_id) = ScreenshotStorage::parse_game_id_from_log_timestamp(&line, &date) {
+                info!("Parsed game_id from CREATE_GAME line: {}", game_id);
+                pending_game_id = Some(game_id);
+            } else {
+                warn!("Failed to parse game_id from CREATE_GAME line, will use fallback");
+            }
+        }
 
         if let Some(event) = parser.parse_line(&line) {
             events_parsed += 1;
@@ -774,6 +794,7 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
                 &tx,
                 Arc::clone(&card_db),
                 Arc::clone(&hsreplay_client),
+                &mut pending_game_id,
             );
         }
 
@@ -799,12 +820,14 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
 /// - `HeroChoicesAvailable`: Spawns async API fetch for hero stats
 /// - `LocalPlayerIdentified`: Sets up HSReplay client with account IDs
 /// - `CombatStarted`: Triggers screenshot capture (not during catchup)
+/// - `GameStarted`: Uses pending_game_id if available for screenshot persistence
 fn process_and_dispatch(
     controller: &mut GameController,
     event: LogEvent,
     ui_tx: &async_channel::Sender<UiMessage>,
     card_db: Arc<CardDatabase>,
     hsreplay_client: Arc<HSReplayClient>,
+    pending_game_id: &mut Option<String>,
 ) {
     // Capture original event data we need before controller consumes it
     let hero_choices = match &event {
@@ -825,7 +848,12 @@ fn process_and_dispatch(
     for change in state_changes {
         match change {
             StateChange::GameStarted => {
-                let _ = ui_tx.send_blocking(UiMessage::GameStarted);
+                // Use the pending game_id from CREATE_GAME log line, or generate fallback
+                let game_id = pending_game_id.take().unwrap_or_else(|| {
+                    warn!("No pending game_id from log timestamp, using fallback");
+                    ScreenshotStorage::generate_game_id()
+                });
+                let _ = ui_tx.send_blocking(UiMessage::GameStarted { game_id });
             }
             
             StateChange::GameEnded { placement: _ } => {

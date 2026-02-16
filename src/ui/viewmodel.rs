@@ -16,7 +16,11 @@ pub enum UiMessage {
     /// Turn number has changed.
     TurnChanged(u32),
     /// A new game has started.
-    GameStarted,
+    GameStarted {
+        /// Unique identifier for this game, derived from log timestamp.
+        /// Used for screenshot storage persistence across tracker restarts.
+        game_id: String,
+    },
     /// The current game has ended.
     GameEnded,
     /// Hero selection phase started with hero choices.
@@ -148,7 +152,7 @@ impl GameViewModel {
             UiMessage::TurnChanged(turn) => {
                 self.set_turn(*turn);
             }
-            UiMessage::GameStarted => {
+            UiMessage::GameStarted { .. } => {
                 self.set_game_active(true);
                 self.set_turn(0);
             }
@@ -233,8 +237,11 @@ impl UiSender {
     }
 
     /// Send a game started message.
-    pub fn send_game_started(&self) -> Result<(), async_channel::SendError<UiMessage>> {
-        self.send(UiMessage::GameStarted)
+    pub fn send_game_started(
+        &self,
+        game_id: String,
+    ) -> Result<(), async_channel::SendError<UiMessage>> {
+        self.send(UiMessage::GameStarted { game_id })
     }
 
     /// Send a game ended message.
