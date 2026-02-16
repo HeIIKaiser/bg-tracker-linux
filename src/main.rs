@@ -772,6 +772,22 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
                 is_game_active: is_active,
                 game_id,
             });
+            
+            // If game is active, also send opponent list so it displays immediately after catchup
+            if is_active {
+                let player_numbers = controller.state().opponent_player_numbers_by_leaderboard();
+                let player_names = controller.state().opponent_names();
+                if !player_numbers.is_empty() {
+                    info!(
+                        "Sending OpponentListUpdated after catchup: {} opponents",
+                        player_numbers.len()
+                    );
+                    let _ = tx.send_blocking(UiMessage::OpponentListUpdated {
+                        player_numbers,
+                        player_names,
+                    });
+                }
+            }
             continue;
         }
 
