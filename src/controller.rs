@@ -431,6 +431,14 @@ impl GameController {
         }
         
         // Game end detection for local player
+        // Note: We DON'T end the game based on leaderboard position alone.
+        // Leaderboard positions 5-8 just mean lower placement, not elimination.
+        // The game ends when the local player's health drops to 0 or below,
+        // which is detected in handle_damage_tag, not here.
+        // 
+        // Win detection: A player has won when they're in 1st place AND 7 other
+        // players have been truly eliminated (health <= 0). This is tracked by
+        // counting players with effective_health <= 0, not leaderboard position.
         let is_local_player_hero = self.state
             .local_player()
             .and_then(|p| p.hero_entity_id)
@@ -440,19 +448,16 @@ impl GameController {
             || self.state.phase() == BgPhase::Combat;
         let past_early_game = self.state.bg_turn() >= 5;
         
-        // Player is eliminated when they get placement 5-8
-        let is_eliminated = value >= 5 && past_early_game;
+        // Count players who have been truly eliminated (health <= 0)
+        let eliminated_count = self.state.truly_eliminated_players_count();
         
         // Player has WON when they're in 1st place AND 7 other players have been eliminated.
         // Just being in 1st place mid-game doesn't mean the game is over.
-        // In Battlegrounds, players are eliminated at positions 5-8, so when 7 players
-        // have positions >= 5, the remaining player (position 1) has won.
-        let eliminated_count = self.state.eliminated_players_count();
         let is_winner = value == 1 && past_early_game && eliminated_count >= 7;
         
-        if !self.is_catchup && is_local_player_hero && game_in_progress && (is_eliminated || is_winner) {
+        if !self.is_catchup && is_local_player_hero && game_in_progress && is_winner {
             info!(
-                "Your final placement: {} (turn {}, eliminated: {})",
+                "You won! Final placement: {} (turn {}, eliminated: {})",
                 value, self.state.bg_turn(), eliminated_count
             );
             self.state.set_phase(BgPhase::GameOver);
@@ -537,17 +542,48 @@ impl GameController {
     }
     
     fn handle_damage_tag(&mut self, entity_id: EntityId, value: i32) -> Vec<StateChange> {
+        let mut changes = Vec::new();
+        
+        // First, check if this is the local player's hero before mutably borrowing
+        let is_local_player = self.state
+            .local_player()
+            .and_then(|p| p.hero_entity_id)
+            == Some(entity_id);
+        
+        let game_in_progress = self.state.phase() == BgPhase::Recruit
+            || self.state.phase() == BgPhase::Combat;
+        
         if let Some(player) = self.state.player_by_hero_entity_mut(entity_id) {
             let new_health = player.set_damage(value);
             info!("{} took damage: {} (health: {})", player.name, value, new_health);
             
-            vec![StateChange::PlayerHealthChanged {
-                player_number: player.player_number,
+            let player_number = player.player_number;
+            let leaderboard_place = player.leaderboard_place;
+            
+            changes.push(StateChange::PlayerHealthChanged {
+                player_number,
                 health: new_health,
-            }]
-        } else {
-            vec![]
+            });
+            
+            // Check if local player was eliminated (health <= 0)
+            if is_local_player && game_in_progress && !self.is_catchup && new_health <= 0 {
+                // Get the leaderboard place for the final placement
+                let placement = if leaderboard_place > 0 { 
+                    leaderboard_place 
+                } else { 
+                    8  // Default to 8th if position unknown
+                };
+                
+                info!(
+                    "You were eliminated! Final placement: {} (turn {}, health: {})",
+                    placement, self.state.bg_turn(), new_health
+                );
+                self.state.set_phase(BgPhase::GameOver);
+                changes.push(StateChange::GameEnded { placement: Some(placement) });
+            }
         }
+        
+        changes
     }
     
     fn handle_armor_tag(&mut self, entity_id: EntityId, value: i32) -> Vec<StateChange> {
@@ -945,8 +981,8 @@ mod tests {
         controller.state_mut().set_phase(BgPhase::Recruit);
         controller.state_mut().set_bg_turn(6);
         
-        // Create local player with hero
-        let player = BgPlayer {
+        // Create local player with hero (starting with 40 health)
+        let mut player = BgPlayer {
             entity_id: 2,
             player_number: 1,
             hero_entity_id: Some(100),
@@ -954,20 +990,32 @@ mod tests {
             name: "LocalPlayer".to_string(),
             ..Default::default()
         };
+        player.set_damage(0); // Start with full health
         controller.state_mut().add_player(player);
         
-        // Set leaderboard position to 5 (eliminated)
+        // First give them a leaderboard position (so we can report placement)
+        controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::TagChange {
+                entity_id: 100,
+                tag: GameTag::PlayerLeaderboardPlace,
+                value: 6,
+            },
+            None,
+        );
+        
+        // Eliminate local player by dealing lethal damage (DAMAGE tag >= health)
+        // In BG, starting health is typically 40, so damage of 40+ kills them
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
             LogEvent::TagChange {
                 entity_id: 100, // hero entity
-                tag: GameTag::PlayerLeaderboardPlace,
-                value: 5,
+                tag: GameTag::Damage,
+                value: 45, // More than starting health
             },
             None,
         );
         
         assert_eq!(controller.state().phase(), BgPhase::GameOver);
-        assert!(changes.iter().any(|c| matches!(c, StateChange::GameEnded { placement: Some(5) })));
+        assert!(changes.iter().any(|c| matches!(c, StateChange::GameEnded { placement: Some(6) })));
     }
     
     #[test]
@@ -976,8 +1024,8 @@ mod tests {
         controller.state_mut().set_phase(BgPhase::Combat);
         controller.state_mut().set_bg_turn(10);
         
-        // Create local player with hero
-        let player = BgPlayer {
+        // Create local player with hero (healthy)
+        let mut player = BgPlayer {
             entity_id: 2,
             player_number: 1,
             hero_entity_id: Some(100),
@@ -985,25 +1033,28 @@ mod tests {
             name: "LocalPlayer".to_string(),
             ..Default::default()
         };
+        player.set_damage(0); // Full health
         controller.state_mut().add_player(player);
         
-        // Add 7 eliminated opponents (leaderboard_place >= 5 means eliminated)
-        // The winner detection requires 7 other players to be eliminated
+        // Add 7 truly eliminated opponents (effective_health <= 0)
+        // The winner detection requires 7 other players to be truly eliminated
         for i in 2..=8 {
-            let opponent = BgPlayer {
+            let mut opponent = BgPlayer {
                 entity_id: i as i32 + 100,
                 player_number: i,
                 hero_entity_id: Some(i as i32 + 200),
                 is_local: false,
                 name: format!("Opponent{}", i),
-                leaderboard_place: if i <= 4 { 5 } else { i as i32 }, // All eliminated (5-8)
+                leaderboard_place: i as i32, // positions 2-8
                 ..Default::default()
             };
+            // Set lethal damage to mark as truly eliminated (health <= 0)
+            opponent.set_damage(50); // More than starting health
             controller.state_mut().add_player(opponent);
         }
         
-        // Verify we have 7 eliminated players
-        assert_eq!(controller.state().eliminated_players_count(), 7);
+        // Verify we have 7 truly eliminated players (by health)
+        assert_eq!(controller.state().truly_eliminated_players_count(), 7);
         
         // Set leaderboard position to 1 (winner) - should trigger game end now
         let changes = controller.process_event::<fn(&str) -> Option<String>>(

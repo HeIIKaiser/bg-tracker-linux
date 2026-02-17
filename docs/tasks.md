@@ -75,12 +75,13 @@
 - Added `GameGeometry` type alias and `get_game_geometry()` method
 - Resized popup window from 400x250 to 1616x500 for 1600x450 screenshots
 
-**Issue #13: Overlay Vanishing Mid-Game (FIXED)**
-- Root cause: False positive game-end detection from early-game leaderboard shuffling
-- `PlayerLeaderboardPlace=5` at turn 4 incorrectly triggered elimination detection
-- Fix 1: Increased elimination threshold from `bg_turn >= 2` to `bg_turn >= 5`
-- Fix 2: Added GameOver recovery mechanism - if `BoardVisualState=1` received while
-  phase is `GameOver`, game is still active and overlay re-shows
+**Issue #13: Overlay Vanishing Mid-Game (FIXED - Final Fix Feb 17 2026)**
+- Original root cause: False positive game-end detection from leaderboard position
+- Leaderboard positions 5-8 are NOT elimination, just lower ranking during game
+- Final fix: Changed to health-based detection:
+  - Win: Player in 1st place AND 7 opponents have `effective_health <= 0`
+  - Loss: Local player's `effective_health <= 0` (via damage tag)
+- Added `truly_eliminated_players_count()` method to count dead players
 
 **Files Modified:**
 - `src/core/game_state.rs` - Rewrote `add_player()`, added `merge_player()`, `opponent_names()`, optimized `opponent_player_numbers_by_leaderboard()`

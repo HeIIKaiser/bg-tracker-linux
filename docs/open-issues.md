@@ -106,7 +106,7 @@ Added all STEP enum values to `parse_value()`, simplified turn logic.
 
 ---
 
-### ~~13. Overlay Vanished After Some Time~~ (RESOLVED - Updated Fix)
+### ~~13. Overlay Vanished After Some Time~~ (RESOLVED - Final Fix)
 **Status:** FIXED  
 **Priority:** MEDIUM  
 **Discovered:** Feb 15 2026  
@@ -115,15 +115,26 @@ Added all STEP enum values to `parse_value()`, simplified turn logic.
 
 **Original Root Cause:** False positive game-end detection from early leaderboard shuffling.
 
-**Complete Root Cause (Feb 17 2026):**
-The game end detection logic treated `PlayerLeaderboardPlace=1` as a win condition after turn 5. However, `PlayerLeaderboardPlace=1` simply means the player is currently ranked 1st on the leaderboard, NOT that they've won the game. The overlay would hide mid-game whenever the local player reached the top spot.
+**Root Cause Analysis (Feb 17 2026):**
+Multiple issues combined caused the overlay to hide mid-game:
+1. `PlayerLeaderboardPlace=5-8` was incorrectly treated as elimination, but these positions just mean lower leaderboard ranking during the game, NOT actual elimination
+2. `PlayerLeaderboardPlace=1` was treated as a win, but being ranked 1st mid-game doesn't mean victory
+3. The tracker used leaderboard position to determine game end, which is unreliable
 
-**Final Fix:**
-Changed win detection to require 7 other players to be eliminated (have `leaderboard_place >= 5`) before declaring the local player the winner. This properly matches the Battlegrounds game logic where you only win when you're the last player standing.
+**Final Fix (Health-Based Detection):**
+Changed game end detection to use health instead of leaderboard position:
+
+1. **Win detection:** Player wins when they're in 1st place AND 7 other players have `effective_health <= 0` (truly dead)
+2. **Loss detection:** Player is eliminated when their own `effective_health <= 0` (via damage tag)
+3. **New method:** Added `truly_eliminated_players_count()` that counts players with health <= 0
+
+This properly matches Battlegrounds game logic where elimination happens when health reaches 0, not based on leaderboard ranking.
 
 **Files Modified:**
-- `src/core/game_state.rs`: Added `eliminated_players_count()` method
-- `src/controller.rs`: Updated `is_winner` logic to check `eliminated_count >= 7`
+- `src/core/game_state.rs`: Added `truly_eliminated_players_count()` method
+- `src/controller.rs`: 
+  - Updated `handle_leaderboard_place()` to only trigger GameOver for wins with 7 truly eliminated opponents
+  - Updated `handle_damage_tag()` to detect when local player's health drops to 0 (elimination)
 
 ---
 

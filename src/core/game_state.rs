@@ -484,15 +484,28 @@ impl GameState {
         self.phase.is_in_game()
     }
 
-    /// Returns the count of eliminated players (those with leaderboard_place >= 5).
+    /// Returns the count of players with leaderboard_place >= 5.
     ///
-    /// In Battlegrounds, players are eliminated when they reach placement 5-8.
-    /// When 7 players are eliminated, the remaining player has won.
+    /// Note: This counts players in bottom positions, but they may not be truly eliminated yet.
+    /// Use `truly_eliminated_players_count()` for players who have actually lost all health.
     #[must_use]
     pub fn eliminated_players_count(&self) -> usize {
         self.players
             .iter()
             .filter(|p| p.leaderboard_place >= 5)
+            .count()
+    }
+    
+    /// Returns the count of truly eliminated players (those with health <= 0).
+    ///
+    /// In Battlegrounds, a player is truly eliminated when their health drops to 0 or below.
+    /// This is different from leaderboard position 5-8, which just means lower placement.
+    /// When 7 players are truly eliminated, the remaining player has won.
+    #[must_use]
+    pub fn truly_eliminated_players_count(&self) -> usize {
+        self.players
+            .iter()
+            .filter(|p| p.effective_health() <= 0)
             .count()
     }
 }
