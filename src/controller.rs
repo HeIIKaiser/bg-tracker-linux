@@ -440,11 +440,21 @@ impl GameController {
             || self.state.phase() == BgPhase::Combat;
         let past_early_game = self.state.bg_turn() >= 5;
         
+        // Player is eliminated when they get placement 5-8
         let is_eliminated = value >= 5 && past_early_game;
-        let is_winner = value == 1 && self.state.bg_turn() >= 5;
+        
+        // Player has WON when they're in 1st place AND 7 other players have been eliminated.
+        // Just being in 1st place mid-game doesn't mean the game is over.
+        // In Battlegrounds, players are eliminated at positions 5-8, so when 7 players
+        // have positions >= 5, the remaining player (position 1) has won.
+        let eliminated_count = self.state.eliminated_players_count();
+        let is_winner = value == 1 && past_early_game && eliminated_count >= 7;
         
         if !self.is_catchup && is_local_player_hero && game_in_progress && (is_eliminated || is_winner) {
-            info!("Your final placement: {} (turn {})", value, self.state.bg_turn());
+            info!(
+                "Your final placement: {} (turn {}, eliminated: {})",
+                value, self.state.bg_turn(), eliminated_count
+            );
             self.state.set_phase(BgPhase::GameOver);
             changes.push(StateChange::GameEnded { placement: Some(value) });
         }
@@ -977,7 +987,25 @@ mod tests {
         };
         controller.state_mut().add_player(player);
         
-        // Set leaderboard position to 1 (winner)
+        // Add 7 eliminated opponents (leaderboard_place >= 5 means eliminated)
+        // The winner detection requires 7 other players to be eliminated
+        for i in 2..=8 {
+            let opponent = BgPlayer {
+                entity_id: i as i32 + 100,
+                player_number: i,
+                hero_entity_id: Some(i as i32 + 200),
+                is_local: false,
+                name: format!("Opponent{}", i),
+                leaderboard_place: if i <= 4 { 5 } else { i as i32 }, // All eliminated (5-8)
+                ..Default::default()
+            };
+            controller.state_mut().add_player(opponent);
+        }
+        
+        // Verify we have 7 eliminated players
+        assert_eq!(controller.state().eliminated_players_count(), 7);
+        
+        // Set leaderboard position to 1 (winner) - should trigger game end now
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
             LogEvent::TagChange {
                 entity_id: 100,
@@ -1018,6 +1046,73 @@ mod tests {
         
         // Should NOT trigger game end before turn 5
         assert_ne!(controller.state().phase(), BgPhase::GameOver);
+        assert!(!changes.iter().any(|c| matches!(c, StateChange::GameEnded { .. })));
+    }
+    
+    #[test]
+    fn test_first_place_mid_game_does_not_end_game() {
+        // This test ensures that being ranked 1st mid-game doesn't falsely trigger game end.
+        // The bug was: PlayerLeaderboardPlace=1 would trigger game end, but that just means
+        // the player is currently ranked first, NOT that they've won.
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::Combat);
+        controller.state_mut().set_bg_turn(6);
+        
+        // Create local player (will be set to 1st place)
+        let player = BgPlayer {
+            entity_id: 2,
+            player_number: 1,
+            hero_entity_id: Some(100),
+            is_local: true,
+            name: "LocalPlayer".to_string(),
+            leaderboard_place: 0, // Not yet set
+            ..Default::default()
+        };
+        controller.state_mut().add_player(player);
+        
+        // Add 3 eliminated opponents (positions 6, 7, 8)
+        for (i, place) in [(2, 6), (3, 7), (4, 8)] {
+            let opponent = BgPlayer {
+                entity_id: i + 100,
+                player_number: i,
+                hero_entity_id: Some(i + 200),
+                is_local: false,
+                name: format!("Opponent{}", i),
+                leaderboard_place: place, // 6, 7, 8 are all eliminated (>= 5)
+                ..Default::default()
+            };
+            controller.state_mut().add_player(opponent);
+        }
+        
+        // Add 4 more active opponents (positions 2, 3, 4, 5 - still alive)
+        for (i, place) in [(5, 2), (6, 3), (7, 4), (8, 5)] {
+            let opponent = BgPlayer {
+                entity_id: i + 100,
+                player_number: i,
+                hero_entity_id: Some(i + 200),
+                is_local: false,
+                name: format!("Opponent{}", i),
+                leaderboard_place: place, // 2, 3, 4 are still playing; 5 is on the edge
+                ..Default::default()
+            };
+            controller.state_mut().add_player(opponent);
+        }
+        
+        // Only 4 players eliminated (positions 5, 6, 7, 8), need 7 for win
+        assert_eq!(controller.state().eliminated_players_count(), 4);
+        
+        // Set local player to 1st place - should NOT trigger game end
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::TagChange {
+                entity_id: 100,
+                tag: GameTag::PlayerLeaderboardPlace,
+                value: 1,
+            },
+            None,
+        );
+        
+        // Game should still be in progress
+        assert_eq!(controller.state().phase(), BgPhase::Combat);
         assert!(!changes.iter().any(|c| matches!(c, StateChange::GameEnded { .. })));
     }
     

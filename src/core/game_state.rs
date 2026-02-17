@@ -483,6 +483,18 @@ impl GameState {
     pub fn is_in_game(&self) -> bool {
         self.phase.is_in_game()
     }
+
+    /// Returns the count of eliminated players (those with leaderboard_place >= 5).
+    ///
+    /// In Battlegrounds, players are eliminated when they reach placement 5-8.
+    /// When 7 players are eliminated, the remaining player has won.
+    #[must_use]
+    pub fn eliminated_players_count(&self) -> usize {
+        self.players
+            .iter()
+            .filter(|p| p.leaderboard_place >= 5)
+            .count()
+    }
 }
 
 #[cfg(test)]

@@ -106,12 +106,24 @@ Added all STEP enum values to `parse_value()`, simplified turn logic.
 
 ---
 
-### ~~13. Overlay Vanished After Some Time~~ (RESOLVED)
+### ~~13. Overlay Vanished After Some Time~~ (RESOLVED - Updated Fix)
 **Status:** FIXED  
 **Priority:** MEDIUM  
 **Discovered:** Feb 15 2026  
+**Updated Fix:** Feb 17 2026  
 **Description:** Overlay (turn counter, opponent list) vanished during gameplay.
-**Root Cause:** False positive game-end detection from early leaderboard shuffling.
+
+**Original Root Cause:** False positive game-end detection from early leaderboard shuffling.
+
+**Complete Root Cause (Feb 17 2026):**
+The game end detection logic treated `PlayerLeaderboardPlace=1` as a win condition after turn 5. However, `PlayerLeaderboardPlace=1` simply means the player is currently ranked 1st on the leaderboard, NOT that they've won the game. The overlay would hide mid-game whenever the local player reached the top spot.
+
+**Final Fix:**
+Changed win detection to require 7 other players to be eliminated (have `leaderboard_place >= 5`) before declaring the local player the winner. This properly matches the Battlegrounds game logic where you only win when you're the last player standing.
+
+**Files Modified:**
+- `src/core/game_state.rs`: Added `eliminated_players_count()` method
+- `src/controller.rs`: Updated `is_winner` logic to check `eliminated_count >= 7`
 
 ---
 
