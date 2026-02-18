@@ -264,19 +264,19 @@ pub enum StateChange {
 
 ---
 
-### Priority 2: Add Bounded Channel (MEDIUM)
+### ~~Priority 2: Add Bounded Channel~~ (COMPLETE - Feb 18 2026)
 
 **Problem:** Unbounded channel has no backpressure.
 
-**Solution:**
+**Solution Applied:**
 ```rust
-// viewmodel.rs
+// viewmodel.rs:210-220
 pub fn create_ui_channel() -> (Sender<UiMessage>, Receiver<UiMessage>) {
     async_channel::bounded(1000)  // Backpressure when full
 }
 ```
 
-**Effort:** ~30 minutes
+**Verification:** No deadlock risk - tokio thread uses `send_blocking()`, GTK main loop uses `recv().await`. When channel fills, tokio blocks until GTK processes messages.
 
 ---
 
@@ -343,24 +343,24 @@ let turn = state.bg_turn().max(0) as u32;
 
 ## Summary Table
 
-| Issue | Severity | Effort | Phase to Address |
-|-------|----------|--------|------------------|
-| Extract GameController | High | 4-6h | Before Phase 4 |
-| Bounded channel | Medium | 30m | Phase 4 |
-| Split UiMessage | Medium | 2-3h | Phase 4 |
-| Audit panics | Medium | 1h | Phase 4 |
-| API retry logic | Low | 2h | Phase 5+ |
-| Split LogEvent | Low | 2h | Phase 5+ |
+| Issue | Severity | Effort | Phase to Address | Status |
+|-------|----------|--------|------------------|--------|
+| Extract GameController | High | 4-6h | Before Phase 4 | ✅ Done (Feb 15) |
+| Bounded channel | Medium | 30m | Phase 4 | ✅ Done (Feb 18) |
+| Split UiMessage | Medium | 2-3h | Phase 4 | Pending |
+| Audit panics | Medium | 1h | Phase 4 | Pending |
+| API retry logic | Low | 2h | Phase 5+ | Pending |
+| Split LogEvent | Low | 2h | Phase 5+ | Pending |
 
 ---
 
 ## When to Address
 
 ### Before Phase 4 (Session Tracking)
-- [ ] Extract GameController - essential for database integration
+- [x] Extract GameController - essential for database integration (Feb 15 2026)
 
 ### During Phase 4
-- [ ] Add bounded channel
+- [x] Add bounded channel (Feb 18 2026)
 - [ ] Audit expect/unwrap calls
 
 ### Before Phase 6 (Combat Simulator)

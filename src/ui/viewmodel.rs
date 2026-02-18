@@ -209,11 +209,15 @@ impl Default for GameViewModel {
 
 /// Create an async channel for sending UI messages from background threads.
 ///
+/// Uses a bounded channel with capacity of 1000 messages to provide backpressure
+/// during rapid log parsing (e.g., catchup mode). If the channel fills up,
+/// senders will block until the GTK main loop processes messages.
+///
 /// Returns a tuple of (Sender, Receiver) where:
 /// - Sender can be cloned and sent to background threads
 /// - Receiver should be consumed in the glib main context using spawn_future_local
 pub fn create_ui_channel() -> (Sender<UiMessage>, Receiver<UiMessage>) {
-    async_channel::unbounded()
+    async_channel::bounded(1000)
 }
 
 /// Handle for sending UI messages from background threads.
