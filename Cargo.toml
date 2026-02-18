@@ -50,6 +50,9 @@ reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-feature
 # XDG directories for config/data storage
 directories = "5"
 
+# SQLite database for session tracking (Phase 4)
+rusqlite = { version = "0.31", features = ["bundled"] }
+
 # Time handling for token expiry
 chrono = { version = "0.4", features = ["serde"] }
 

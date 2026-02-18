@@ -19,6 +19,7 @@
 //! - **Focused**: Single responsibility for game state management
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use tracing::{debug, info, warn};
 
@@ -40,6 +41,10 @@ pub enum StateChange {
     GameEnded {
         /// Final placement (1 = winner, 5-8 = eliminated)
         placement: Option<i32>,
+        /// Hero card ID played in this game (for session tracking)
+        hero_card_id: Option<String>,
+        /// Game duration in seconds (for session tracking)
+        duration_secs: Option<u64>,
     },
     
     /// The Battlegrounds turn number has advanced.
@@ -109,6 +114,9 @@ pub struct GameController {
     /// Whether we're in catchup mode (processing historical events).
     /// Some state changes are suppressed during catchup.
     is_catchup: bool,
+    
+    /// When the current game started (for calculating game duration).
+    game_started_at: Option<Instant>,
 }
 
 impl GameController {
@@ -122,6 +130,7 @@ impl GameController {
         Self {
             state: GameState::new(),
             is_catchup,
+            game_started_at: None,
         }
     }
     
@@ -150,6 +159,18 @@ impl GameController {
     #[must_use]
     pub fn is_catchup(&self) -> bool {
         self.is_catchup
+    }
+    
+    /// Returns the hero card ID and game duration for session tracking.
+    fn get_game_result_data(&self) -> (Option<String>, Option<u64>) {
+        let hero_card_id = self.state
+            .local_player()
+            .and_then(|p| p.hero_card_id.clone());
+        
+        let duration_secs = self.game_started_at
+            .map(|start| start.elapsed().as_secs());
+        
+        (hero_card_id, duration_secs)
     }
     
     /// Processes a log event and returns UI-neutral state changes.
@@ -225,6 +246,9 @@ impl GameController {
         
         self.state.reset();
         self.state.set_game_entity_id(game_entity_id);
+        
+        // Record game start time for duration tracking
+        self.game_started_at = Some(Instant::now());
         
         info!(
             "After reset: phase={:?}, bg_turn={}",
@@ -461,7 +485,12 @@ impl GameController {
                 value, self.state.bg_turn(), eliminated_count
             );
             self.state.set_phase(BgPhase::GameOver);
-            changes.push(StateChange::GameEnded { placement: Some(value) });
+            let (hero_card_id, duration_secs) = self.get_game_result_data();
+            changes.push(StateChange::GameEnded { 
+                placement: Some(value),
+                hero_card_id,
+                duration_secs,
+            });
         }
         
         // Send opponent list update if we have enough opponents
@@ -579,7 +608,12 @@ impl GameController {
                     placement, self.state.bg_turn(), new_health
                 );
                 self.state.set_phase(BgPhase::GameOver);
-                changes.push(StateChange::GameEnded { placement: Some(placement) });
+                let (hero_card_id, duration_secs) = self.get_game_result_data();
+                changes.push(StateChange::GameEnded { 
+                    placement: Some(placement),
+                    hero_card_id,
+                    duration_secs,
+                });
             }
         }
         
@@ -1015,7 +1049,7 @@ mod tests {
         );
         
         assert_eq!(controller.state().phase(), BgPhase::GameOver);
-        assert!(changes.iter().any(|c| matches!(c, StateChange::GameEnded { placement: Some(6) })));
+        assert!(changes.iter().any(|c| matches!(c, StateChange::GameEnded { placement: Some(6), .. })));
     }
     
     #[test]
@@ -1067,7 +1101,7 @@ mod tests {
         );
         
         assert_eq!(controller.state().phase(), BgPhase::GameOver);
-        assert!(changes.iter().any(|c| matches!(c, StateChange::GameEnded { placement: Some(1) })));
+        assert!(changes.iter().any(|c| matches!(c, StateChange::GameEnded { placement: Some(1), .. })));
     }
     
     #[test]

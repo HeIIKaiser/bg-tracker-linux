@@ -882,8 +882,10 @@ fn process_and_dispatch(
                 let _ = ui_tx.send_blocking(UiMessage::GameStarted { game_id });
             }
             
-            StateChange::GameEnded { placement: _ } => {
-                // Note: placement is available but UiMessage::GameEnded doesn't use it
+            StateChange::GameEnded { placement, hero_card_id, duration_secs } => {
+                // Game data available for session recording
+                info!("Game ended - placement: {:?}, hero: {:?}, duration: {:?}s", 
+                    placement, hero_card_id, duration_secs);
                 let _ = ui_tx.send_blocking(UiMessage::GameEnded);
             }
             
