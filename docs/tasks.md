@@ -1,8 +1,27 @@
 # Tasks - Battlegrounds Tracker Linux
 
-## Current Phase: Phase 4 - Session Tracking (NOT STARTED)
+## Current Phase: Phase 4 - Session Tracking (COMPLETE)
 
-### Current Task: GameController extraction (COMPLETE)
+### Current Task: None - Phase 4 Complete
+
+### Recent Changes (Feb 18 2026)
+
+**Session Tracking (openspec: session-tracking) - COMPLETE**
+- Implemented SQLite database for game/session persistence (XDG_DATA_HOME)
+- Added config persistence with JSON (XDG_CONFIG_HOME)
+- Created SessionViewModel for tracking session statistics
+- Built SessionPanel UI showing: Games, Avg placement, Top4%, 1st place count
+- Extended GameController with `hero_card_id` and `duration_secs` in GameEnded
+- Database uses WAL mode for crash recovery
+- Session stats persist across tracker restarts
+- All 240+ tests passing, clippy clean
+
+**Files Added:**
+- `src/data/mod.rs` - Data module exports
+- `src/data/database.rs` - SQLite database operations
+- `src/data/config.rs` - Config persistence
+- `src/ui/session_viewmodel.rs` - Session statistics ViewModel
+- `src/ui/panels/session.rs` - Session stats panel
 
 ### Recent Changes (Feb 15 2026)
 
