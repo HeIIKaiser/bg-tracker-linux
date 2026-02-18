@@ -280,36 +280,55 @@ pub fn create_ui_channel() -> (Sender<UiMessage>, Receiver<UiMessage>) {
 
 ---
 
-### Priority 3: Split UiMessage Enum (MEDIUM)
+### ~~Priority 3: Split UiMessage Enum~~ (COMPLETE - Feb 18 2026)
 
 **Problem:** 23 variants in one enum, mixing concerns.
 
-**Solution:**
+**Solution Applied:**
 ```rust
+// ui/viewmodel.rs
 pub enum UiCommand {
     Game(GameCommand),
     HeroPicking(HeroPickingCommand),
     Window(WindowCommand),
-    Opponents(OpponentCommand),
+    Opponent(OpponentCommand),
+    Session(SessionCommand),
 }
 
 pub enum GameCommand {
-    TurnChanged(u32),
-    PhaseChanged(BgPhase),
-    Started,
-    Ended,
+    TurnChanged(u32), Started { game_id: String }, Ended,
+    HeroSelectionStarted, CombatStarted, RecruitStarted,
+    CatchupComplete { turn: u32, is_game_active: bool, game_id: Option<String> },
 }
 
 pub enum HeroPickingCommand {
-    ChoicesAvailable(Vec<HeroChoice>),
-    StatsLoaded(Vec<(i32, HeroStatsDisplay)>),
-    GuidesLoaded(Vec<(i32, String)>),
-    Error(String),
+    ChoicesAvailable { choices: Vec<HeroChoice> },
+    StatsLoaded { stats: Vec<(i32, HeroStatsDisplay)> },
+    GuidesLoaded { guides: Vec<(i32, String)> },
+    DbfIdsResolved { card_id_to_dbf_id: Vec<(String, i32)> },
+    StatsError { message: String },
     Selected { entity_id: u32, card_id: String },
 }
+
+pub enum WindowCommand {
+    HearthstoneRunning, HearthstoneStopped,
+    GeometryChanged(WindowGeometry), GeometryLost,
+}
+
+pub enum OpponentCommand {
+    ListUpdated { player_numbers: Vec<i32>, player_names: HashMap<i32, String> },
+    HoverEnter { player_id: i32, cursor_x: i32, cursor_y: i32 }, HoverLeave,
+    CaptureBoard { player_id: i32, turn: u32 },
+}
+
+pub enum SessionCommand {
+    GameRecorded { placement: i32, hero_card_id: Option<String>, duration_secs: Option<u64> },
+}
+
+pub type UiMessage = UiCommand;  // Backward compatibility alias
 ```
 
-**Effort:** ~2-3 hours
+**Verification:** All 283 tests passing, clippy clean. Nested enums are exported from `ui/mod.rs` and used in `main.rs` for message construction.
 
 ---
 
@@ -347,7 +366,7 @@ let turn = state.bg_turn().max(0) as u32;
 |-------|----------|--------|------------------|--------|
 | Extract GameController | High | 4-6h | Before Phase 4 | ✅ Done (Feb 15) |
 | Bounded channel | Medium | 30m | Phase 4 | ✅ Done (Feb 18) |
-| Split UiMessage | Medium | 2-3h | Phase 4 | Pending |
+| Split UiMessage | Medium | 2-3h | Phase 4 | ✅ Done (Feb 18) |
 | Audit panics | Medium | 1h | Phase 4 | Pending |
 | API retry logic | Low | 2h | Phase 5+ | Pending |
 | Split LogEvent | Low | 2h | Phase 5+ | Pending |
@@ -361,10 +380,11 @@ let turn = state.bg_turn().max(0) as u32;
 
 ### During Phase 4
 - [x] Add bounded channel (Feb 18 2026)
+- [x] Split UiMessage enum (Feb 18 2026)
 - [ ] Audit expect/unwrap calls
 
 ### Before Phase 6 (Combat Simulator)
-- [ ] Split UiMessage enum - combat sim will add many new message types
+- [x] Split UiMessage enum - combat sim will add many new message types (Feb 18 2026)
 - [ ] Split LogEvent enum - combat sim needs detailed entity tracking
 
 ---

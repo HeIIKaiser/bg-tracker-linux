@@ -41,8 +41,10 @@ use battlegrounds_tracker::ui::panels::turn_counter::TurnCounterPanel;
 use battlegrounds_tracker::ui::session_viewmodel::SessionViewModel;
 use battlegrounds_tracker::ui::{
     BgTrackerApp, GameViewModel, HeroPickingViewModel, OverlayManager, PanelContainer,
-    PanelPosition, UiMessage,
+    PanelPosition, UiCommand, GameCommand, HeroPickingCommand, WindowCommand, OpponentCommand, SessionCommand,
 };
+// Type alias for backward compatibility
+use battlegrounds_tracker::ui::UiMessage;
 use std::sync::RwLock;
 
 fn main() -> glib::ExitCode {
@@ -164,12 +166,12 @@ fn main() -> glib::ExitCode {
             let window_forwarder = tokio::spawn(async move {
                 while let Ok(event) = window_rx.recv().await {
                     let ui_message = match event {
-                        WindowDetectorEvent::HearthstoneRunning => UiMessage::HearthstoneRunning,
-                        WindowDetectorEvent::HearthstoneStopped => UiMessage::HearthstoneStopped,
+                        WindowDetectorEvent::HearthstoneRunning => UiCommand::Window(WindowCommand::HearthstoneRunning),
+                        WindowDetectorEvent::HearthstoneStopped => UiCommand::Window(WindowCommand::HearthstoneStopped),
                         WindowDetectorEvent::GeometryChanged(geometry) => {
-                            UiMessage::GeometryChanged(geometry)
+                            UiCommand::Window(WindowCommand::GeometryChanged(geometry))
                         }
-                        WindowDetectorEvent::GeometryLost => UiMessage::GeometryLost,
+                        WindowDetectorEvent::GeometryLost => UiCommand::Window(WindowCommand::GeometryLost),
                     };
                     if window_tx_clone.send(ui_message).await.is_err() {
                         break; // UI channel closed
@@ -339,311 +341,324 @@ fn main() -> glib::ExitCode {
 
                 // Handle overlay visibility and geometry based on Hearthstone + BG state
                 match &message {
-                    UiMessage::HearthstoneRunning => {
-                        hs_running = true;
-                        info!("Hearthstone detected");
-                        // Only show overlay if BG game is already active (mid-game tracker start)
-                        if bg_active {
-                            info!("BG game active - showing overlay");
-                            handler_overlay.show();
-                        } else {
-                            info!("Waiting for BG game to start");
-                        }
-                    }
-                    UiMessage::HearthstoneStopped => {
-                        info!("Hearthstone stopped - hiding overlay");
-                        hs_running = false;
-                        bg_active = false; // Game can't be active if HS stopped
-                        handler_overlay.hide();
-                        // Hide popup and opponent list
-                        opponent_popup.hide();
-                        opponent_list.hide();
-                        opponent_list.clear();
-                    }
-                    UiMessage::GeometryChanged(geometry) => {
-                        debug!(
-                            "Hearthstone window geometry: x={}, y={}, {}x{}",
-                            geometry.x, geometry.y, geometry.width, geometry.height
-                        );
-                        // Always update geometry (even when hidden) so it's ready when we show
-                        handler_overlay.update_geometry(Some(*geometry));
-                        // Track geometry for screenshot capture
-                        *current_geometry.borrow_mut() = Some(*geometry);
-                        // Update opponent list position to match game window
-                        opponent_list.update_geometry(
-                            geometry.x,
-                            geometry.y,
-                            geometry.width,
-                            geometry.height,
-                        );
-                    }
-                    UiMessage::GeometryLost => {
-                        debug!("Hearthstone window geometry lost");
-                        // Fall back to full-screen mode when geometry is unavailable
-                        handler_overlay.update_geometry(None);
-                        *current_geometry.borrow_mut() = None;
-                    }
-                    UiMessage::HeroChoicesAvailable { choices } => {
-                        info!("UI: Hero choices available ({} heroes)", choices.len());
-                        if let Ok(mut vm) = handler_hero_vm.write() {
-                            vm.set_choices(choices.clone());
-                        }
-                    }
-                    UiMessage::HeroStatsLoaded { stats } => {
-                        info!("UI: Hero stats loaded ({} entries)", stats.len());
-                        if let Ok(mut vm) = handler_hero_vm.write() {
-                            vm.set_stats(stats.clone());
-                            vm.sort_by_placement();
-                        }
-                    }
-                    UiMessage::HeroGuidesLoaded { guides } => {
-                        info!("UI: Hero guides loaded ({} entries)", guides.len());
-                        if let Ok(mut vm) = handler_hero_vm.write() {
-                            vm.set_guides(guides.clone());
-                        }
-                    }
-                    UiMessage::HeroDbfIdsResolved {
-                        card_id_to_dbf_id,
-                    } => {
-                        info!(
-                            "UI: Hero DBF IDs resolved ({} entries)",
-                            card_id_to_dbf_id.len()
-                        );
-                        if let Ok(mut vm) = handler_hero_vm.write() {
-                            // Set DBF IDs on choices by card_id lookup
-                            for (card_id, dbf_id) in card_id_to_dbf_id {
-                                vm.set_dbf_id_for_card(card_id, *dbf_id);
-                            }
-                        }
-                    }
-                    UiMessage::HeroStatsError { message } => {
-                        warn!("UI: Hero stats error: {}", message);
-                        if let Ok(mut vm) = handler_hero_vm.write() {
-                            vm.set_error(message.clone());
-                        }
-                    }
-                    UiMessage::HeroSelected { entity_id, card_id } => {
-                        info!("UI: Hero selected - {} (entity={})", card_id, entity_id);
-                        if let Ok(mut vm) = handler_hero_vm.write() {
-                            // During catchup mode, HeroSelected may fire before API response arrives.
-                            // Only clear if not still loading - otherwise mark for delayed clear.
-                            if vm.is_loading() {
-                                info!("UI: Hero selected while loading, marking for delayed clear");
-                                vm.mark_hero_selected();
+                    UiCommand::Window(window_cmd) => match window_cmd {
+                        WindowCommand::HearthstoneRunning => {
+                            hs_running = true;
+                            info!("Hearthstone detected");
+                            // Only show overlay if BG game is already active (mid-game tracker start)
+                            if bg_active {
+                                info!("BG game active - showing overlay");
+                                handler_overlay.show();
                             } else {
-                                vm.clear();
+                                info!("Waiting for BG game to start");
                             }
                         }
-                    }
-                    UiMessage::GameRecorded { placement, hero_card_id, duration_secs } => {
-                        info!(
-                            "UI: Game recorded - placement={}, hero={:?}, duration={:?}s",
-                            placement, hero_card_id, duration_secs
-                        );
-                        
-                        // Record to database if available
-                        if let (Some(db), Some(session_id)) = (&handler_database, handler_session_vm.read().ok().and_then(|vm| vm.current_session_id()))
-                            && let Ok(db_guard) = db.lock()
-                        {
-                            // Use "unknown" as fallback if hero_card_id is not available
-                            let hero = hero_card_id.as_deref().unwrap_or("unknown");
-                            match db_guard.record_game(
-                                session_id,
-                                hero,
-                                *placement,
-                                *duration_secs,
-                            ) {
-                                Ok(game_record) => {
-                                    info!("Game {} recorded to database (session {})", game_record.id, session_id);
-                                }
-                                Err(e) => {
-                                    warn!("Failed to record game to database: {}", e);
-                                }
-                            }
+                        WindowCommand::HearthstoneStopped => {
+                            info!("Hearthstone stopped - hiding overlay");
+                            hs_running = false;
+                            bg_active = false; // Game can't be active if HS stopped
+                            handler_overlay.hide();
+                            // Hide popup and opponent list
+                            opponent_popup.hide();
+                            opponent_list.hide();
+                            opponent_list.clear();
                         }
-                        
-                        // Update viewmodel (in-memory stats)
-                        if let Ok(mut vm) = handler_session_vm.write() {
-                            vm.add_game(*placement);
-                            info!(
-                                "Session stats updated: {} games, avg={:?}",
-                                vm.games_played(),
-                                vm.avg_placement()
+                        WindowCommand::GeometryChanged(geometry) => {
+                            debug!(
+                                "Hearthstone window geometry: x={}, y={}, {}x{}",
+                                geometry.x, geometry.y, geometry.width, geometry.height
+                            );
+                            // Always update geometry (even when hidden) so it's ready when we show
+                            handler_overlay.update_geometry(Some(*geometry));
+                            // Track geometry for screenshot capture
+                            *current_geometry.borrow_mut() = Some(*geometry);
+                            // Update opponent list position to match game window
+                            opponent_list.update_geometry(
+                                geometry.x,
+                                geometry.y,
+                                geometry.width,
+                                geometry.height,
                             );
                         }
-                    }
-                    UiMessage::GameStarted { game_id } => {
-                        info!("BG game started (game_id={})", game_id);
-                        bg_active = true;
-                        if hs_running {
-                            info!("Showing overlay for BG game");
-                            handler_overlay.show();
+                        WindowCommand::GeometryLost => {
+                            debug!("Hearthstone window geometry lost");
+                            // Fall back to full-screen mode when geometry is unavailable
+                            handler_overlay.update_geometry(None);
+                            *current_geometry.borrow_mut() = None;
                         }
-                        // Initialize screenshot storage for this game session using stable game_id
-                        // Only create if not already initialized (e.g., from CatchupComplete or previous GameStarted)
-                        // This prevents GameOver recovery from replacing the correct storage with a fallback ID
-                        if screenshot_storage.borrow().is_none() {
-                            match ScreenshotStorage::new(game_id) {
-                                Ok(storage) => {
-                                    info!("Screenshot storage initialized: {}", storage.game_dir().display());
-                                    *screenshot_storage.borrow_mut() = Some(storage);
-                                }
-                                Err(e) => {
-                                    warn!("Failed to create screenshot storage: {}", e);
+                    },
+                    UiCommand::HeroPicking(hero_cmd) => match hero_cmd {
+                        HeroPickingCommand::ChoicesAvailable { choices } => {
+                            info!("UI: Hero choices available ({} heroes)", choices.len());
+                            if let Ok(mut vm) = handler_hero_vm.write() {
+                                vm.set_choices(choices.clone());
+                            }
+                        }
+                        HeroPickingCommand::StatsLoaded { stats } => {
+                            info!("UI: Hero stats loaded ({} entries)", stats.len());
+                            if let Ok(mut vm) = handler_hero_vm.write() {
+                                vm.set_stats(stats.clone());
+                                vm.sort_by_placement();
+                            }
+                        }
+                        HeroPickingCommand::GuidesLoaded { guides } => {
+                            info!("UI: Hero guides loaded ({} entries)", guides.len());
+                            if let Ok(mut vm) = handler_hero_vm.write() {
+                                vm.set_guides(guides.clone());
+                            }
+                        }
+                        HeroPickingCommand::DbfIdsResolved { card_id_to_dbf_id } => {
+                            info!(
+                                "UI: Hero DBF IDs resolved ({} entries)",
+                                card_id_to_dbf_id.len()
+                            );
+                            if let Ok(mut vm) = handler_hero_vm.write() {
+                                // Set DBF IDs on choices by card_id lookup
+                                for (card_id, dbf_id) in card_id_to_dbf_id {
+                                    vm.set_dbf_id_for_card(card_id, *dbf_id);
                                 }
                             }
-                        } else {
-                            debug!("Screenshot storage already initialized, skipping (game_id={})", game_id);
                         }
-                    }
-                    UiMessage::GameEnded => {
-                        info!("BG game ended - hiding overlay");
-                        bg_active = false;
-                        handler_overlay.hide();
-                        // Explicitly clean up screenshot storage (Drop no longer auto-cleans)
-                        if let Some(mut storage) = screenshot_storage.borrow_mut().take() {
-                            info!("Cleaning up screenshot storage");
-                            storage.cleanup();
+                        HeroPickingCommand::StatsError { message } => {
+                            warn!("UI: Hero stats error: {}", message);
+                            if let Ok(mut vm) = handler_hero_vm.write() {
+                                vm.set_error(message.clone());
+                            }
                         }
-                        // Hide popup and opponent list
-                        opponent_popup.hide();
-                        opponent_list.hide();
-                        opponent_list.clear();
-                    }
-                    UiMessage::CatchupComplete { turn, is_game_active, game_id } => {
-                        info!(
-                            "Catchup complete: turn={}, game_active={}, game_id={:?}",
-                            turn, is_game_active, game_id
-                        );
-                        if *is_game_active {
+                        HeroPickingCommand::Selected { entity_id, card_id } => {
+                            info!("UI: Hero selected - {} (entity={})", card_id, entity_id);
+                            if let Ok(mut vm) = handler_hero_vm.write() {
+                                // During catchup mode, HeroSelected may fire before API response arrives.
+                                // Only clear if not still loading - otherwise mark for delayed clear.
+                                if vm.is_loading() {
+                                    info!("UI: Hero selected while loading, marking for delayed clear");
+                                    vm.mark_hero_selected();
+                                } else {
+                                    vm.clear();
+                                }
+                            }
+                        }
+                    },
+                    UiCommand::Session(session_cmd) => match session_cmd {
+                        SessionCommand::GameRecorded { placement, hero_card_id, duration_secs } => {
+                            info!(
+                                "UI: Game recorded - placement={}, hero={:?}, duration={:?}s",
+                                placement, hero_card_id, duration_secs
+                            );
+                            
+                            // Record to database if available
+                            if let (Some(db), Some(session_id)) = (&handler_database, handler_session_vm.read().ok().and_then(|vm| vm.current_session_id()))
+                                && let Ok(db_guard) = db.lock()
+                            {
+                                // Use "unknown" as fallback if hero_card_id is not available
+                                let hero = hero_card_id.as_deref().unwrap_or("unknown");
+                                match db_guard.record_game(
+                                    session_id,
+                                    hero,
+                                    *placement,
+                                    *duration_secs,
+                                ) {
+                                    Ok(game_record) => {
+                                        info!("Game {} recorded to database (session {})", game_record.id, session_id);
+                                    }
+                                    Err(e) => {
+                                        warn!("Failed to record game to database: {}", e);
+                                    }
+                                }
+                            }
+                            
+                            // Update viewmodel (in-memory stats)
+                            if let Ok(mut vm) = handler_session_vm.write() {
+                                vm.add_game(*placement);
+                                info!(
+                                    "Session stats updated: {} games, avg={:?}",
+                                    vm.games_played(),
+                                    vm.avg_placement()
+                                );
+                            }
+                        }
+                    },
+                    UiCommand::Game(game_cmd) => match game_cmd {
+                        GameCommand::Started { game_id } => {
+                            info!("BG game started (game_id={})", game_id);
                             bg_active = true;
                             if hs_running {
-                                info!("Mid-game start detected - showing overlay");
+                                info!("Showing overlay for BG game");
                                 handler_overlay.show();
                             }
-                            // Initialize screenshot storage for mid-game catchup
-                            // Use provided game_id (from log timestamp) or generate new one
+                            // Initialize screenshot storage for this game session using stable game_id
+                            // Only create if not already initialized (e.g., from CatchupComplete or previous GameStarted)
+                            // This prevents GameOver recovery from replacing the correct storage with a fallback ID
                             if screenshot_storage.borrow().is_none() {
-                                let storage_game_id = game_id.clone().unwrap_or_else(ScreenshotStorage::generate_game_id);
-                                match ScreenshotStorage::new(&storage_game_id) {
+                                match ScreenshotStorage::new(game_id) {
                                     Ok(storage) => {
-                                        info!("Screenshot storage initialized (catchup): {}", storage.game_dir().display());
+                                        info!("Screenshot storage initialized: {}", storage.game_dir().display());
                                         *screenshot_storage.borrow_mut() = Some(storage);
                                     }
                                     Err(e) => {
                                         warn!("Failed to create screenshot storage: {}", e);
                                     }
                                 }
+                            } else {
+                                debug!("Screenshot storage already initialized, skipping (game_id={})", game_id);
                             }
                         }
-                        // If not game_active, overlay stays hidden
-                    }
-                    UiMessage::CaptureOpponentBoard { player_id, turn } => {
-                        // Capture screenshot of opponent's board after a delay
-                        // The delay allows the combat animation to settle and show the opponent's board
-                        let storage_clone = Rc::clone(&screenshot_storage);
-                        let geometry_clone = Rc::clone(&current_geometry);
-                        let opponent_list_clone = Rc::clone(&opponent_list);
-                        let player_id = *player_id;
-                        let turn = *turn;
-                        
-                        info!("Scheduling screenshot capture for opponent {} in 4 seconds", player_id);
-                        
-                        glib::timeout_add_local_once(
-                            std::time::Duration::from_millis(4000),
-                            move || {
-                                let geometry_guard = geometry_clone.borrow();
-                                let mut storage_guard = storage_clone.borrow_mut();
-                                
-                                if let (Some(storage), Some(geometry)) = (storage_guard.as_mut(), geometry_guard.as_ref()) {
-                                    let region = BoardRegion::calculate_opponent_board_region(
-                                        geometry.x,
-                                        geometry.y,
-                                        geometry.width,
-                                        geometry.height,
-                                    );
-                                    info!(
-                                        "Capturing opponent {} board: region ({},{}) {}x{}",
-                                        player_id, region.x, region.y, region.width, region.height
-                                    );
-                                    
-                                    let screen_capture = ScreenCapture::new();
-                                    match screen_capture.capture_region(&region) {
-                                        Ok(image) => {
-                                            match storage.save_opponent_board(player_id, &image, turn) {
-                                                Ok(path) => {
-                                                    info!("Saved opponent {} screenshot to {}", player_id, path.display());
-                                                    // Update the opponent list so hover shows the screenshot
-                                                    opponent_list_clone.update_screenshot(player_id, path, turn);
-                                                }
-                                                Err(e) => {
-                                                    warn!("Failed to save opponent {} screenshot: {}", player_id, e);
-                                                }
-                                            }
+                        GameCommand::Ended => {
+                            info!("BG game ended - hiding overlay");
+                            bg_active = false;
+                            handler_overlay.hide();
+                            // Explicitly clean up screenshot storage (Drop no longer auto-cleans)
+                            if let Some(mut storage) = screenshot_storage.borrow_mut().take() {
+                                info!("Cleaning up screenshot storage");
+                                storage.cleanup();
+                            }
+                            // Hide popup and opponent list
+                            opponent_popup.hide();
+                            opponent_list.hide();
+                            opponent_list.clear();
+                        }
+                        GameCommand::CatchupComplete { turn, is_game_active, game_id } => {
+                            info!(
+                                "Catchup complete: turn={}, game_active={}, game_id={:?}",
+                                turn, is_game_active, game_id
+                            );
+                            if *is_game_active {
+                                bg_active = true;
+                                if hs_running {
+                                    info!("Mid-game start detected - showing overlay");
+                                    handler_overlay.show();
+                                }
+                                // Initialize screenshot storage for mid-game catchup
+                                // Use provided game_id (from log timestamp) or generate new one
+                                if screenshot_storage.borrow().is_none() {
+                                    let storage_game_id = game_id.clone().unwrap_or_else(ScreenshotStorage::generate_game_id);
+                                    match ScreenshotStorage::new(&storage_game_id) {
+                                        Ok(storage) => {
+                                            info!("Screenshot storage initialized (catchup): {}", storage.game_dir().display());
+                                            *screenshot_storage.borrow_mut() = Some(storage);
                                         }
                                         Err(e) => {
-                                            warn!("Failed to capture opponent {} board: {}", player_id, e);
+                                            warn!("Failed to create screenshot storage: {}", e);
                                         }
-                                    }
-                                } else {
-                                    if storage_guard.is_none() {
-                                        warn!("Screenshot capture requested but storage not initialized");
-                                    }
-                                    if geometry_guard.is_none() {
-                                        warn!("Screenshot capture requested but window geometry unknown");
                                     }
                                 }
                             }
-                        );
-                    }
-                    UiMessage::OpponentListUpdated { player_numbers, player_names } => {
-                        debug!("Opponent list updated: {:?}", player_numbers);
-                        
-                        // Update the opponent list window with new opponent data
-                        let storage_guard = screenshot_storage.borrow();
-                        let opponents: Vec<OpponentInfo> = player_numbers
-                            .iter()
-                            .enumerate()
-                            .map(|(idx, &player_num)| {
-                                let name = player_names
-                                    .get(&player_num)
-                                    .cloned()
-                                    .unwrap_or_else(|| format!("Player {}", player_num));
-                                
-                                let (screenshot_path, screenshot_turn) = storage_guard
-                                    .as_ref()
-                                    .map(|s| (s.get_opponent_board_path(player_num), s.get_capture_turn(player_num)))
-                                    .unwrap_or((None, None));
-                                
-                                OpponentInfo {
-                                    player_number: player_num,
-                                    display_name: name,
-                                    hero_card_id: None, // TODO: Track hero card IDs
-                                    screenshot_path,
-                                    screenshot_turn,
-                                    leaderboard_place: (idx + 1) as i32, // Position in list (1-indexed)
-                                    is_eliminated: false, // TODO: Track elimination state
-                                }
-                            })
-                            .collect();
-                        drop(storage_guard); // Release borrow before calling update_opponents
-                        
-                        opponent_list.update_opponents(opponents);
-                        
-                        // Show the list window if we have opponents and game is active
-                        if !player_numbers.is_empty() && bg_active {
-                            opponent_list.show();
+                            // If not game_active, overlay stays hidden
                         }
-                    }
-                    UiMessage::OpponentHoverEnter { player_id, cursor_x, cursor_y } => {
-                        // Direct hover event (from tokio-based detector if we switch to it)
-                        debug!("Hover enter event: player {} at ({}, {})", player_id, cursor_x, cursor_y);
-                    }
-                    UiMessage::OpponentHoverLeave => {
-                        // Direct hover event (from tokio-based detector if we switch to it)
-                        debug!("Hover leave event");
-                    }
-                    _ => {}
+                        GameCommand::TurnChanged(_) 
+                        | GameCommand::HeroSelectionStarted 
+                        | GameCommand::CombatStarted 
+                        | GameCommand::RecruitStarted => {
+                            // These are handled by GameViewModel::handle_message
+                        }
+                    },
+                    UiCommand::Opponent(opponent_cmd) => match opponent_cmd {
+                        OpponentCommand::CaptureBoard { player_id, turn } => {
+                            // Capture screenshot of opponent's board after a delay
+                            // The delay allows the combat animation to settle and show the opponent's board
+                            let storage_clone = Rc::clone(&screenshot_storage);
+                            let geometry_clone = Rc::clone(&current_geometry);
+                            let opponent_list_clone = Rc::clone(&opponent_list);
+                            let player_id = *player_id;
+                            let turn = *turn;
+                            
+                            info!("Scheduling screenshot capture for opponent {} in 4 seconds", player_id);
+                            
+                            glib::timeout_add_local_once(
+                                std::time::Duration::from_millis(4000),
+                                move || {
+                                    let geometry_guard = geometry_clone.borrow();
+                                    let mut storage_guard = storage_clone.borrow_mut();
+                                    
+                                    if let (Some(storage), Some(geometry)) = (storage_guard.as_mut(), geometry_guard.as_ref()) {
+                                        let region = BoardRegion::calculate_opponent_board_region(
+                                            geometry.x,
+                                            geometry.y,
+                                            geometry.width,
+                                            geometry.height,
+                                        );
+                                        info!(
+                                            "Capturing opponent {} board: region ({},{}) {}x{}",
+                                            player_id, region.x, region.y, region.width, region.height
+                                        );
+                                        
+                                        let screen_capture = ScreenCapture::new();
+                                        match screen_capture.capture_region(&region) {
+                                            Ok(image) => {
+                                                match storage.save_opponent_board(player_id, &image, turn) {
+                                                    Ok(path) => {
+                                                        info!("Saved opponent {} screenshot to {}", player_id, path.display());
+                                                        // Update the opponent list so hover shows the screenshot
+                                                        opponent_list_clone.update_screenshot(player_id, path, turn);
+                                                    }
+                                                    Err(e) => {
+                                                        warn!("Failed to save opponent {} screenshot: {}", player_id, e);
+                                                    }
+                                                }
+                                            }
+                                            Err(e) => {
+                                                warn!("Failed to capture opponent {} board: {}", player_id, e);
+                                            }
+                                        }
+                                    } else {
+                                        if storage_guard.is_none() {
+                                            warn!("Screenshot capture requested but storage not initialized");
+                                        }
+                                        if geometry_guard.is_none() {
+                                            warn!("Screenshot capture requested but window geometry unknown");
+                                        }
+                                    }
+                                }
+                            );
+                        }
+                        OpponentCommand::ListUpdated { player_numbers, player_names } => {
+                            debug!("Opponent list updated: {:?}", player_numbers);
+                            
+                            // Update the opponent list window with new opponent data
+                            let storage_guard = screenshot_storage.borrow();
+                            let opponents: Vec<OpponentInfo> = player_numbers
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, &player_num)| {
+                                    let name = player_names
+                                        .get(&player_num)
+                                        .cloned()
+                                        .unwrap_or_else(|| format!("Player {}", player_num));
+                                    
+                                    let (screenshot_path, screenshot_turn) = storage_guard
+                                        .as_ref()
+                                        .map(|s| (s.get_opponent_board_path(player_num), s.get_capture_turn(player_num)))
+                                        .unwrap_or((None, None));
+                                    
+                                    OpponentInfo {
+                                        player_number: player_num,
+                                        display_name: name,
+                                        hero_card_id: None, // TODO: Track hero card IDs
+                                        screenshot_path,
+                                        screenshot_turn,
+                                        leaderboard_place: (idx + 1) as i32, // Position in list (1-indexed)
+                                        is_eliminated: false, // TODO: Track elimination state
+                                    }
+                                })
+                                .collect();
+                            drop(storage_guard); // Release borrow before calling update_opponents
+                            
+                            opponent_list.update_opponents(opponents);
+                            
+                            // Show the list window if we have opponents and game is active
+                            if !player_numbers.is_empty() && bg_active {
+                                opponent_list.show();
+                            }
+                        }
+                        OpponentCommand::HoverEnter { player_id, cursor_x, cursor_y } => {
+                            // Direct hover event (from tokio-based detector if we switch to it)
+                            debug!("Hover enter event: player {} at ({}, {})", player_id, cursor_x, cursor_y);
+                        }
+                        OpponentCommand::HoverLeave => {
+                            // Direct hover event (from tokio-based detector if we switch to it)
+                            debug!("Hover leave event");
+                        }
+                    },
                 }
 
                 // Update viewmodel
@@ -714,7 +729,7 @@ fn load_panel_css() {
 /// not currently implemented, so we use guides as a fallback.
 async fn fetch_hero_stats(
     choices: Vec<HeroChoice>,
-    tx: async_channel::Sender<UiMessage>,
+    tx: async_channel::Sender<UiCommand>,
     card_db: Arc<CardDatabase>,
     client: Arc<HSReplayClient>,
 ) {
@@ -732,18 +747,18 @@ async fn fetch_hero_stats(
     if card_id_to_dbf_id.is_empty() {
         warn!("Could not resolve any hero card IDs to DBF IDs - card database may not be loaded");
         let _ = tx
-            .send(UiMessage::HeroStatsError {
+            .send(UiCommand::HeroPicking(HeroPickingCommand::StatsError {
                 message: "Card database not available".to_string(),
-            })
+            }))
             .await;
         return;
     }
 
     // Send DBF ID mapping to UI so it can match stats/guides to choices
     let _ = tx
-        .send(UiMessage::HeroDbfIdsResolved {
+        .send(UiCommand::HeroPicking(HeroPickingCommand::DbfIdsResolved {
             card_id_to_dbf_id: card_id_to_dbf_id.clone(),
-        })
+        }))
         .await;
 
     let dbf_ids: Vec<i32> = card_id_to_dbf_id.iter().map(|(_, dbf_id)| *dbf_id).collect();
@@ -776,7 +791,7 @@ async fn fetch_hero_stats(
                     })
                     .collect();
 
-                let _ = tx.send(UiMessage::HeroStatsLoaded { stats }).await;
+                let _ = tx.send(UiCommand::HeroPicking(HeroPickingCommand::StatsLoaded { stats })).await;
             } else {
                 // No stats available, send guides instead
                 let guides: Vec<(i32, String)> = hero_infos
@@ -792,15 +807,15 @@ async fn fetch_hero_stats(
                     info!("Sending {} hero guides to UI", guides.len());
                 }
 
-                let _ = tx.send(UiMessage::HeroGuidesLoaded { guides }).await;
+                let _ = tx.send(UiCommand::HeroPicking(HeroPickingCommand::GuidesLoaded { guides })).await;
             }
         }
         Err(e) => {
             warn!("Failed to fetch hero info: {}", e);
             let _ = tx
-                .send(UiMessage::HeroStatsError {
+                .send(UiCommand::HeroPicking(HeroPickingCommand::StatsError {
                     message: format!("API error: {}", e),
-                })
+                }))
                 .await;
         }
     }
@@ -861,11 +876,11 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
             // Take pending_game_id - it was captured during catchup when CREATE_GAME was parsed
             let game_id = pending_game_id.take();
             info!("CatchupComplete with game_id: {:?}", game_id);
-            let _ = tx.send_blocking(UiMessage::CatchupComplete {
+            let _ = tx.send_blocking(UiCommand::Game(GameCommand::CatchupComplete {
                 turn,
                 is_game_active: is_active,
                 game_id,
-            });
+            }));
             
             // If game is active, also send opponent list so it displays immediately after catchup
             if is_active {
@@ -876,10 +891,10 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
                         "Sending OpponentListUpdated after catchup: {} opponents",
                         player_numbers.len()
                     );
-                    let _ = tx.send_blocking(UiMessage::OpponentListUpdated {
+                    let _ = tx.send_blocking(UiCommand::Opponent(OpponentCommand::ListUpdated {
                         player_numbers,
                         player_names,
-                    });
+                    }));
                 }
             }
             continue;
@@ -973,7 +988,7 @@ fn process_and_dispatch(
                     warn!("No pending game_id from log timestamp, using fallback");
                     ScreenshotStorage::generate_game_id()
                 });
-                let _ = ui_tx.send_blocking(UiMessage::GameStarted { game_id });
+                let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::Started { game_id }));
             }
             
             StateChange::GameEnded { placement, hero_card_id, duration_secs } => {
@@ -981,33 +996,33 @@ fn process_and_dispatch(
                     placement, hero_card_id, duration_secs);
                 
                 // Send GameEnded to hide overlay
-                let _ = ui_tx.send_blocking(UiMessage::GameEnded);
+                let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::Ended));
                 
                 // If we have a valid placement, send GameRecorded for session tracking
                 // Database recording happens in the GTK message loop where db is accessible
                 if let Some(p) = placement {
-                    let _ = ui_tx.send_blocking(UiMessage::GameRecorded {
+                    let _ = ui_tx.send_blocking(UiCommand::Session(SessionCommand::GameRecorded {
                         placement: p,
                         hero_card_id,
                         duration_secs,
-                    });
+                    }));
                 }
             }
             
             StateChange::TurnAdvanced(turn) => {
-                let _ = ui_tx.send_blocking(UiMessage::TurnChanged(turn));
+                let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::TurnChanged(turn)));
             }
             
             StateChange::HeroSelectionStarted => {
-                let _ = ui_tx.send_blocking(UiMessage::HeroSelectionStarted);
+                let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::HeroSelectionStarted));
             }
             
             StateChange::RecruitStarted => {
-                let _ = ui_tx.send_blocking(UiMessage::RecruitStarted);
+                let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::RecruitStarted));
             }
             
             StateChange::CombatStarted { next_opponent_id } => {
-                let _ = ui_tx.send_blocking(UiMessage::CombatStarted);
+                let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::CombatStarted));
                 
                 // Trigger screenshot capture for opponent board
                 // Only if we have the opponent ID and we're not in catchup mode
@@ -1020,17 +1035,17 @@ fn process_and_dispatch(
                         "Triggering screenshot capture for opponent {} (turn {})",
                         opponent_id, turn
                     );
-                    let _ = ui_tx.send_blocking(UiMessage::CaptureOpponentBoard {
+                    let _ = ui_tx.send_blocking(UiCommand::Opponent(OpponentCommand::CaptureBoard {
                         player_id: opponent_id,
                         turn,
-                    });
+                    }));
                 }
             }
             
             StateChange::HeroChoicesAvailable { choices } => {
-                let _ = ui_tx.send_blocking(UiMessage::HeroChoicesAvailable {
+                let _ = ui_tx.send_blocking(UiCommand::HeroPicking(HeroPickingCommand::ChoicesAvailable {
                     choices: choices.clone(),
-                });
+                }));
                 
                 // Spawn async task to fetch hero stats from API
                 let tx_clone = ui_tx.clone();
@@ -1042,17 +1057,17 @@ fn process_and_dispatch(
             }
             
             StateChange::HeroSelected { entity_id, card_id } => {
-                let _ = ui_tx.send_blocking(UiMessage::HeroSelected {
+                let _ = ui_tx.send_blocking(UiCommand::HeroPicking(HeroPickingCommand::Selected {
                     entity_id,
                     card_id,
-                });
+                }));
             }
             
             StateChange::OpponentListUpdated { player_numbers, player_names } => {
-                let _ = ui_tx.send_blocking(UiMessage::OpponentListUpdated {
+                let _ = ui_tx.send_blocking(UiCommand::Opponent(OpponentCommand::ListUpdated {
                     player_numbers,
                     player_names,
-                });
+                }));
             }
             
             StateChange::LocalPlayerIdentified { entity_id: _, account_hi, account_lo } => {

@@ -23,4 +23,7 @@ pub use overlay::{OverlayManager, OverlayWindow};
 pub use panel::{Panel, PanelContainer, PanelPosition};
 pub use panels::HeroPickingPanel;
 pub use session_viewmodel::SessionViewModel;
-pub use viewmodel::{GameViewModel, UiMessage};
+pub use viewmodel::{
+    GameCommand, GameViewModel, HeroPickingCommand, OpponentCommand, SessionCommand, UiCommand,
+    UiMessage, WindowCommand,
+};

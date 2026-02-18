@@ -2,6 +2,13 @@
 //!
 //! Provides a message-based system for updating the UI from the
 //! background log processing thread.
+//!
+//! Messages are organized into domain-specific enums for better organization:
+//! - `GameCommand` - game lifecycle and phase events
+//! - `HeroPickingCommand` - hero selection phase events
+//! - `WindowCommand` - Hearthstone process and window events
+//! - `OpponentCommand` - opponent tracking and screenshot events
+//! - `SessionCommand` - session recording events
 
 use async_channel::{Receiver, Sender};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -10,43 +17,25 @@ use crate::services::log_parser::HeroChoice;
 use crate::services::x11_geometry::WindowGeometry;
 use crate::ui::hero_picking_viewmodel::HeroStatsDisplay;
 
-/// Messages sent from the log processing thread to update the UI.
+/// Game lifecycle and phase events.
 #[derive(Debug, Clone)]
-pub enum UiMessage {
+pub enum GameCommand {
     /// Turn number has changed.
     TurnChanged(u32),
     /// A new game has started.
-    GameStarted {
+    Started {
         /// Unique identifier for this game, derived from log timestamp.
         /// Used for screenshot storage persistence across tracker restarts.
         game_id: String,
     },
     /// The current game has ended.
-    GameEnded,
-    /// Hero selection phase started with hero choices.
+    Ended,
+    /// Hero selection phase started.
     HeroSelectionStarted,
     /// Combat phase started.
     CombatStarted,
     /// Recruit phase started.
     RecruitStarted,
-    /// Capture screenshot of opponent's board at combat start.
-    CaptureOpponentBoard {
-        /// The opponent player's ID whose board should be captured.
-        player_id: i32,
-        /// Current turn number when capture was triggered.
-        turn: u32,
-    },
-    /// Cursor entered an opponent portrait in the leaderboard.
-    OpponentHoverEnter {
-        /// The opponent player's ID.
-        player_id: i32,
-        /// Cursor X position (screen coordinates).
-        cursor_x: i32,
-        /// Cursor Y position (screen coordinates).
-        cursor_y: i32,
-    },
-    /// Cursor left all opponent portraits.
-    OpponentHoverLeave,
     /// Mid-game catchup has completed.
     /// Sent after all historical events have been processed and before tail mode begins.
     CatchupComplete {
@@ -58,6 +47,49 @@ pub enum UiMessage {
         /// Derived from CREATE_GAME log timestamp during catchup.
         game_id: Option<String>,
     },
+}
+
+/// Hero selection phase events.
+#[derive(Debug, Clone)]
+pub enum HeroPickingCommand {
+    /// Hero choices are available (hero selection phase).
+    ChoicesAvailable {
+        /// Available hero choices
+        choices: Vec<HeroChoice>,
+    },
+    /// Hero stats loaded from API.
+    StatsLoaded {
+        /// Stats by DBF ID
+        stats: Vec<(i32, HeroStatsDisplay)>,
+    },
+    /// Hero guides loaded from API.
+    GuidesLoaded {
+        /// Guides by DBF ID
+        guides: Vec<(i32, String)>,
+    },
+    /// DBF IDs resolved for hero choices.
+    /// Sent before stats/guides to allow matching by DBF ID.
+    DbfIdsResolved {
+        /// Card ID to DBF ID mapping
+        card_id_to_dbf_id: Vec<(String, i32)>,
+    },
+    /// Hero stats loading failed.
+    StatsError {
+        /// Error message
+        message: String,
+    },
+    /// A hero was selected (hero selection complete).
+    Selected {
+        /// Entity ID of selected hero
+        entity_id: u32,
+        /// Card ID of selected hero
+        card_id: String,
+    },
+}
+
+/// Hearthstone process and window events.
+#[derive(Debug, Clone)]
+pub enum WindowCommand {
     /// Hearthstone process started running.
     HearthstoneRunning,
     /// Hearthstone process stopped.
@@ -66,47 +98,42 @@ pub enum UiMessage {
     GeometryChanged(WindowGeometry),
     /// Hearthstone window geometry lost (window closed but process may still run).
     GeometryLost,
-    /// Hero choices are available (hero selection phase).
-    HeroChoicesAvailable {
-        /// Available hero choices
-        choices: Vec<HeroChoice>,
-    },
-    /// Hero stats loaded from API.
-    HeroStatsLoaded {
-        /// Stats by DBF ID
-        stats: Vec<(i32, HeroStatsDisplay)>,
-    },
-    /// Hero guides loaded from API.
-    HeroGuidesLoaded {
-        /// Guides by DBF ID
-        guides: Vec<(i32, String)>,
-    },
+}
+
+/// Opponent tracking and screenshot events.
+#[derive(Debug, Clone)]
+pub enum OpponentCommand {
     /// Opponent list updated (for hover detection).
     /// Sent when leaderboard order changes or players are eliminated.
-    OpponentListUpdated {
+    ListUpdated {
         /// Player numbers in leaderboard order (1-8), excluding local player.
         player_numbers: Vec<i32>,
         /// Player names keyed by player number.
         player_names: std::collections::HashMap<i32, String>,
     },
-    /// DBF IDs resolved for hero choices.
-    /// Sent before stats/guides to allow matching by DBF ID.
-    HeroDbfIdsResolved {
-        /// Card ID to DBF ID mapping
-        card_id_to_dbf_id: Vec<(String, i32)>,
+    /// Cursor entered an opponent portrait in the leaderboard.
+    HoverEnter {
+        /// The opponent player's ID.
+        player_id: i32,
+        /// Cursor X position (screen coordinates).
+        cursor_x: i32,
+        /// Cursor Y position (screen coordinates).
+        cursor_y: i32,
     },
-    /// Hero stats loading failed.
-    HeroStatsError {
-        /// Error message
-        message: String,
+    /// Cursor left all opponent portraits.
+    HoverLeave,
+    /// Capture screenshot of opponent's board at combat start.
+    CaptureBoard {
+        /// The opponent player's ID whose board should be captured.
+        player_id: i32,
+        /// Current turn number when capture was triggered.
+        turn: u32,
     },
-    /// A hero was selected (hero selection complete).
-    HeroSelected {
-        /// Entity ID of selected hero
-        entity_id: u32,
-        /// Card ID of selected hero
-        card_id: String,
-    },
+}
+
+/// Session recording events.
+#[derive(Debug, Clone)]
+pub enum SessionCommand {
     /// A game result was recorded to the session.
     /// Sent after successfully recording a game to the database.
     GameRecorded {
@@ -118,6 +145,26 @@ pub enum UiMessage {
         duration_secs: Option<u64>,
     },
 }
+
+/// Top-level UI command enum containing all domain-specific message types.
+///
+/// Messages sent from the log processing thread to update the UI.
+#[derive(Debug, Clone)]
+pub enum UiCommand {
+    /// Game lifecycle and phase events.
+    Game(GameCommand),
+    /// Hero selection phase events.
+    HeroPicking(HeroPickingCommand),
+    /// Window and process events.
+    Window(WindowCommand),
+    /// Opponent tracking events.
+    Opponent(OpponentCommand),
+    /// Session recording events.
+    Session(SessionCommand),
+}
+
+/// Type alias for backward compatibility during migration.
+pub type UiMessage = UiCommand;
 
 /// Shared game state for UI display.
 ///
@@ -160,54 +207,49 @@ impl GameViewModel {
     }
 
     /// Process a UI message and update state accordingly.
-    pub fn handle_message(&self, message: &UiMessage) {
+    pub fn handle_message(&self, message: &UiCommand) {
         match message {
-            UiMessage::TurnChanged(turn) => {
-                self.set_turn(*turn);
-            }
-            UiMessage::GameStarted { .. } => {
-                self.set_game_active(true);
-                self.set_turn(0);
-            }
-            UiMessage::GameEnded => {
-                self.set_game_active(false);
-            }
-            UiMessage::HeroSelectionStarted
-            | UiMessage::CombatStarted
-            | UiMessage::RecruitStarted
-            | UiMessage::CaptureOpponentBoard { .. }
-            | UiMessage::OpponentHoverEnter { .. }
-            | UiMessage::OpponentHoverLeave => {
-                // Phase changes, screenshot capture, and hover events don't affect current state fields
-                // These are handled by their respective UI components
-            }
-            UiMessage::HearthstoneRunning
-            | UiMessage::HearthstoneStopped
-            | UiMessage::GeometryChanged(_)
-            | UiMessage::GeometryLost => {
+            UiCommand::Game(game_cmd) => match game_cmd {
+                GameCommand::TurnChanged(turn) => {
+                    self.set_turn(*turn);
+                }
+                GameCommand::Started { .. } => {
+                    self.set_game_active(true);
+                    self.set_turn(0);
+                }
+                GameCommand::Ended => {
+                    self.set_game_active(false);
+                }
+                GameCommand::HeroSelectionStarted
+                | GameCommand::CombatStarted
+                | GameCommand::RecruitStarted => {
+                    // Phase changes don't affect current state fields
+                    // These are handled by their respective UI components
+                }
+                GameCommand::CatchupComplete {
+                    turn,
+                    is_game_active,
+                    game_id: _,
+                } => {
+                    self.set_turn(*turn);
+                    self.set_game_active(*is_game_active);
+                }
+            },
+            UiCommand::Window(_) => {
                 // Window visibility and geometry are handled directly in main.rs
                 // These don't affect the game viewmodel state
             }
-            UiMessage::HeroChoicesAvailable { .. }
-            | UiMessage::HeroStatsLoaded { .. }
-            | UiMessage::HeroGuidesLoaded { .. }
-            | UiMessage::HeroDbfIdsResolved { .. }
-            | UiMessage::HeroStatsError { .. }
-            | UiMessage::HeroSelected { .. }
-            | UiMessage::OpponentListUpdated { .. }
-            | UiMessage::GameRecorded { .. } => {
+            UiCommand::HeroPicking(_) => {
                 // Hero picking events are handled by HeroPickingViewModel
-                // Opponent list updates are handled by hover detection code
-                // Game recorded events are handled by SessionViewModel
                 // These don't affect the basic game viewmodel state
             }
-            UiMessage::CatchupComplete {
-                turn,
-                is_game_active,
-                game_id: _,
-            } => {
-                self.set_turn(*turn);
-                self.set_game_active(*is_game_active);
+            UiCommand::Opponent(_) => {
+                // Opponent list updates and hover events are handled by hover detection code
+                // These don't affect the basic game viewmodel state
+            }
+            UiCommand::Session(_) => {
+                // Session events are handled by SessionViewModel
+                // These don't affect the basic game viewmodel state
             }
         }
     }
@@ -235,38 +277,38 @@ pub fn create_ui_channel() -> (Sender<UiMessage>, Receiver<UiMessage>) {
 /// Handle for sending UI messages from background threads.
 #[derive(Clone)]
 pub struct UiSender {
-    sender: Sender<UiMessage>,
+    sender: Sender<UiCommand>,
 }
 
 impl UiSender {
     /// Create a new UI sender from an async-channel Sender.
-    pub fn new(sender: Sender<UiMessage>) -> Self {
+    pub fn new(sender: Sender<UiCommand>) -> Self {
         Self { sender }
     }
 
     /// Send a UI message.
     ///
     /// Returns an error if the receiver has been dropped.
-    pub fn send(&self, message: UiMessage) -> Result<(), async_channel::SendError<UiMessage>> {
+    pub fn send(&self, message: UiCommand) -> Result<(), async_channel::SendError<UiCommand>> {
         self.sender.send_blocking(message)
     }
 
     /// Send a turn changed message.
-    pub fn send_turn_changed(&self, turn: u32) -> Result<(), async_channel::SendError<UiMessage>> {
-        self.send(UiMessage::TurnChanged(turn))
+    pub fn send_turn_changed(&self, turn: u32) -> Result<(), async_channel::SendError<UiCommand>> {
+        self.send(UiCommand::Game(GameCommand::TurnChanged(turn)))
     }
 
     /// Send a game started message.
     pub fn send_game_started(
         &self,
         game_id: String,
-    ) -> Result<(), async_channel::SendError<UiMessage>> {
-        self.send(UiMessage::GameStarted { game_id })
+    ) -> Result<(), async_channel::SendError<UiCommand>> {
+        self.send(UiCommand::Game(GameCommand::Started { game_id }))
     }
 
     /// Send a game ended message.
-    pub fn send_game_ended(&self) -> Result<(), async_channel::SendError<UiMessage>> {
-        self.send(UiMessage::GameEnded)
+    pub fn send_game_ended(&self) -> Result<(), async_channel::SendError<UiCommand>> {
+        self.send(UiCommand::Game(GameCommand::Ended))
     }
 
     /// Send a catchup complete message.
@@ -275,11 +317,11 @@ impl UiSender {
         turn: u32,
         is_game_active: bool,
         game_id: Option<String>,
-    ) -> Result<(), async_channel::SendError<UiMessage>> {
-        self.send(UiMessage::CatchupComplete {
+    ) -> Result<(), async_channel::SendError<UiCommand>> {
+        self.send(UiCommand::Game(GameCommand::CatchupComplete {
             turn,
             is_game_active,
             game_id,
-        })
+        }))
     }
 }
