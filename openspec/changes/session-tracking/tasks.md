@@ -44,49 +44,49 @@
 
 ## 7. GameController Modifications
 
-- [ ] 7.1 Add `game_started_at: Option<Instant>` field to GameController
-- [ ] 7.2 Update StateChange::GameEnded to include `hero_card_id: Option<String>` and `duration_secs: Option<u64>`
-- [ ] 7.3 Set game_started_at when CreateGame event is processed
-- [ ] 7.4 Populate hero_card_id from local player's hero when emitting GameEnded
-- [ ] 7.5 Calculate duration_secs from game_started_at when emitting GameEnded
-- [ ] 7.6 Update existing tests for new GameEnded fields
+- [x] 7.1 Add `game_started_at: Option<Instant>` field to GameController
+- [x] 7.2 Update StateChange::GameEnded to include `hero_card_id: Option<String>` and `duration_secs: Option<u64>`
+- [x] 7.3 Set game_started_at when CreateGame event is processed
+- [x] 7.4 Populate hero_card_id from local player's hero when emitting GameEnded
+- [x] 7.5 Calculate duration_secs from game_started_at when emitting GameEnded
+- [x] 7.6 Update existing tests for new GameEnded fields
 
 ## 8. SessionViewModel
 
-- [ ] 8.1 Create `src/ui/session_viewmodel.rs` with SessionViewModel struct
-- [ ] 8.2 Implement fields: games_played, total_placement, top4_count, first_place_count, current_session_id, is_visible
-- [ ] 8.3 Implement `add_game(placement: i32)` method
-- [ ] 8.4 Implement `avg_placement() -> Option<f32>` method
-- [ ] 8.5 Implement `top4_rate() -> Option<f32>` method
-- [ ] 8.6 Implement `reset_session(new_session_id: i64)` method
-- [ ] 8.7 Implement `set_visible(bool)` and `is_visible() -> bool` methods
-- [ ] 8.8 Add unit tests for all viewmodel methods
-- [ ] 8.9 Update `src/ui/mod.rs` to export SessionViewModel
+- [x] 8.1 Create `src/ui/session_viewmodel.rs` with SessionViewModel struct
+- [x] 8.2 Implement fields: games_played, total_placement, top4_count, first_place_count, current_session_id, is_visible
+- [x] 8.3 Implement `add_game(placement: i32)` method
+- [x] 8.4 Implement `avg_placement() -> Option<f32>` method
+- [x] 8.5 Implement `top4_rate() -> Option<f32>` method
+- [x] 8.6 Implement `reset_session(new_session_id: i64)` method
+- [x] 8.7 Implement `set_visible(bool)` and `is_visible() -> bool` methods
+- [x] 8.8 Add unit tests for all viewmodel methods
+- [x] 8.9 Update `src/ui/mod.rs` to export SessionViewModel
 
 ## 9. SessionPanel UI
 
-- [ ] 9.1 Create `src/ui/panels/session.rs` with SessionPanel struct
-- [ ] 9.2 Implement Panel trait (widget, set_visible, update)
-- [ ] 9.3 Create GTK4 layout: vertical box with labels for Games, Avg, Top4%, 1st
-- [ ] 9.4 Implement update logic with 250ms polling from viewmodel
-- [ ] 9.5 Add CSS styling matching other panels
-- [ ] 9.6 Update `src/ui/panels/mod.rs` to export SessionPanel
+- [x] 9.1 Create `src/ui/panels/session.rs` with SessionPanel struct
+- [x] 9.2 Implement Panel trait (widget, set_visible, update)
+- [x] 9.3 Create GTK4 layout: vertical box with labels for Games, Avg, Top4%, 1st
+- [x] 9.4 Implement update logic with 250ms polling from viewmodel
+- [x] 9.5 Add CSS styling matching other panels
+- [x] 9.6 Update `src/ui/panels/mod.rs` to export SessionPanel
 
 ## 10. Integration and Wiring
 
-- [ ] 10.1 Initialize Database in main.rs on startup
-- [ ] 10.2 Load or create session on startup
-- [ ] 10.3 Initialize SessionViewModel with stats from database
-- [ ] 10.4 Add SessionPanel to PanelContainer at BottomLeft position
-- [ ] 10.5 Add UiMessage variants for session events (GameRecorded, SessionReset)
-- [ ] 10.6 Handle StateChange::GameEnded to record game and update viewmodel
-- [ ] 10.7 Load Config on startup, use show_session_panel for initial visibility
+- [x] 10.1 Initialize Database in main.rs on startup
+- [x] 10.2 Load or create session on startup
+- [x] 10.3 Initialize SessionViewModel with stats from database
+- [x] 10.4 Add SessionPanel to PanelContainer at BottomLeft position
+- [x] 10.5 Add UiMessage::GameRecorded variant
+- [x] 10.6 Handle UiMessage::GameRecorded in message loop to update SessionViewModel
+- [x] 10.7 Update StateChange::GameEnded handler to record game and send GameRecorded message
 
 ## 11. Testing and Documentation
 
-- [ ] 11.1 Run all tests: `cargo test`
-- [ ] 11.2 Run clippy: `cargo clippy`
+- [x] 11.1 Run all tests: `cargo test`
+- [x] 11.2 Run clippy: `cargo clippy`
 - [ ] 11.3 Manual test: start tracker, play game, verify session stats update
 - [ ] 11.4 Manual test: restart tracker, verify session persists
-- [ ] 11.5 Run rust-skills code review
-- [ ] 11.6 Update tasks.md with Phase 4 status
+- [x] 11.5 Run rust-skills code review
+- [ ] 11.6 Update documentation

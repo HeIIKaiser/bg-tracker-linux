@@ -107,6 +107,16 @@ pub enum UiMessage {
         /// Card ID of selected hero
         card_id: String,
     },
+    /// A game result was recorded to the session.
+    /// Sent after successfully recording a game to the database.
+    GameRecorded {
+        /// The placement achieved (1-8)
+        placement: i32,
+        /// Hero card ID used in the game
+        hero_card_id: Option<String>,
+        /// Duration of the game in seconds
+        duration_secs: Option<u64>,
+    },
 }
 
 /// Shared game state for UI display.
@@ -184,9 +194,11 @@ impl GameViewModel {
             | UiMessage::HeroDbfIdsResolved { .. }
             | UiMessage::HeroStatsError { .. }
             | UiMessage::HeroSelected { .. }
-            | UiMessage::OpponentListUpdated { .. } => {
+            | UiMessage::OpponentListUpdated { .. }
+            | UiMessage::GameRecorded { .. } => {
                 // Hero picking events are handled by HeroPickingViewModel
                 // Opponent list updates are handled by hover detection code
+                // Game recorded events are handled by SessionViewModel
                 // These don't affect the basic game viewmodel state
             }
             UiMessage::CatchupComplete {
