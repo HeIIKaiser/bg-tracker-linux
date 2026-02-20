@@ -88,15 +88,46 @@ impl CompositionGuidesWindow {
         let container = GtkBox::new(Orientation::Vertical, 0);
         container.add_css_class("composition-guides-panel");
 
-        // Create scrolled window for content
-        let scrolled = ScrolledWindow::new();
-        scrolled.set_hscrollbar_policy(gtk4::PolicyType::Never);
-        scrolled.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
-        scrolled.set_min_content_height(200);
-        scrolled.set_max_content_height(480);
-        scrolled.set_propagate_natural_height(true);
+        // Add fixed header row with title and minimize button (outside scroll area)
+        let header_row = GtkBox::new(Orientation::Horizontal, 8);
+        header_row.add_css_class("composition-guides-header-row");
 
-        // Create content box for composition entries
+        let header = Label::new(Some("Composition Guides"));
+        header.add_css_class("composition-guides-header");
+        header.set_hexpand(true);
+        header.set_xalign(0.0);
+        header_row.append(&header);
+
+        // Minimize button
+        let minimize_btn = Label::new(Some("\u{2212}")); // minus sign
+        minimize_btn.add_css_class("minimize-button");
+        minimize_btn.set_tooltip_text(Some("Minimize"));
+
+        // Make minimize button clickable
+        let click_controller = gtk4::GestureClick::new();
+        let viewmodel_for_minimize = Arc::clone(&viewmodel);
+        click_controller.connect_released(move |_, _, _, _| {
+            if let Ok(mut vm) = viewmodel_for_minimize.write() {
+                vm.minimize();
+            }
+        });
+        minimize_btn.add_controller(click_controller);
+
+        header_row.append(&minimize_btn);
+        container.append(&header_row);
+
+        // Create scrolled window for content (below the fixed header)
+        // Use External policy to hide scrollbar completely while keeping scroll functionality
+        // This prevents the scrollbar from absorbing clicks
+        let scrolled = ScrolledWindow::new();
+        scrolled.set_hscrollbar_policy(gtk4::PolicyType::External);
+        scrolled.set_vscrollbar_policy(gtk4::PolicyType::External);
+        scrolled.set_min_content_height(200);
+        scrolled.set_max_content_height(450);
+        scrolled.set_propagate_natural_height(true);
+        scrolled.set_vexpand(true);
+
+        // Create content box for composition entries (scrollable)
         let content_box = GtkBox::new(Orientation::Vertical, 4);
         content_box.add_css_class("composition-guides-content");
         scrolled.set_child(Some(&content_box));
@@ -341,7 +372,10 @@ impl CompositionGuidesWindow {
     pub fn update_geometry(&self, game_x: i32, game_y: i32, game_width: u32, game_height: u32) {
         tracing::debug!(
             "Updating composition guides position for game window at ({}, {}) size {}x{}",
-            game_x, game_y, game_width, game_height
+            game_x,
+            game_y,
+            game_width,
+            game_height
         );
 
         // Get display - use default display since window may not have a surface yet
@@ -375,7 +409,9 @@ impl CompositionGuidesWindow {
 
                     tracing::debug!(
                         "Setting composition guides to monitor {} with margins (bottom={}, right={})",
-                        i, margin_bottom, margin_right
+                        i,
+                        margin_bottom,
+                        margin_right
                     );
 
                     // Update main panel window
@@ -440,6 +476,8 @@ impl CompositionGuidesWindow {
     }
 
     /// Update the content box with current viewmodel state.
+    /// Note: The header with minimize button is fixed outside the scroll area,
+    /// so this only updates the scrollable content (guides list).
     fn update_content(content_box: &GtkBox, viewmodel: &Arc<RwLock<CompositionGuidesViewModel>>) {
         // Clear existing children
         while let Some(child) = content_box.first_child() {
@@ -449,34 +487,6 @@ impl CompositionGuidesWindow {
         let Ok(vm) = viewmodel.read() else {
             return;
         };
-
-        // Add header row with title and minimize button
-        let header_row = GtkBox::new(Orientation::Horizontal, 8);
-        header_row.add_css_class("composition-guides-header-row");
-
-        let header = Label::new(Some("Composition Guides"));
-        header.add_css_class("composition-guides-header");
-        header.set_hexpand(true);
-        header.set_xalign(0.0);
-        header_row.append(&header);
-
-        // Minimize button
-        let minimize_btn = Label::new(Some("−"));
-        minimize_btn.add_css_class("minimize-button");
-        minimize_btn.set_tooltip_text(Some("Minimize"));
-
-        // Make minimize button clickable
-        let click_controller = gtk4::GestureClick::new();
-        let viewmodel_clone = Arc::clone(viewmodel);
-        click_controller.connect_released(move |_, _, _, _| {
-            if let Ok(mut vm) = viewmodel_clone.write() {
-                vm.minimize();
-            }
-        });
-        minimize_btn.add_controller(click_controller);
-
-        header_row.append(&minimize_btn);
-        content_box.append(&header_row);
 
         match vm.loading_state() {
             CompositionLoadingState::Idle => {
