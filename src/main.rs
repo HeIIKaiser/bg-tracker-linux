@@ -187,7 +187,7 @@ fn main() -> glib::ExitCode {
             let composition_fetcher = tokio::spawn(async move {
                 info!("Fetching composition guides from HSReplay...");
                 let client = HSReplayClient::new();
-                match client.get_composition_guides().await {
+                match client.get_composition_guides("en").await {
                     Ok(guides) => {
                         info!("Fetched {} composition guides", guides.len());
                         let _ = composition_tx
@@ -281,12 +281,9 @@ fn main() -> glib::ExitCode {
         let builder_viewmodel = Arc::clone(&activate_viewmodel);
         let builder_hero_vm = Arc::clone(&activate_hero_vm);
         let builder_session_vm = Arc::clone(&activate_session_vm);
-        let builder_composition_vm = Arc::clone(&activate_composition_vm);
 
         // Set up the child builder that creates panel container on demand
         overlay_manager.set_child_builder(move || {
-            use battlegrounds_tracker::ui::panels::CompositionGuidesPanel;
-
             // Create panel container
             let mut panel_container = PanelContainer::new();
 
@@ -302,16 +299,20 @@ fn main() -> glib::ExitCode {
             let session_panel = SessionPanel::new(Arc::clone(&builder_session_vm));
             panel_container.register(session_panel, PanelPosition::BottomLeft);
 
-            // Create and register composition guides panel (bottom-right corner)
-            // Panel is hidden by default, can be toggled via CompositionCommand::ToggleVisibility
-            let composition_panel = CompositionGuidesPanel::new(Arc::clone(&builder_composition_vm));
-            panel_container.register(composition_panel, PanelPosition::BottomRight);
+            // Note: Composition guides panel is a separate interactive window,
+            // not part of the click-through overlay panel container
 
             // Return the container widget
             // Note: We need to store the container somewhere to keep it alive
             // and allow updates. Using a static/thread-local for now.
             panel_container.widget().clone().upcast()
         });
+
+        // Create composition guides window (separate interactive window, not part of overlay)
+        use battlegrounds_tracker::ui::panels::CompositionGuidesWindow;
+        let composition_window = std::rc::Rc::new(CompositionGuidesWindow::new(
+            Arc::clone(&activate_composition_vm),
+        ));
 
         // BG-only overlay visibility state tracking
         // Overlay is only shown when BOTH conditions are true:
@@ -332,6 +333,7 @@ fn main() -> glib::ExitCode {
         let handler_composition_vm = Arc::clone(&activate_composition_vm);
         let handler_database = activate_database.clone();
         let handler_overlay = std::rc::Rc::clone(&overlay_manager);
+        let handler_composition_window = std::rc::Rc::clone(&composition_window);
 
         // Set up message receiver in the glib main context
         let rx_clone = rx.clone();
@@ -397,10 +399,11 @@ fn main() -> glib::ExitCode {
                             hs_running = false;
                             bg_active = false; // Game can't be active if HS stopped
                             handler_overlay.hide();
-                            // Hide popup and opponent list
+                            // Hide popup, opponent list, and composition guides
                             opponent_popup.hide();
                             opponent_list.hide();
                             opponent_list.clear();
+                            handler_composition_window.hide();
                         }
                         WindowCommand::GeometryChanged(geometry) => {
                             debug!(
@@ -413,6 +416,13 @@ fn main() -> glib::ExitCode {
                             *current_geometry.borrow_mut() = Some(*geometry);
                             // Update opponent list position to match game window
                             opponent_list.update_geometry(
+                                geometry.x,
+                                geometry.y,
+                                geometry.width,
+                                geometry.height,
+                            );
+                            // Update composition guides window position to match game window
+                            handler_composition_window.update_geometry(
                                 geometry.x,
                                 geometry.y,
                                 geometry.width,
@@ -524,6 +534,8 @@ fn main() -> glib::ExitCode {
                             if hs_running {
                                 info!("Showing overlay for BG game");
                                 handler_overlay.show();
+                                // Show composition guides window
+                                handler_composition_window.show();
                             }
                             // Initialize screenshot storage for this game session using stable game_id
                             // Only create if not already initialized (e.g., from CatchupComplete or previous GameStarted)
@@ -551,10 +563,11 @@ fn main() -> glib::ExitCode {
                                 info!("Cleaning up screenshot storage");
                                 storage.cleanup();
                             }
-                            // Hide popup and opponent list
+                            // Hide popup, opponent list, and composition guides
                             opponent_popup.hide();
                             opponent_list.hide();
                             opponent_list.clear();
+                            handler_composition_window.hide();
                         }
                         GameCommand::CatchupComplete { turn, is_game_active, game_id } => {
                             info!(
@@ -566,6 +579,8 @@ fn main() -> glib::ExitCode {
                                 if hs_running {
                                     info!("Mid-game start detected - showing overlay");
                                     handler_overlay.show();
+                                    // Show composition guides window
+                                    handler_composition_window.show();
                                 }
                                 // Initialize screenshot storage for mid-game catchup
                                 // Use provided game_id (from log timestamp) or generate new one

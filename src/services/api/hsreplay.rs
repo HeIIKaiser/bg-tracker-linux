@@ -389,8 +389,17 @@ impl HSReplayClient {
     ///
     /// Returns strategy guides for different Battlegrounds compositions
     /// such as Murlocs, Mechs, Dragons, etc.
-    pub async fn get_composition_guides(&self) -> Result<Vec<CompositionGuide>, HSReplayError> {
-        let url = format!("{}/battlegrounds/comp_guides/", HSREPLAY_API_BASE);
+    ///
+    /// # Arguments
+    /// * `language` - Language code for guide text (e.g., "en", "de", "fr")
+    pub async fn get_composition_guides(
+        &self,
+        language: &str,
+    ) -> Result<Vec<CompositionGuide>, HSReplayError> {
+        let url = format!(
+            "{}/battlegrounds/comp_guides/?language={}",
+            HSREPLAY_API_BASE, language
+        );
 
         let guides: Vec<CompositionGuide> = self.client.get(&url).await?;
         info!("Fetched {} composition guides from public API", guides.len());

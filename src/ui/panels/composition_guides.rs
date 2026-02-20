@@ -1,14 +1,18 @@
-//! Composition guides panel displaying Battlegrounds composition strategies.
+//! Composition guides window displaying Battlegrounds composition strategies.
 //!
 //! Shows tier-grouped composition guides (Murlocs, Mechs, Dragons, etc.)
 //! with strategic information from HSReplay.
+//!
+//! This is a standalone interactive window (not embedded in the click-through overlay)
+//! so users can scroll and click to expand composition details.
 
 use crate::ui::composition_viewmodel::{CompositionGuidesViewModel, CompositionLoadingState};
-use crate::ui::panel::Panel;
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{Box as GtkBox, CssProvider, Label, Orientation, ScrolledWindow, Widget};
+use gtk4::{Box as GtkBox, CssProvider, Label, Orientation, ScrolledWindow, Window};
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::RwLock;
 use std::time::Duration;
@@ -19,19 +23,56 @@ pub const COMPOSITION_GUIDES_PANEL_ID: &str = "composition_guides";
 /// Update interval for the composition guides panel (in milliseconds).
 const UPDATE_INTERVAL_MS: u64 = 250;
 
-/// Panel displaying composition guides.
-pub struct CompositionGuidesPanel {
-    container: GtkBox,
+/// Standalone window displaying composition guides.
+///
+/// Uses layer-shell to appear above the game window. Unlike the main overlay,
+/// this window is NOT click-through - users can scroll and click to expand guides.
+pub struct CompositionGuidesWindow {
+    window: Window,
     content_box: GtkBox,
     viewmodel: Arc<RwLock<CompositionGuidesViewModel>>,
-    last_update_hash: Cell<u64>,
+    last_update_hash: Rc<Cell<u64>>,
 }
 
-impl CompositionGuidesPanel {
-    /// Create a new composition guides panel.
+impl CompositionGuidesWindow {
+    /// Create a new composition guides window.
+    ///
+    /// The window starts hidden and should be shown when guides are loaded.
     pub fn new(viewmodel: Arc<RwLock<CompositionGuidesViewModel>>) -> Self {
+        let window = Window::builder()
+            .title("Composition Guides")
+            .decorated(false)
+            .resizable(false)
+            .modal(false)
+            .default_width(400)
+            .default_height(500)
+            .build();
+
+        // Initialize layer shell for Wayland overlay support
+        window.init_layer_shell();
+        window.set_layer(Layer::Overlay);
+        window.set_namespace("battlegrounds-tracker-compositions");
+
+        // Don't reserve exclusive space
+        window.set_exclusive_zone(-1);
+
+        // No keyboard focus needed (but mouse/scroll will work)
+        window.set_keyboard_mode(KeyboardMode::None);
+
+        // Position on the bottom-right of the screen
+        window.set_anchor(Edge::Top, false);
+        window.set_anchor(Edge::Left, false);
+        window.set_anchor(Edge::Bottom, true);
+        window.set_anchor(Edge::Right, true);
+
+        // Margin from edges
+        window.set_margin(Edge::Bottom, 20);
+        window.set_margin(Edge::Right, 20);
+
+        window.add_css_class("composition-guides-window");
+
+        // Main container
         let container = GtkBox::new(Orientation::Vertical, 0);
-        container.add_css_class("panel");
         container.add_css_class("composition-guides-panel");
 
         // Create scrolled window for content
@@ -39,7 +80,8 @@ impl CompositionGuidesPanel {
         scrolled.set_hscrollbar_policy(gtk4::PolicyType::Never);
         scrolled.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
         scrolled.set_min_content_height(200);
-        scrolled.set_max_content_height(500);
+        scrolled.set_max_content_height(480);
+        scrolled.set_propagate_natural_height(true);
 
         // Create content box for composition entries
         let content_box = GtkBox::new(Orientation::Vertical, 4);
@@ -47,74 +89,158 @@ impl CompositionGuidesPanel {
         scrolled.set_child(Some(&content_box));
         container.append(&scrolled);
 
-        // Apply custom CSS for the composition guides panel
-        Self::apply_css(&container);
+        window.set_child(Some(&container));
+
+        // Apply custom CSS
+        Self::apply_css(&window);
 
         // Initialize with current viewmodel state
         let initial_hash = Self::compute_state_hash(&viewmodel);
         Self::update_content(&content_box, &viewmodel);
 
-        // Set initial visibility based on viewmodel state
-        let visible = viewmodel.read().map(|vm| vm.is_visible()).unwrap_or(false);
-        container.set_visible(visible);
+        // Window starts hidden - will be shown by main.rs when BG game starts
+        window.set_visible(false);
 
-        // Set up periodic update timer to sync with viewmodel changes
+        let last_update_hash = Rc::new(Cell::new(initial_hash));
+
+        // Set up periodic update timer to sync content with viewmodel changes
+        // Note: Visibility is controlled externally via show()/hide(), not by viewmodel
         let content_box_clone = content_box.clone();
         let viewmodel_clone = Arc::clone(&viewmodel);
-        let container_weak = container.downgrade();
-        let last_hash = Cell::new(initial_hash);
+        let window_weak = window.downgrade();
+        let last_hash_clone = Rc::clone(&last_update_hash);
 
         glib::timeout_add_local(Duration::from_millis(UPDATE_INTERVAL_MS), move || {
-            // Check if the widget still exists
-            let Some(container) = container_weak.upgrade() else {
+            // Check if the window still exists
+            let Some(_win) = window_weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
 
-            // Additional check: if container has no parent, it's been removed
-            if container.parent().is_none() {
-                return glib::ControlFlow::Break;
-            }
-
-            // Check if state has changed
+            // Check if content state has changed (not visibility)
             let current_hash = Self::compute_state_hash(&viewmodel_clone);
-            if current_hash != last_hash.get() {
+            if current_hash != last_hash_clone.get() {
                 Self::update_content(&content_box_clone, &viewmodel_clone);
-                last_hash.set(current_hash);
-
-                // Update visibility
-                let visible = viewmodel_clone
-                    .read()
-                    .map(|vm| vm.is_visible())
-                    .unwrap_or(false);
-                container.set_visible(visible);
+                last_hash_clone.set(current_hash);
             }
 
             glib::ControlFlow::Continue
         });
 
         Self {
-            container,
+            window,
             content_box,
             viewmodel,
-            last_update_hash: Cell::new(initial_hash),
+            last_update_hash,
+        }
+    }
+
+    /// Show the composition guides window.
+    pub fn show(&self) {
+        self.window.set_visible(true);
+    }
+
+    /// Hide the composition guides window.
+    pub fn hide(&self) {
+        self.window.set_visible(false);
+    }
+
+    /// Check if the window is visible.
+    pub fn is_visible(&self) -> bool {
+        self.window.is_visible()
+    }
+
+    /// Toggle window visibility.
+    pub fn toggle_visibility(&self) {
+        self.window.set_visible(!self.window.is_visible());
+    }
+
+    /// Update position based on Hearthstone window geometry.
+    ///
+    /// Positions the composition guides on the bottom-right of the game window.
+    ///
+    /// # Arguments
+    /// * `game_x` - X coordinate of the game window
+    /// * `game_y` - Y coordinate of the game window
+    /// * `game_width` - Width of the game window
+    /// * `game_height` - Height of the game window
+    pub fn update_geometry(&self, game_x: i32, game_y: i32, game_width: u32, game_height: u32) {
+        tracing::debug!(
+            "Updating composition guides position for game window at ({}, {}) size {}x{}",
+            game_x, game_y, game_width, game_height
+        );
+
+        // Get display - use default display since window may not have a surface yet
+        let Some(display) = gdk4::Display::default() else {
+            tracing::debug!("No default display available");
+            return;
+        };
+        let monitors = display.monitors();
+
+        // Find the monitor that contains the game window's top-left corner
+        for i in 0..monitors.n_items() {
+            if let Some(item) = monitors.item(i)
+                && let Ok(monitor) = item.downcast::<gdk4::Monitor>()
+            {
+                let mon_geom = monitor.geometry();
+
+                // Check if game window's top-left is on this monitor
+                if game_x >= mon_geom.x()
+                    && game_x < mon_geom.x() + mon_geom.width()
+                    && game_y >= mon_geom.y()
+                    && game_y < mon_geom.y() + mon_geom.height()
+                {
+                    // Calculate margins relative to monitor edges
+                    // Position at bottom-right of the game window, slightly inward
+                    let game_right = game_x + game_width as i32;
+                    let game_bottom = game_y + game_height as i32;
+                    let monitor_right = mon_geom.x() + mon_geom.width();
+                    let monitor_bottom = mon_geom.y() + mon_geom.height();
+                    let margin_right = monitor_right - game_right + 20; // 20px inside game window from right
+                    let margin_bottom = monitor_bottom - game_bottom + 20; // 20px inside game window from bottom
+
+                    tracing::debug!(
+                        "Setting composition guides to monitor {} with margins (bottom={}, right={})",
+                        i, margin_bottom, margin_right
+                    );
+
+                    self.window.set_monitor(&monitor);
+                    self.window.set_margin(Edge::Bottom, margin_bottom);
+                    self.window.set_margin(Edge::Right, margin_right);
+                    return;
+                }
+            }
+        }
+
+        // Fallback: use absolute margins if we can't find the right monitor
+        tracing::debug!("Could not find monitor for game window, using absolute margins");
+        self.window.set_margin(Edge::Bottom, 20);
+        self.window.set_margin(Edge::Right, 20);
+    }
+
+    /// Force update the window content (does not affect visibility).
+    pub fn update(&self) {
+        let current_hash = Self::compute_state_hash(&self.viewmodel);
+
+        // Only update if state changed
+        if current_hash != self.last_update_hash.get() {
+            Self::update_content(&self.content_box, &self.viewmodel);
+            self.last_update_hash.set(current_hash);
         }
     }
 
     /// Compute a simple hash of the viewmodel state for change detection.
+    /// Note: Visibility is not included as it's controlled externally.
     fn compute_state_hash(viewmodel: &Arc<RwLock<CompositionGuidesViewModel>>) -> u64 {
         let Ok(vm) = viewmodel.read() else {
             return 0;
         };
 
-        // Simple hash based on key state elements
+        // Simple hash based on key content elements (not visibility)
         let mut hash: u64 = 0;
         hash = hash.wrapping_add(vm.guide_count() as u64);
         hash = hash
             .wrapping_mul(31)
             .wrapping_add(vm.loading_state() as u64);
-        hash = hash
-            .wrapping_mul(31)
-            .wrapping_add(if vm.is_visible() { 1 } else { 0 });
         hash = hash
             .wrapping_mul(31)
             .wrapping_add(if vm.has_error() { 1 } else { 0 });
@@ -339,16 +465,20 @@ impl CompositionGuidesPanel {
         section
     }
 
-    /// Apply CSS styling for the composition guides panel.
-    fn apply_css(widget: &GtkBox) {
+    /// Apply CSS styling for the composition guides window.
+    fn apply_css(window: &Window) {
         let css = CssProvider::new();
         css.load_from_string(
             r#"
+            .composition-guides-window {
+                background-color: transparent;
+            }
+
             .composition-guides-panel {
-                background-color: rgba(20, 20, 30, 0.90);
+                background-color: rgba(20, 20, 30, 0.95);
                 border-radius: 8px;
                 padding: 8px;
-                min-width: 350px;
+                min-width: 380px;
                 max-width: 450px;
             }
 
@@ -504,50 +634,9 @@ impl CompositionGuidesPanel {
         );
 
         gtk4::style_context_add_provider_for_display(
-            &widget.display(),
+            &WidgetExt::display(window),
             &css,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
-}
-
-impl Panel for CompositionGuidesPanel {
-    fn id(&self) -> &str {
-        COMPOSITION_GUIDES_PANEL_ID
-    }
-
-    fn widget(&self) -> &Widget {
-        self.container.upcast_ref()
-    }
-
-    fn update(&self) {
-        let current_hash = Self::compute_state_hash(&self.viewmodel);
-
-        // Only update if state changed
-        if current_hash != self.last_update_hash.get() {
-            Self::update_content(&self.content_box, &self.viewmodel);
-            self.last_update_hash.set(current_hash);
-        }
-
-        // Update visibility
-        let visible = self
-            .viewmodel
-            .read()
-            .map(|vm| vm.is_visible())
-            .unwrap_or(false);
-        self.container.set_visible(visible);
-    }
-}
-
-/// CSS for composition guides panel (exported for use in main app).
-pub fn composition_guides_css() -> &'static str {
-    r#"
-    .composition-guides-panel {
-        background-color: rgba(20, 20, 30, 0.90);
-        border-radius: 8px;
-        padding: 8px;
-        min-width: 350px;
-        max-width: 450px;
-    }
-    "#
 }
