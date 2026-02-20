@@ -192,6 +192,47 @@ Implemented session folder rotation detection in the log watcher:
 
 ---
 
+### ~~18. Session Stats Counter Stuck at 1 Game~~ (RESOLVED)
+**Status:** FIXED  
+**Priority:** HIGH  
+**Discovered:** Feb 20 2026  
+**Description:** Session stats overlay shows "games: 1" even after completing multiple games in a session. The game counter never incremented past 1.
+
+**Root Cause:**
+The tracker was missing the authoritative `PLAYSTATE` tag that Hearthstone uses to signal game end. When a Battlegrounds game ends, Hearthstone sets `PLAYSTATE=WON` (4) or `PLAYSTATE=LOST` (5) on the player entity. The tracker was only detecting game end through:
+1. Win detection: Player in 1st place with 7 eliminated opponents (required accurate health tracking)
+2. Loss detection: Player's health dropping to 0 (damage events may not always fire correctly)
+
+Evidence from Power.log showed:
+```
+TAG_CHANGE Entity=moandip#2455 tag=PLAYSTATE value=LOST
+TAG_CHANGE Entity=Thomas Pfister tag=PLAYSTATE value=WON
+```
+
+But this tag was completely unhandled by the tracker.
+
+**Fix Applied:**
+Added `PLAYSTATE` tag detection as the primary game end signal:
+1. Added `PlayState` variant to `GameTag` enum with string name "PLAYSTATE" and numeric ID 17
+2. Added `handle_playstate_tag()` handler in `controller.rs`
+3. When local player's PLAYSTATE becomes WON (4), LOST (5), TIED (6), or CONCEDED (8), the game ends
+4. Added 5 comprehensive tests for PlayState detection
+
+**PlayState Values:**
+- 1 = PLAYING (game in progress)
+- 2 = LOSING (low health warning)
+- 4 = WON (victory)
+- 5 = LOST (eliminated)
+- 6 = TIED (rare)
+- 7 = DISCONNECTED
+- 8 = CONCEDED
+
+**Files Modified:**
+- `src/core/game_tag.rs`: Added `PlayState` enum variant, string mapping, and numeric ID
+- `src/controller.rs`: Added `handle_playstate_tag()` handler and 5 new unit tests
+
+---
+
 ## Notes
 
 - Bug numbers are preserved from original tracking for cross-reference

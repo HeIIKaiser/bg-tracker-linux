@@ -70,6 +70,8 @@ pub enum GameTag {
     BoardVisualState,
     /// Next opponent player ID (for Battlegrounds combat)
     NextOpponentPlayerId,
+    /// Player's play state (PLAYING=1, LOSING=2, WON=4, LOST=5, TIED=6, DISCONNECTED=7, CONCEDED=8)
+    PlayState,
     /// Unknown tag (stores the raw tag ID)
     Unknown(i32),
 }
@@ -108,6 +110,7 @@ impl GameTag {
             "BACON_DUMMY" => Self::BaconDummy,
             "BOARD_VISUAL_STATE" => Self::BoardVisualState,
             "NEXT_OPPONENT_PLAYER_ID" => Self::NextOpponentPlayerId,
+            "PLAYSTATE" => Self::PlayState,
             _ => Self::Unknown(0), // Will be overwritten if numeric
         }
     }
@@ -140,6 +143,7 @@ impl GameTag {
             2062 => Self::PlayerLeaderboardPlace,
             478 => Self::BoardVisualState,
             1360 => Self::NextOpponentPlayerId,
+            17 => Self::PlayState,
             _ => Self::Unknown(id),
         }
     }
@@ -236,6 +240,7 @@ mod from_name_tests {
             GameTag::from_name("NEXT_OPPONENT_PLAYER_ID"),
             GameTag::NextOpponentPlayerId
         );
+        assert_eq!(GameTag::from_name("PLAYSTATE"), GameTag::PlayState);
     }
 }
 
@@ -265,6 +270,7 @@ mod from_id_tests {
         assert_eq!(GameTag::from_id(2128), GameTag::PlayerTechLevel);
         assert_eq!(GameTag::from_id(2062), GameTag::PlayerLeaderboardPlace);
         assert_eq!(GameTag::from_id(478), GameTag::BoardVisualState);
+        assert_eq!(GameTag::from_id(17), GameTag::PlayState);
     }
 
     #[test]
