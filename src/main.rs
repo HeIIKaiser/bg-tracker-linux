@@ -505,16 +505,23 @@ fn main() -> glib::ExitCode {
                             info!("UI: Hero selected - {} (entity={})", card_id, entity_id);
                             if let Ok(mut vm) = handler_hero_vm.write() {
                                 // During catchup mode, HeroSelected may fire before API response arrives.
-                                // Only clear if not still loading - otherwise mark for delayed clear.
+                                // Mark as pending so we filter to selected hero when guides arrive.
                                 if vm.is_loading() {
-                                    info!("UI: Hero selected while loading, marking for delayed clear");
-                                    vm.mark_hero_selected();
+                                    info!("UI: Hero selected while loading, marking for delayed selection");
+                                    vm.on_hero_selected_pending(card_id);
                                 } else {
-                                    vm.clear();
+                                    // Normal flow: filter to selected hero and auto-minimize
+                                    // The guide remains accessible throughout the game
+                                    if vm.on_hero_selected(card_id) {
+                                        info!("UI: Hero guide minimized, accessible via restore button");
+                                    } else {
+                                        warn!("UI: Selected hero {} not found in choices", card_id);
+                                        vm.clear();
+                                    }
                                 }
                             }
-                            // Hide the hero picking window
-                            handler_hero_window.hide();
+                            // Minimize the hero picking window (show restore button instead)
+                            handler_hero_window.set_minimized(true);
                         }
                     },
                     UiCommand::Session(session_cmd) => match session_cmd {
@@ -596,7 +603,11 @@ fn main() -> glib::ExitCode {
                             opponent_popup.hide();
                             opponent_list.hide();
                             opponent_list.clear();
+                            // Fully clear hero picking panel (game end clears all data)
                             handler_hero_window.hide();
+                            if let Ok(mut vm) = handler_hero_vm.write() {
+                                vm.clear();
+                            }
                             handler_composition_window.hide();
                         }
                         GameCommand::CatchupComplete { turn, is_game_active, game_id } => {

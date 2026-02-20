@@ -343,6 +343,29 @@ impl HeroPickingWindow {
         self.window.is_visible() || self.restore_button_window.is_visible()
     }
 
+    /// Set the minimized state and immediately update window visibility.
+    ///
+    /// This both updates the viewmodel's minimized state and immediately
+    /// shows/hides the appropriate windows (main panel or restore button).
+    pub fn set_minimized(&self, minimized: bool) {
+        if let Ok(mut vm) = self.viewmodel.write() {
+            vm.set_minimized(minimized);
+            
+            // Check if we should be visible at all
+            let is_visible = vm.is_visible();
+            
+            if is_visible {
+                if minimized {
+                    self.window.set_visible(false);
+                    self.restore_button_window.set_visible(true);
+                } else {
+                    self.window.set_visible(true);
+                    self.restore_button_window.set_visible(false);
+                }
+            }
+        }
+    }
+
     /// Compute a simple hash of the viewmodel state for change detection.
     fn compute_state_hash(viewmodel: &Arc<RwLock<HeroPickingViewModel>>) -> u64 {
         let Ok(vm) = viewmodel.read() else {

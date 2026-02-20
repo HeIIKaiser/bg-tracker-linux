@@ -143,10 +143,10 @@ pub enum LoadingState {
 /// ViewModel for hero picking panel.
 ///
 /// Manages the state for displaying hero choices and their statistics
-/// during the hero selection phase.
+/// during the hero selection phase and post-selection guide access.
 #[derive(Debug, Default)]
 pub struct HeroPickingViewModel {
-    /// Available hero choices
+    /// Available hero choices (during selection) or just the selected hero (post-selection)
     choices: Vec<HeroChoiceDisplay>,
     /// Current loading state
     loading_state: LoadingState,
@@ -159,6 +159,8 @@ pub struct HeroPickingViewModel {
     hero_selected_pending: bool,
     /// Whether the panel is minimized to a restore button
     minimized: bool,
+    /// Index of the selected hero in choices (None during selection phase)
+    selected_hero_index: Option<usize>,
 }
 
 impl HeroPickingViewModel {
@@ -241,6 +243,70 @@ impl HeroPickingViewModel {
         self.minimized = !self.minimized;
     }
 
+    /// Check if a hero has been selected (post-selection phase).
+    pub fn is_hero_selected(&self) -> bool {
+        self.selected_hero_index.is_some()
+    }
+
+    /// Get the selected hero, if any.
+    pub fn selected_hero(&self) -> Option<&HeroChoiceDisplay> {
+        self.selected_hero_index
+            .and_then(|idx| self.choices.get(idx))
+    }
+
+    /// Handle hero selection: filter to selected hero and auto-minimize.
+    ///
+    /// This is called when the player selects a hero. Instead of clearing,
+    /// we keep the selected hero's guide accessible throughout the game.
+    /// The panel auto-minimizes to a restore button.
+    ///
+    /// Returns true if the hero was found and selected, false otherwise.
+    pub fn on_hero_selected(&mut self, card_id: &str) -> bool {
+        // Find the index of the selected hero
+        if let Some(idx) = self.choices.iter().position(|c| c.card_id == card_id) {
+            // Keep only the selected hero
+            let selected = self.choices.remove(idx);
+            self.choices.clear();
+            self.choices.push(selected);
+            self.selected_hero_index = Some(0); // It's now at index 0
+
+            // Auto-minimize the panel (don't hide, just minimize)
+            self.minimized = true;
+            self.hero_selected_pending = false;
+
+            true
+        } else {
+            // Hero not found in choices (shouldn't happen normally)
+            false
+        }
+    }
+
+    /// Handle hero selection during catchup mode (hero selected while still loading).
+    ///
+    /// Sets the pending flag and stores the card_id to filter later when guides arrive.
+    pub fn on_hero_selected_pending(&mut self, card_id: &str) {
+        self.hero_selected_pending = true;
+        // Store the card_id by finding its index (if available)
+        if let Some(idx) = self.choices.iter().position(|c| c.card_id == card_id) {
+            self.selected_hero_index = Some(idx);
+        }
+    }
+
+    /// Finalize pending hero selection after guides/stats arrive.
+    ///
+    /// Called by set_stats/set_guides when hero_selected_pending is true.
+    fn finalize_pending_selection(&mut self) {
+        if let Some(idx) = self.selected_hero_index.filter(|&i| i < self.choices.len()) {
+            // Keep only the selected hero
+            let selected = self.choices.remove(idx);
+            self.choices.clear();
+            self.choices.push(selected);
+            self.selected_hero_index = Some(0);
+        }
+        self.minimized = true;
+        self.hero_selected_pending = false;
+    }
+
     /// Set the hero choices from log parser events.
     ///
     /// This clears any existing stats and sets loading state to Loading.
@@ -280,7 +346,7 @@ impl HeroPickingViewModel {
     /// Set stats for heroes by DBF ID.
     ///
     /// Stats are matched to choices by DBF ID.
-    /// If hero was already selected (catchup mode), hides the panel after setting stats.
+    /// If hero was already selected (catchup mode), filters to selected hero and auto-minimizes.
     pub fn set_stats(&mut self, stats: Vec<(i32, HeroStatsDisplay)>) {
         for (dbf_id, hero_stats) in stats {
             if let Some(choice) = self.choices.iter_mut().find(|c| c.dbf_id == Some(dbf_id)) {
@@ -288,17 +354,16 @@ impl HeroPickingViewModel {
             }
         }
         self.loading_state = LoadingState::Loaded;
-        // If hero was selected during loading (catchup), hide panel now
+        // If hero was selected during loading (catchup), finalize the selection
         if self.hero_selected_pending {
-            self.visible = false;
-            self.hero_selected_pending = false;
+            self.finalize_pending_selection();
         }
     }
 
     /// Set guides for heroes by DBF ID.
     ///
     /// Guides are matched to choices by DBF ID.
-    /// If hero was already selected (catchup mode), hides the panel after setting guides.
+    /// If hero was already selected (catchup mode), filters to selected hero and auto-minimizes.
     pub fn set_guides(&mut self, guides: Vec<(i32, String)>) {
         for (dbf_id, guide_text) in guides {
             if let Some(choice) = self.choices.iter_mut().find(|c| c.dbf_id == Some(dbf_id)) {
@@ -306,10 +371,9 @@ impl HeroPickingViewModel {
             }
         }
         self.loading_state = LoadingState::Loaded;
-        // If hero was selected during loading (catchup), hide panel now
+        // If hero was selected during loading (catchup), finalize the selection
         if self.hero_selected_pending {
-            self.visible = false;
-            self.hero_selected_pending = false;
+            self.finalize_pending_selection();
         }
     }
 
@@ -356,7 +420,10 @@ impl HeroPickingViewModel {
         });
     }
 
-    /// Clear all state (e.g., when hero selection is complete).
+    /// Clear all state (for game end).
+    ///
+    /// This fully resets the viewmodel, clearing choices, guides, and all state.
+    /// Called when a game ends, not when hero is selected.
     pub fn clear(&mut self) {
         self.choices.clear();
         self.loading_state = LoadingState::Idle;
@@ -364,6 +431,7 @@ impl HeroPickingViewModel {
         self.visible = false;
         self.hero_selected_pending = false;
         self.minimized = false;
+        self.selected_hero_index = None;
     }
 
     /// Hide the panel without clearing data.
@@ -712,7 +780,8 @@ mod tests {
         assert!(!vm.is_hero_selected_pending());
 
         // HeroSelected fires before API response (catchup mode)
-        vm.mark_hero_selected();
+        // Use the new method that takes card_id
+        vm.on_hero_selected_pending("HERO_A");
         assert!(vm.is_hero_selected_pending());
         assert!(vm.is_visible()); // Still visible - waiting for API
 
@@ -723,12 +792,16 @@ mod tests {
         ];
         vm.set_guides(guides);
 
-        // Panel should auto-hide now
-        assert!(!vm.is_visible());
+        // Panel should auto-minimize (still visible, but minimized)
+        // The guide for selected hero is kept accessible via restore button
+        assert!(vm.is_visible()); // Still visible (minimized shows restore button)
+        assert!(vm.is_minimized()); // But minimized
         assert!(!vm.is_hero_selected_pending());
         assert!(vm.is_loaded());
-        // Guides should be set despite hiding
+        // Only selected hero's guide should be kept
         assert!(vm.has_guides());
+        assert_eq!(vm.choice_count(), 1); // Filtered to selected hero
+        assert_eq!(vm.choices()[0].card_id, "HERO_A");
     }
 
     #[test]
@@ -739,32 +812,104 @@ mod tests {
         vm.set_choices(choices);
         vm.resolve_dbf_ids(|_| Some(100));
 
-        vm.mark_hero_selected();
+        vm.on_hero_selected_pending("HERO_A");
         assert!(vm.is_visible());
 
         vm.set_stats(vec![(100, make_stats(2, 4.0, 15.0))]);
 
-        // Panel should auto-hide
-        assert!(!vm.is_visible());
+        // Panel should auto-minimize (not hide)
+        assert!(vm.is_visible()); // Still visible
+        assert!(vm.is_minimized()); // But minimized
         assert!(!vm.is_hero_selected_pending());
     }
 
     #[test]
-    fn test_hero_selected_not_pending_normal_flow() {
+    fn test_on_hero_selected_normal_flow() {
         // Normal flow: hero selected AFTER stats loaded
+        let mut vm = HeroPickingViewModel::new();
+        let choices = vec![
+            make_hero_choice(10, "HERO_A", "Hero A"),
+            make_hero_choice(11, "HERO_B", "Hero B"),
+        ];
+        vm.set_choices(choices);
+        vm.resolve_dbf_ids(|card_id| match card_id {
+            "HERO_A" => Some(100),
+            "HERO_B" => Some(200),
+            _ => None,
+        });
+
+        // Stats arrive first
+        vm.set_stats(vec![
+            (100, make_stats(2, 4.0, 15.0)),
+            (200, make_stats(1, 3.5, 20.0)),
+        ]);
+        assert!(vm.is_visible());
+        assert!(!vm.is_minimized());
+        assert_eq!(vm.choice_count(), 2);
+
+        // Hero selected - should filter to selected hero and minimize
+        assert!(vm.on_hero_selected("HERO_B"));
+        assert!(vm.is_visible()); // Still visible
+        assert!(vm.is_minimized()); // But minimized
+        assert_eq!(vm.choice_count(), 1); // Filtered to selected hero
+        assert_eq!(vm.choices()[0].card_id, "HERO_B");
+        assert!(vm.is_hero_selected());
+    }
+
+    #[test]
+    fn test_on_hero_selected_not_found() {
+        let mut vm = HeroPickingViewModel::new();
+        let choices = vec![make_hero_choice(10, "HERO_A", "Hero A")];
+        vm.set_choices(choices);
+
+        // Try to select a hero that doesn't exist
+        assert!(!vm.on_hero_selected("HERO_NONEXISTENT"));
+        // State should remain unchanged
+        assert_eq!(vm.choice_count(), 1);
+        assert!(!vm.is_minimized());
+    }
+
+    #[test]
+    fn test_selected_hero_accessor() {
+        let mut vm = HeroPickingViewModel::new();
+        let choices = vec![
+            make_hero_choice(10, "HERO_A", "Hero A"),
+            make_hero_choice(11, "HERO_B", "Hero B"),
+        ];
+        vm.set_choices(choices);
+
+        // Before selection
+        assert!(!vm.is_hero_selected());
+        assert!(vm.selected_hero().is_none());
+
+        // After selection
+        vm.on_hero_selected("HERO_A");
+        assert!(vm.is_hero_selected());
+        let selected = vm.selected_hero().unwrap();
+        assert_eq!(selected.card_id, "HERO_A");
+        assert_eq!(selected.name, "Hero A");
+    }
+
+    #[test]
+    fn test_clear_on_game_end() {
+        // Game end should fully clear the panel (not just minimize)
         let mut vm = HeroPickingViewModel::new();
         let choices = vec![make_hero_choice(10, "HERO_A", "Hero A")];
         vm.set_choices(choices);
         vm.resolve_dbf_ids(|_| Some(100));
-
-        // Stats arrive first
         vm.set_stats(vec![(100, make_stats(2, 4.0, 15.0))]);
-        assert!(vm.is_visible()); // Still visible
-        assert!(!vm.is_hero_selected_pending());
 
-        // Then clear is called (normal HeroSelected)
+        // Simulate hero selection
+        vm.on_hero_selected("HERO_A");
+        assert!(vm.is_minimized());
+        assert!(vm.is_visible());
+        assert!(vm.is_hero_selected());
+
+        // Game ends - clear is called
         vm.clear();
         assert!(!vm.is_visible());
+        assert!(!vm.is_minimized());
+        assert!(!vm.is_hero_selected());
         assert!(vm.choices().is_empty());
     }
 
