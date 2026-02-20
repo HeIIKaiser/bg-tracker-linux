@@ -76,6 +76,7 @@ Tracking new features to be implemented for the Battlegrounds Tracker Linux port
 - Card references in guide text (format `[[Card Name||DBF_ID]]`) are stripped to show just card names
 - Panel positioned at bottom-right, auto-shows when guides load successfully
 - Panel hidden when no BG game is active (inherits from overlay visibility)
+- **Minimize/Restore:** Panel can be minimized to a small restore button at bottom-right; click to restore full panel
 
 **Files:**
 - `src/ui/composition_viewmodel.rs` - ViewModel for state management

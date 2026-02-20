@@ -4,6 +4,21 @@
 
 ### Current Task: None - Phase 4 Complete
 
+### Recent Changes (Feb 20 2026)
+
+**Composition Guides Minimize/Restore (openspec: composition-guide-minimize) - COMPLETE**
+- Added minimize button to composition guides header row
+- Created restore button window (layer-shell overlay at bottom-right)
+- Minimized state is independent of visibility (external show/hide preserves minimized state)
+- Clicking minimize button collapses panel to small restore button
+- Clicking restore button brings back full panel
+- Both windows track same geometry (follow Hearthstone window position)
+- Viewmodel-driven state with timer-based visibility coordination
+
+**Files Modified:**
+- `src/ui/composition_viewmodel.rs` - Added `minimized` field and methods
+- `src/ui/panels/composition_guides.rs` - Added minimize button, restore button window, visibility coordination
+
 ### Recent Changes (Feb 18 2026)
 
 **Session Tracking (openspec: session-tracking) - COMPLETE**
