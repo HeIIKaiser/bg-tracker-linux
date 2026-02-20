@@ -135,8 +135,10 @@ mod tests {
     fn test_save_and_load() {
         with_temp_config(|path| {
             // Create config with non-default values
-            let mut config = Config::default();
-            config.show_session_panel = false;
+            let config = Config {
+                show_session_panel: false,
+                ..Config::default()
+            };
 
             // Save to temp file
             let parent = path.parent().unwrap();

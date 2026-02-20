@@ -1074,12 +1074,12 @@ mod tests {
         // The winner detection requires 7 other players to be truly eliminated
         for i in 2..=8 {
             let mut opponent = BgPlayer {
-                entity_id: i as i32 + 100,
+                entity_id: i + 100,
                 player_number: i,
-                hero_entity_id: Some(i as i32 + 200),
+                hero_entity_id: Some(i + 200),
                 is_local: false,
                 name: format!("Opponent{}", i),
-                leaderboard_place: i as i32, // positions 2-8
+                leaderboard_place: i, // positions 2-8
                 ..Default::default()
             };
             // Set lethal damage to mark as truly eliminated (health <= 0)

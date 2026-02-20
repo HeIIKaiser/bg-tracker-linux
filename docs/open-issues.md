@@ -166,6 +166,32 @@ This properly matches Battlegrounds game logic where elimination happens when he
 
 ---
 
+### ~~17. Session Tracker Stops After 1 Game~~ (RESOLVED)
+**Status:** FIXED  
+**Priority:** HIGH  
+**Discovered:** Feb 20 2026  
+**Description:** Session tracking stopped working after the first game. The session panel showed only 1 game even after playing multiple games.
+
+**Root Cause:**
+When Hearthstone restarts, it creates a new session log folder (e.g., `Hearthstone_2026_02_20_17_58_43`), but the tracker continued watching the old log file from the previous session. New games are written to the new folder, so the tracker missed them completely.
+
+**Fix Applied:**
+Implemented session folder rotation detection in the log watcher:
+1. `LogWatcher` now tracks the base Logs directory (parent of session folders)
+2. Added periodic check (every 5 seconds) for newer session folders
+3. When a newer session folder with a `Power.log` is detected, the watcher automatically switches to monitoring the new file
+4. Added unit tests for rotation detection logic
+
+**Files Modified:**
+- `src/services/log_watcher.rs`:
+  - Added `logs_base_dir` field to track Logs directory for rotation detection
+  - Refactored `watch_task()` into outer loop + `watch_single_file()` inner function
+  - Added `check_for_session_rotation()` function to detect newer session folders
+  - Added `SESSION_ROTATION_CHECK_INTERVAL_SECS` constant (5 seconds)
+  - Added 5 new unit tests for rotation detection
+
+---
+
 ## Notes
 
 - Bug numbers are preserved from original tracking for cross-reference

@@ -40,8 +40,9 @@ use battlegrounds_tracker::ui::panels::session::{session_panel_css, SessionPanel
 use battlegrounds_tracker::ui::panels::turn_counter::TurnCounterPanel;
 use battlegrounds_tracker::ui::session_viewmodel::SessionViewModel;
 use battlegrounds_tracker::ui::{
-    BgTrackerApp, GameViewModel, HeroPickingViewModel, OverlayManager, PanelContainer,
-    PanelPosition, UiCommand, GameCommand, HeroPickingCommand, WindowCommand, OpponentCommand, SessionCommand,
+    BgTrackerApp, CompositionGuidesViewModel, GameViewModel, HeroPickingViewModel, OverlayManager,
+    PanelContainer, PanelPosition, UiCommand, GameCommand, HeroPickingCommand, WindowCommand,
+    OpponentCommand, SessionCommand, CompositionCommand,
 };
 // Type alias for backward compatibility
 use battlegrounds_tracker::ui::UiMessage;
@@ -122,6 +123,7 @@ fn main() -> glib::ExitCode {
     // Create shared viewmodels
     let viewmodel = Arc::new(GameViewModel::new());
     let hero_picking_viewmodel = Arc::new(RwLock::new(HeroPickingViewModel::new()));
+    let composition_viewmodel = Arc::new(RwLock::new(CompositionGuidesViewModel::new()));
 
     // Initialize session viewmodel with stats from database
     let session_viewmodel = {
@@ -145,8 +147,9 @@ fn main() -> glib::ExitCode {
     // Create async channel for UI updates
     let (tx, rx) = battlegrounds_tracker::ui::viewmodel::create_ui_channel();
 
-    // Clone tx for window detector
+    // Clone tx for window detector and composition fetch
     let window_tx = tx.clone();
+    let composition_tx = tx.clone();
 
     // Spawn tokio runtime on a background thread
     let _bg_thread = thread::spawn(move || {
@@ -180,6 +183,28 @@ fn main() -> glib::ExitCode {
                 debug!("Window detector forwarding loop ended");
             });
 
+            // Fetch composition guides at startup (one-shot, no retry)
+            let composition_fetcher = tokio::spawn(async move {
+                info!("Fetching composition guides from HSReplay...");
+                let client = HSReplayClient::new();
+                match client.get_composition_guides().await {
+                    Ok(guides) => {
+                        info!("Fetched {} composition guides", guides.len());
+                        let _ = composition_tx
+                            .send(UiCommand::Composition(CompositionCommand::GuidesLoaded { guides }))
+                            .await;
+                    }
+                    Err(e) => {
+                        warn!("Failed to fetch composition guides: {}", e);
+                        let _ = composition_tx
+                            .send(UiCommand::Composition(CompositionCommand::LoadError {
+                                message: e.to_string(),
+                            }))
+                            .await;
+                    }
+                }
+            });
+
             // Run log watcher as independent task
             let log_watcher = tokio::spawn(async move {
                 if let Err(e) = run_log_watcher(log_path, tx).await {
@@ -187,10 +212,14 @@ fn main() -> glib::ExitCode {
                 }
             });
 
-            // Wait for both tasks to complete (they should run indefinitely)
-            let (window_result, log_result) = tokio::join!(window_forwarder, log_watcher);
+            // Wait for all tasks to complete (composition fetch finishes quickly, others run indefinitely)
+            let (window_result, composition_result, log_result) =
+                tokio::join!(window_forwarder, composition_fetcher, log_watcher);
             if let Err(e) = window_result {
                 warn!("Window forwarder task panicked: {}", e);
+            }
+            if let Err(e) = composition_result {
+                warn!("Composition fetcher task panicked: {}", e);
             }
             if let Err(e) = log_result {
                 warn!("Log watcher task panicked: {}", e);
@@ -233,6 +262,7 @@ fn main() -> glib::ExitCode {
     let activate_viewmodel = Arc::clone(&viewmodel);
     let activate_hero_vm = Arc::clone(&hero_picking_viewmodel);
     let activate_session_vm = Arc::clone(&session_viewmodel);
+    let activate_composition_vm = Arc::clone(&composition_viewmodel);
     let activate_database = database.clone();
 
     app.connect_activate(move |gtk_app| {
@@ -251,9 +281,12 @@ fn main() -> glib::ExitCode {
         let builder_viewmodel = Arc::clone(&activate_viewmodel);
         let builder_hero_vm = Arc::clone(&activate_hero_vm);
         let builder_session_vm = Arc::clone(&activate_session_vm);
+        let builder_composition_vm = Arc::clone(&activate_composition_vm);
 
         // Set up the child builder that creates panel container on demand
         overlay_manager.set_child_builder(move || {
+            use battlegrounds_tracker::ui::panels::CompositionGuidesPanel;
+
             // Create panel container
             let mut panel_container = PanelContainer::new();
 
@@ -268,6 +301,11 @@ fn main() -> glib::ExitCode {
             // Create and register session stats panel (bottom-left corner)
             let session_panel = SessionPanel::new(Arc::clone(&builder_session_vm));
             panel_container.register(session_panel, PanelPosition::BottomLeft);
+
+            // Create and register composition guides panel (bottom-right corner)
+            // Panel is hidden by default, can be toggled via CompositionCommand::ToggleVisibility
+            let composition_panel = CompositionGuidesPanel::new(Arc::clone(&builder_composition_vm));
+            panel_container.register(composition_panel, PanelPosition::BottomRight);
 
             // Return the container widget
             // Note: We need to store the container somewhere to keep it alive
@@ -291,6 +329,7 @@ fn main() -> glib::ExitCode {
         let handler_viewmodel = Arc::clone(&activate_viewmodel);
         let handler_hero_vm = Arc::clone(&activate_hero_vm);
         let handler_session_vm = Arc::clone(&activate_session_vm);
+        let handler_composition_vm = Arc::clone(&activate_composition_vm);
         let handler_database = activate_database.clone();
         let handler_overlay = std::rc::Rc::clone(&overlay_manager);
 
@@ -657,6 +696,30 @@ fn main() -> glib::ExitCode {
                         OpponentCommand::HoverLeave => {
                             // Direct hover event (from tokio-based detector if we switch to it)
                             debug!("Hover leave event");
+                        }
+                    },
+                    UiCommand::Composition(comp_cmd) => match comp_cmd {
+                        CompositionCommand::GuidesLoaded { guides } => {
+                            info!("UI: Composition guides loaded ({} entries)", guides.len());
+                            if let Ok(mut vm) = handler_composition_vm.write() {
+                                vm.set_guides(guides.clone());
+                            }
+                        }
+                        CompositionCommand::LoadError { message } => {
+                            warn!("UI: Composition guides error: {}", message);
+                            if let Ok(mut vm) = handler_composition_vm.write() {
+                                vm.set_error(message.clone());
+                            }
+                        }
+                        CompositionCommand::ToggleVisibility => {
+                            if let Ok(mut vm) = handler_composition_vm.write() {
+                                vm.toggle_visibility();
+                            }
+                        }
+                        CompositionCommand::ToggleExpanded { id } => {
+                            if let Ok(mut vm) = handler_composition_vm.write() {
+                                vm.toggle_expanded(*id);
+                            }
                         }
                     },
                 }

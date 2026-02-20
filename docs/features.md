@@ -63,6 +63,29 @@ Tracking new features to be implemented for the Battlegrounds Tracker Linux port
 
 ## Resolved/Implemented Features
 
+### ~~18. Composition Guides Panel~~ (IMPLEMENTED)
+**Status:** IMPLEMENTED (Feb 20 2026)  
+**Priority:** MEDIUM  
+**Description:** Display strategic guides for endgame compositions (Murlocs, Mechs, Dragons, etc.) fetched from HSReplay's public API.
+
+**Implementation:**
+- Fetches guides from `https://hsreplay.net/api/v1/battlegrounds/comp_guides/` at app startup
+- Displays ~25 composition guides grouped by tier (S/A/B/C/D)
+- Tier badge color coding matches hero picker (S=gold, A=green, B=blue, C=orange, D=red)
+- Expandable rows showing summary, how to play, when to commit, and common enablers
+- Card references in guide text (format `[[Card Name||DBF_ID]]`) are stripped to show just card names
+- Panel positioned at bottom-right, auto-shows when guides load successfully
+- Panel hidden when no BG game is active (inherits from overlay visibility)
+
+**Files:**
+- `src/ui/composition_viewmodel.rs` - ViewModel for state management
+- `src/ui/panels/composition_guides.rs` - GTK4 panel implementation
+- `src/services/api/hsreplay.rs` - API client methods and data structures
+
+**Limitation:** No keyboard shortcut to toggle panel yet (overlay uses `KeyboardMode::None` to avoid capturing game input)
+
+---
+
 ### ~~5. Show Overlay Only in Battlegrounds Mode~~ (RESOLVED)
 **Status:** FIXED (Verified Feb 14 2026)  
 **Priority:** MEDIUM  

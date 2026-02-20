@@ -146,6 +146,28 @@ pub enum SessionCommand {
     },
 }
 
+/// Composition guides panel events.
+#[derive(Debug, Clone)]
+pub enum CompositionCommand {
+    /// Composition guides loaded from API.
+    GuidesLoaded {
+        /// Raw API response data
+        guides: Vec<crate::services::api::hsreplay::CompositionGuide>,
+    },
+    /// Failed to load composition guides.
+    LoadError {
+        /// Error message
+        message: String,
+    },
+    /// Toggle panel visibility.
+    ToggleVisibility,
+    /// Toggle expansion of a specific composition.
+    ToggleExpanded {
+        /// Composition ID to toggle
+        id: i32,
+    },
+}
+
 /// Top-level UI command enum containing all domain-specific message types.
 ///
 /// Messages sent from the log processing thread to update the UI.
@@ -161,6 +183,8 @@ pub enum UiCommand {
     Opponent(OpponentCommand),
     /// Session recording events.
     Session(SessionCommand),
+    /// Composition guides events.
+    Composition(CompositionCommand),
 }
 
 /// Type alias for backward compatibility during migration.
@@ -249,6 +273,10 @@ impl GameViewModel {
             }
             UiCommand::Session(_) => {
                 // Session events are handled by SessionViewModel
+                // These don't affect the basic game viewmodel state
+            }
+            UiCommand::Composition(_) => {
+                // Composition events are handled by CompositionGuidesViewModel
                 // These don't affect the basic game viewmodel state
             }
         }
