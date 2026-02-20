@@ -28,21 +28,23 @@ use battlegrounds_tracker::services::api::hsreplay::HSReplayClient;
 use battlegrounds_tracker::services::log_parser::{HeroChoice, LogParser};
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
 
-use battlegrounds_tracker::services::screen_capture::{BoardRegion, ScreenCapture, ScreenshotStorage};
+use battlegrounds_tracker::services::screen_capture::{
+    BoardRegion, ScreenCapture, ScreenshotStorage,
+};
 use battlegrounds_tracker::services::window_detector::{
     WindowDetector, WindowDetectorEvent, is_hearthstone_running,
 };
+use battlegrounds_tracker::ui::hero_picking_viewmodel::HeroStatsDisplay;
+use battlegrounds_tracker::ui::panels::hero_picking_window::HeroPickingWindow;
 use battlegrounds_tracker::ui::panels::opponent_board_popup::OpponentBoardPopup;
 use battlegrounds_tracker::ui::panels::opponent_list::{OpponentInfo, OpponentListWindow};
-use battlegrounds_tracker::ui::hero_picking_viewmodel::HeroStatsDisplay;
-use battlegrounds_tracker::ui::panels::hero_picking::HeroPickingPanel;
-use battlegrounds_tracker::ui::panels::session::{session_panel_css, SessionPanel};
+use battlegrounds_tracker::ui::panels::session::{SessionPanel, session_panel_css};
 use battlegrounds_tracker::ui::panels::turn_counter::TurnCounterPanel;
 use battlegrounds_tracker::ui::session_viewmodel::SessionViewModel;
 use battlegrounds_tracker::ui::{
-    BgTrackerApp, CompositionGuidesViewModel, GameViewModel, HeroPickingViewModel, OverlayManager,
-    PanelContainer, PanelPosition, UiCommand, GameCommand, HeroPickingCommand, WindowCommand,
-    OpponentCommand, SessionCommand, CompositionCommand,
+    BgTrackerApp, CompositionCommand, CompositionGuidesViewModel, GameCommand, GameViewModel,
+    HeroPickingCommand, HeroPickingViewModel, OpponentCommand, OverlayManager, PanelContainer,
+    PanelPosition, SessionCommand, UiCommand, WindowCommand,
 };
 // Type alias for backward compatibility
 use battlegrounds_tracker::ui::UiMessage;
@@ -85,7 +87,10 @@ fn main() -> glib::ExitCode {
     // Cleanup stale screenshot folders from previous sessions (e.g., tracker crash, system shutdown)
     let stale_cleaned = ScreenshotStorage::cleanup_stale_folders(24);
     if stale_cleaned > 0 {
-        info!("Cleaned up {} stale screenshot folders at startup", stale_cleaned);
+        info!(
+            "Cleaned up {} stale screenshot folders at startup",
+            stale_cleaned
+        );
     }
 
     // Determine log path from args or use default
@@ -98,24 +103,31 @@ fn main() -> glib::ExitCode {
 
     // Load configuration
     let config = Config::load();
-    info!("Config loaded: show_session_panel={}", config.show_session_panel);
+    info!(
+        "Config loaded: show_session_panel={}",
+        config.show_session_panel
+    );
 
     // Initialize database and session
     let (database, current_session_id) = match Database::new() {
-        Ok(db) => {
-            match db.get_or_create_session() {
-                Ok(session) => {
-                    info!("Session initialized: id={}", session.id);
-                    (Some(Arc::new(std::sync::Mutex::new(db))), Some(session.id))
-                }
-                Err(e) => {
-                    warn!("Failed to create session: {} - session tracking disabled", e);
-                    (None, None)
-                }
+        Ok(db) => match db.get_or_create_session() {
+            Ok(session) => {
+                info!("Session initialized: id={}", session.id);
+                (Some(Arc::new(std::sync::Mutex::new(db))), Some(session.id))
             }
-        }
+            Err(e) => {
+                warn!(
+                    "Failed to create session: {} - session tracking disabled",
+                    e
+                );
+                (None, None)
+            }
+        },
         Err(e) => {
-            warn!("Failed to initialize database: {} - session tracking disabled", e);
+            warn!(
+                "Failed to initialize database: {} - session tracking disabled",
+                e
+            );
             (None, None)
         }
     };
@@ -169,12 +181,18 @@ fn main() -> glib::ExitCode {
             let window_forwarder = tokio::spawn(async move {
                 while let Ok(event) = window_rx.recv().await {
                     let ui_message = match event {
-                        WindowDetectorEvent::HearthstoneRunning => UiCommand::Window(WindowCommand::HearthstoneRunning),
-                        WindowDetectorEvent::HearthstoneStopped => UiCommand::Window(WindowCommand::HearthstoneStopped),
+                        WindowDetectorEvent::HearthstoneRunning => {
+                            UiCommand::Window(WindowCommand::HearthstoneRunning)
+                        }
+                        WindowDetectorEvent::HearthstoneStopped => {
+                            UiCommand::Window(WindowCommand::HearthstoneStopped)
+                        }
                         WindowDetectorEvent::GeometryChanged(geometry) => {
                             UiCommand::Window(WindowCommand::GeometryChanged(geometry))
                         }
-                        WindowDetectorEvent::GeometryLost => UiCommand::Window(WindowCommand::GeometryLost),
+                        WindowDetectorEvent::GeometryLost => {
+                            UiCommand::Window(WindowCommand::GeometryLost)
+                        }
                     };
                     if window_tx_clone.send(ui_message).await.is_err() {
                         break; // UI channel closed
@@ -191,7 +209,9 @@ fn main() -> glib::ExitCode {
                     Ok(guides) => {
                         info!("Fetched {} composition guides", guides.len());
                         let _ = composition_tx
-                            .send(UiCommand::Composition(CompositionCommand::GuidesLoaded { guides }))
+                            .send(UiCommand::Composition(CompositionCommand::GuidesLoaded {
+                                guides,
+                            }))
                             .await;
                     }
                     Err(e) => {
@@ -279,7 +299,6 @@ fn main() -> glib::ExitCode {
 
         // Clone viewmodels for the child builder closure
         let builder_viewmodel = Arc::clone(&activate_viewmodel);
-        let builder_hero_vm = Arc::clone(&activate_hero_vm);
         let builder_session_vm = Arc::clone(&activate_session_vm);
 
         // Set up the child builder that creates panel container on demand
@@ -291,9 +310,8 @@ fn main() -> glib::ExitCode {
             let turn_panel = TurnCounterPanel::new(Arc::clone(&builder_viewmodel));
             panel_container.register(turn_panel, PanelPosition::TopRight);
 
-            // Create and register hero picking panel (top-left corner)
-            let hero_panel = HeroPickingPanel::new(Arc::clone(&builder_hero_vm));
-            panel_container.register(hero_panel, PanelPosition::TopLeft);
+            // Note: Hero picking panel is now a separate interactive window,
+            // not part of the click-through overlay panel container
 
             // Create and register session stats panel (bottom-left corner)
             let session_panel = SessionPanel::new(Arc::clone(&builder_session_vm));
@@ -307,6 +325,11 @@ fn main() -> glib::ExitCode {
             // and allow updates. Using a static/thread-local for now.
             panel_container.widget().clone().upcast()
         });
+
+        // Create hero picking window (separate interactive window, not part of overlay)
+        let hero_picking_window = std::rc::Rc::new(HeroPickingWindow::new(
+            Arc::clone(&activate_hero_vm),
+        ));
 
         // Create composition guides window (separate interactive window, not part of overlay)
         use battlegrounds_tracker::ui::panels::CompositionGuidesWindow;
@@ -333,6 +356,7 @@ fn main() -> glib::ExitCode {
         let handler_composition_vm = Arc::clone(&activate_composition_vm);
         let handler_database = activate_database.clone();
         let handler_overlay = std::rc::Rc::clone(&overlay_manager);
+        let handler_hero_window = std::rc::Rc::clone(&hero_picking_window);
         let handler_composition_window = std::rc::Rc::clone(&composition_window);
 
         // Set up message receiver in the glib main context
@@ -399,10 +423,11 @@ fn main() -> glib::ExitCode {
                             hs_running = false;
                             bg_active = false; // Game can't be active if HS stopped
                             handler_overlay.hide();
-                            // Hide popup, opponent list, and composition guides
+                            // Hide popup, opponent list, hero picking, and composition guides
                             opponent_popup.hide();
                             opponent_list.hide();
                             opponent_list.clear();
+                            handler_hero_window.hide();
                             handler_composition_window.hide();
                         }
                         WindowCommand::GeometryChanged(geometry) => {
@@ -442,6 +467,8 @@ fn main() -> glib::ExitCode {
                             if let Ok(mut vm) = handler_hero_vm.write() {
                                 vm.set_choices(choices.clone());
                             }
+                            // Show the hero picking window
+                            handler_hero_window.show();
                         }
                         HeroPickingCommand::StatsLoaded { stats } => {
                             info!("UI: Hero stats loaded ({} entries)", stats.len());
@@ -486,6 +513,8 @@ fn main() -> glib::ExitCode {
                                     vm.clear();
                                 }
                             }
+                            // Hide the hero picking window
+                            handler_hero_window.hide();
                         }
                     },
                     UiCommand::Session(session_cmd) => match session_cmd {
@@ -563,10 +592,11 @@ fn main() -> glib::ExitCode {
                                 info!("Cleaning up screenshot storage");
                                 storage.cleanup();
                             }
-                            // Hide popup, opponent list, and composition guides
+                            // Hide popup, opponent list, hero picking, and composition guides
                             opponent_popup.hide();
                             opponent_list.hide();
                             opponent_list.clear();
+                            handler_hero_window.hide();
                             handler_composition_window.hide();
                         }
                         GameCommand::CatchupComplete { turn, is_game_active, game_id } => {
@@ -789,7 +819,10 @@ fn load_panel_css() {
     let popup_css = OpponentBoardPopup::apply_css();
     let opponent_css = opponent_list_css();
     let session_css = session_panel_css();
-    let combined_css = format!("{}\n{}\n{}\n{}", panel_css, popup_css, opponent_css, session_css);
+    let combined_css = format!(
+        "{}\n{}\n{}\n{}",
+        panel_css, popup_css, opponent_css, session_css
+    );
 
     css.load_from_string(&combined_css);
 
@@ -839,7 +872,10 @@ async fn fetch_hero_stats(
         }))
         .await;
 
-    let dbf_ids: Vec<i32> = card_id_to_dbf_id.iter().map(|(_, dbf_id)| *dbf_id).collect();
+    let dbf_ids: Vec<i32> = card_id_to_dbf_id
+        .iter()
+        .map(|(_, dbf_id)| *dbf_id)
+        .collect();
 
     info!(
         "Fetching hero info for {} DBF IDs: {:?}",
@@ -865,18 +901,23 @@ async fn fetch_hero_stats(
                         let avg_placement = info.avg_placement.unwrap_or(5.0);
                         let pick_rate = info.pick_rate.unwrap_or(0.0) * 100.0;
 
-                        (info.dbf_id, HeroStatsDisplay::new(tier, avg_placement, pick_rate))
+                        (
+                            info.dbf_id,
+                            HeroStatsDisplay::new(tier, avg_placement, pick_rate),
+                        )
                     })
                     .collect();
 
-                let _ = tx.send(UiCommand::HeroPicking(HeroPickingCommand::StatsLoaded { stats })).await;
+                let _ = tx
+                    .send(UiCommand::HeroPicking(HeroPickingCommand::StatsLoaded {
+                        stats,
+                    }))
+                    .await;
             } else {
                 // No stats available, send guides instead
                 let guides: Vec<(i32, String)> = hero_infos
                     .iter()
-                    .filter_map(|info| {
-                        info.guide.as_ref().map(|g| (info.dbf_id, g.clone()))
-                    })
+                    .filter_map(|info| info.guide.as_ref().map(|g| (info.dbf_id, g.clone())))
                     .collect();
 
                 if guides.is_empty() {
@@ -885,7 +926,11 @@ async fn fetch_hero_stats(
                     info!("Sending {} hero guides to UI", guides.len());
                 }
 
-                let _ = tx.send(UiCommand::HeroPicking(HeroPickingCommand::GuidesLoaded { guides })).await;
+                let _ = tx
+                    .send(UiCommand::HeroPicking(HeroPickingCommand::GuidesLoaded {
+                        guides,
+                    }))
+                    .await;
             }
         }
         Err(e) => {
@@ -906,7 +951,7 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
     // Create components
     let watcher = LogWatcher::new(&log_path);
     let mut parser = LogParser::new();
-    
+
     // Use GameController instead of raw GameState
     // Start in catchup mode - switched to real-time when CATCHUP_COMPLETE_MARKER received
     let mut controller = GameController::new(true);
@@ -919,7 +964,10 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
             card_db.len(),
             card_db.bg_heroes().count()
         ),
-        Err(e) => warn!("Failed to load card database: {} - hero stats will not work", e),
+        Err(e) => warn!(
+            "Failed to load card database: {} - hero stats will not work",
+            e
+        ),
     }
     let card_db = Arc::new(card_db);
 
@@ -934,7 +982,7 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
     let mut lines_received = 0u64;
     let mut events_parsed = 0u64;
     let mut last_report = std::time::Instant::now();
-    
+
     // Track game_id from CREATE_GAME log line for screenshot persistence
     let mut pending_game_id: Option<String> = None;
 
@@ -959,7 +1007,7 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
                 is_game_active: is_active,
                 game_id,
             }));
-            
+
             // If game is active, also send opponent list so it displays immediately after catchup
             if is_active {
                 let player_numbers = controller.state().opponent_player_numbers_by_leaderboard();
@@ -984,12 +1032,13 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
         if lines_received <= 5 || lines_received.is_multiple_of(100) {
             debug!("Line {}: {}", lines_received, &line[..line.len().min(120)]);
         }
-        
+
         // Check for CREATE_GAME in raw log line to extract stable game_id
         // This happens before parsing so we have access to the raw timestamp
         if line.contains("CREATE_GAME") {
             let date = ScreenshotStorage::get_current_date();
-            if let Some(game_id) = ScreenshotStorage::parse_game_id_from_log_timestamp(&line, &date) {
+            if let Some(game_id) = ScreenshotStorage::parse_game_id_from_log_timestamp(&line, &date)
+            {
                 info!("Parsed game_id from CREATE_GAME line: {}", game_id);
                 pending_game_id = Some(game_id);
             } else {
@@ -999,7 +1048,7 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
 
         if let Some(event) = parser.parse_line(&line) {
             events_parsed += 1;
-            
+
             // Process event through controller and dispatch state changes
             process_and_dispatch(
                 &mut controller,
@@ -1047,16 +1096,15 @@ fn process_and_dispatch(
         LogEvent::HeroChoicesAvailable { choices } => Some(choices.clone()),
         _ => None,
     };
-    
+
     // Create hero name resolver closure from CardDatabase
     let card_db_ref = Arc::clone(&card_db);
-    let hero_name_resolver = move |card_id: &str| -> Option<String> {
-        card_db_ref.hero_name(card_id).map(String::from)
-    };
-    
+    let hero_name_resolver =
+        move |card_id: &str| -> Option<String> { card_db_ref.hero_name(card_id).map(String::from) };
+
     // Process event through controller
     let state_changes = controller.process_event(event, Some(&hero_name_resolver));
-    
+
     // Dispatch each state change to the UI
     for change in state_changes {
         match change {
@@ -1068,14 +1116,20 @@ fn process_and_dispatch(
                 });
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::Started { game_id }));
             }
-            
-            StateChange::GameEnded { placement, hero_card_id, duration_secs } => {
-                info!("Game ended - placement: {:?}, hero: {:?}, duration: {:?}s", 
-                    placement, hero_card_id, duration_secs);
-                
+
+            StateChange::GameEnded {
+                placement,
+                hero_card_id,
+                duration_secs,
+            } => {
+                info!(
+                    "Game ended - placement: {:?}, hero: {:?}, duration: {:?}s",
+                    placement, hero_card_id, duration_secs
+                );
+
                 // Send GameEnded to hide overlay
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::Ended));
-                
+
                 // If we have a valid placement, send GameRecorded for session tracking
                 // Database recording happens in the GTK message loop where db is accessible
                 if let Some(p) = placement {
@@ -1086,22 +1140,22 @@ fn process_and_dispatch(
                     }));
                 }
             }
-            
+
             StateChange::TurnAdvanced(turn) => {
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::TurnChanged(turn)));
             }
-            
+
             StateChange::HeroSelectionStarted => {
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::HeroSelectionStarted));
             }
-            
+
             StateChange::RecruitStarted => {
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::RecruitStarted));
             }
-            
+
             StateChange::CombatStarted { next_opponent_id } => {
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::CombatStarted));
-                
+
                 // Trigger screenshot capture for opponent board
                 // Only if we have the opponent ID and we're not in catchup mode
                 if !controller.is_catchup()
@@ -1113,18 +1167,21 @@ fn process_and_dispatch(
                         "Triggering screenshot capture for opponent {} (turn {})",
                         opponent_id, turn
                     );
-                    let _ = ui_tx.send_blocking(UiCommand::Opponent(OpponentCommand::CaptureBoard {
-                        player_id: opponent_id,
-                        turn,
-                    }));
+                    let _ =
+                        ui_tx.send_blocking(UiCommand::Opponent(OpponentCommand::CaptureBoard {
+                            player_id: opponent_id,
+                            turn,
+                        }));
                 }
             }
-            
+
             StateChange::HeroChoicesAvailable { choices } => {
-                let _ = ui_tx.send_blocking(UiCommand::HeroPicking(HeroPickingCommand::ChoicesAvailable {
-                    choices: choices.clone(),
-                }));
-                
+                let _ = ui_tx.send_blocking(UiCommand::HeroPicking(
+                    HeroPickingCommand::ChoicesAvailable {
+                        choices: choices.clone(),
+                    },
+                ));
+
                 // Spawn async task to fetch hero stats from API
                 let tx_clone = ui_tx.clone();
                 let card_db_clone = Arc::clone(&card_db);
@@ -1133,36 +1190,46 @@ fn process_and_dispatch(
                     fetch_hero_stats(choices, tx_clone, card_db_clone, client_clone).await;
                 });
             }
-            
+
             StateChange::HeroSelected { entity_id, card_id } => {
                 let _ = ui_tx.send_blocking(UiCommand::HeroPicking(HeroPickingCommand::Selected {
                     entity_id,
                     card_id,
                 }));
             }
-            
-            StateChange::OpponentListUpdated { player_numbers, player_names } => {
+
+            StateChange::OpponentListUpdated {
+                player_numbers,
+                player_names,
+            } => {
                 let _ = ui_tx.send_blocking(UiCommand::Opponent(OpponentCommand::ListUpdated {
                     player_numbers,
                     player_names,
                 }));
             }
-            
-            StateChange::LocalPlayerIdentified { entity_id: _, account_hi, account_lo } => {
+
+            StateChange::LocalPlayerIdentified {
+                entity_id: _,
+                account_hi,
+                account_lo,
+            } => {
                 // Set up HSReplay client with account IDs for trial token activation
                 let client_clone = Arc::clone(&hsreplay_client);
                 tokio::spawn(async move {
                     client_clone.set_account_ids(account_hi, account_lo).await;
                 });
             }
-            
-            StateChange::PlayerHealthChanged { player_number: _, health: _ } => {
+
+            StateChange::PlayerHealthChanged {
+                player_number: _,
+                health: _,
+            } => {
                 // Health changes are tracked in GameState but not currently sent to UI
                 // This could be added to UiMessage if we want to display health overlays
             }
         }
     }
-    
+
     // Special handling for HeroChoicesAvailable that needs the original choices
     // (This is handled above in the StateChange match, but kept here as comment for clarity)
     // The hero_choices capture above is now unused since we get choices from StateChange

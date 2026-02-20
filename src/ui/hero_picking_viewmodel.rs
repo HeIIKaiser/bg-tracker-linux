@@ -157,6 +157,8 @@ pub struct HeroPickingViewModel {
     /// Whether hero was selected while still loading (catchup mode).
     /// If true, panel should clear after guides/stats arrive.
     hero_selected_pending: bool,
+    /// Whether the panel is minimized to a restore button
+    minimized: bool,
 }
 
 impl HeroPickingViewModel {
@@ -212,6 +214,31 @@ impl HeroPickingViewModel {
     /// Check if hero selection is pending (selected while loading).
     pub fn is_hero_selected_pending(&self) -> bool {
         self.hero_selected_pending
+    }
+
+    /// Check if the panel is minimized.
+    pub fn is_minimized(&self) -> bool {
+        self.minimized
+    }
+
+    /// Set the minimized state.
+    pub fn set_minimized(&mut self, minimized: bool) {
+        self.minimized = minimized;
+    }
+
+    /// Minimize the panel.
+    pub fn minimize(&mut self) {
+        self.minimized = true;
+    }
+
+    /// Restore the panel from minimized state.
+    pub fn restore(&mut self) {
+        self.minimized = false;
+    }
+
+    /// Toggle the minimized state.
+    pub fn toggle_minimized(&mut self) {
+        self.minimized = !self.minimized;
     }
 
     /// Set the hero choices from log parser events.
@@ -336,6 +363,7 @@ impl HeroPickingViewModel {
         self.error_message = None;
         self.visible = false;
         self.hero_selected_pending = false;
+        self.minimized = false;
     }
 
     /// Hide the panel without clearing data.
