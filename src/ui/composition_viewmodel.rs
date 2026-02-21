@@ -102,8 +102,8 @@ impl TierGroup {
 
 /// ViewModel for composition guides panel.
 ///
-/// Manages the state for displaying composition guides with tier grouping
-/// and handles panel visibility.
+/// Manages the state for displaying composition guides with tier grouping.
+/// Visibility is controlled externally by the control bar toggle buttons.
 #[derive(Debug, Default)]
 pub struct CompositionGuidesViewModel {
     /// All composition guides from API
@@ -118,8 +118,6 @@ pub struct CompositionGuidesViewModel {
     visible: bool,
     /// Currently expanded composition ID (for detailed view)
     expanded_id: Option<i32>,
-    /// Whether the panel is minimized to a restore button
-    minimized: bool,
 }
 
 impl CompositionGuidesViewModel {
@@ -254,31 +252,6 @@ impl CompositionGuidesViewModel {
     /// Hide the panel.
     pub fn hide(&mut self) {
         self.visible = false;
-    }
-
-    /// Check if the panel is minimized.
-    pub fn is_minimized(&self) -> bool {
-        self.minimized
-    }
-
-    /// Set the minimized state.
-    pub fn set_minimized(&mut self, minimized: bool) {
-        self.minimized = minimized;
-    }
-
-    /// Toggle the minimized state.
-    pub fn toggle_minimized(&mut self) {
-        self.minimized = !self.minimized;
-    }
-
-    /// Minimize the panel (show restore button).
-    pub fn minimize(&mut self) {
-        self.minimized = true;
-    }
-
-    /// Restore the panel (show full guides).
-    pub fn restore(&mut self) {
-        self.minimized = false;
     }
 
     /// Toggle expansion of a composition.
@@ -467,56 +440,5 @@ mod tests {
         vm.set_guides(vec![]);
         assert!(vm.is_loaded());
         assert!(!vm.is_loading());
-    }
-
-    #[test]
-    fn test_minimized_state() {
-        let mut vm = CompositionGuidesViewModel::new();
-
-        // Default is not minimized
-        assert!(!vm.is_minimized());
-
-        // Toggle minimized
-        vm.toggle_minimized();
-        assert!(vm.is_minimized());
-
-        // Toggle back
-        vm.toggle_minimized();
-        assert!(!vm.is_minimized());
-
-        // Set explicitly
-        vm.set_minimized(true);
-        assert!(vm.is_minimized());
-
-        vm.set_minimized(false);
-        assert!(!vm.is_minimized());
-
-        // Minimize and restore convenience methods
-        vm.minimize();
-        assert!(vm.is_minimized());
-
-        vm.restore();
-        assert!(!vm.is_minimized());
-    }
-
-    #[test]
-    fn test_minimized_independent_of_visibility() {
-        let mut vm = CompositionGuidesViewModel::new();
-
-        // Minimize while visible
-        vm.show();
-        vm.minimize();
-        assert!(vm.is_visible());
-        assert!(vm.is_minimized());
-
-        // Hide should not affect minimized state
-        vm.hide();
-        assert!(!vm.is_visible());
-        assert!(vm.is_minimized()); // Still minimized
-
-        // Show again - should still be minimized
-        vm.show();
-        assert!(vm.is_visible());
-        assert!(vm.is_minimized());
     }
 }

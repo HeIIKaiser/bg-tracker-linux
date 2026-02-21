@@ -927,7 +927,8 @@ mod game_entity_block_tests {
     fn test_parse_player_entity_without_account_id() {
         let mut parser = LogParser::new();
         // Older log format without GameAccountId
-        let line = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     Player EntityID=3 PlayerID=2";
+        let line =
+            "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     Player EntityID=3 PlayerID=2";
 
         let event = parser.parse_line(line);
         match event {

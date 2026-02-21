@@ -144,6 +144,7 @@ pub enum LoadingState {
 ///
 /// Manages the state for displaying hero choices and their statistics
 /// during the hero selection phase and post-selection guide access.
+/// Visibility is controlled externally by the control bar toggle buttons.
 #[derive(Debug, Default)]
 pub struct HeroPickingViewModel {
     /// Available hero choices (during selection) or just the selected hero (post-selection)
@@ -155,10 +156,8 @@ pub struct HeroPickingViewModel {
     /// Whether the hero picking panel should be visible
     visible: bool,
     /// Whether hero was selected while still loading (catchup mode).
-    /// If true, panel should clear after guides/stats arrive.
+    /// If true, panel should filter to selected hero after guides/stats arrive.
     hero_selected_pending: bool,
-    /// Whether the panel is minimized to a restore button
-    minimized: bool,
     /// Index of the selected hero in choices (None during selection phase)
     selected_hero_index: Option<usize>,
 }
@@ -218,31 +217,6 @@ impl HeroPickingViewModel {
         self.hero_selected_pending
     }
 
-    /// Check if the panel is minimized.
-    pub fn is_minimized(&self) -> bool {
-        self.minimized
-    }
-
-    /// Set the minimized state.
-    pub fn set_minimized(&mut self, minimized: bool) {
-        self.minimized = minimized;
-    }
-
-    /// Minimize the panel.
-    pub fn minimize(&mut self) {
-        self.minimized = true;
-    }
-
-    /// Restore the panel from minimized state.
-    pub fn restore(&mut self) {
-        self.minimized = false;
-    }
-
-    /// Toggle the minimized state.
-    pub fn toggle_minimized(&mut self) {
-        self.minimized = !self.minimized;
-    }
-
     /// Check if a hero has been selected (post-selection phase).
     pub fn is_hero_selected(&self) -> bool {
         self.selected_hero_index.is_some()
@@ -254,11 +228,11 @@ impl HeroPickingViewModel {
             .and_then(|idx| self.choices.get(idx))
     }
 
-    /// Handle hero selection: filter to selected hero and auto-minimize.
+    /// Handle hero selection: filter to selected hero.
     ///
     /// This is called when the player selects a hero. Instead of clearing,
     /// we keep the selected hero's guide accessible throughout the game.
-    /// The panel auto-minimizes to a restore button.
+    /// Visibility is controlled by the control bar HG/CG toggle.
     ///
     /// Returns true if the hero was found and selected, false otherwise.
     pub fn on_hero_selected(&mut self, card_id: &str) -> bool {
@@ -269,9 +243,6 @@ impl HeroPickingViewModel {
             self.choices.clear();
             self.choices.push(selected);
             self.selected_hero_index = Some(0); // It's now at index 0
-
-            // Auto-minimize the panel (don't hide, just minimize)
-            self.minimized = true;
             self.hero_selected_pending = false;
 
             true
@@ -295,6 +266,7 @@ impl HeroPickingViewModel {
     /// Finalize pending hero selection after guides/stats arrive.
     ///
     /// Called by set_stats/set_guides when hero_selected_pending is true.
+    /// Filters to selected hero. Visibility is controlled by the control bar.
     fn finalize_pending_selection(&mut self) {
         if let Some(idx) = self.selected_hero_index.filter(|&i| i < self.choices.len()) {
             // Keep only the selected hero
@@ -303,7 +275,6 @@ impl HeroPickingViewModel {
             self.choices.push(selected);
             self.selected_hero_index = Some(0);
         }
-        self.minimized = true;
         self.hero_selected_pending = false;
     }
 
@@ -430,7 +401,6 @@ impl HeroPickingViewModel {
         self.error_message = None;
         self.visible = false;
         self.hero_selected_pending = false;
-        self.minimized = false;
         self.selected_hero_index = None;
     }
 
@@ -792,10 +762,8 @@ mod tests {
         ];
         vm.set_guides(guides);
 
-        // Panel should auto-minimize (still visible, but minimized)
-        // The guide for selected hero is kept accessible via restore button
-        assert!(vm.is_visible()); // Still visible (minimized shows restore button)
-        assert!(vm.is_minimized()); // But minimized
+        // Panel remains visible - visibility controlled by control bar
+        assert!(vm.is_visible());
         assert!(!vm.is_hero_selected_pending());
         assert!(vm.is_loaded());
         // Only selected hero's guide should be kept
@@ -817,9 +785,8 @@ mod tests {
 
         vm.set_stats(vec![(100, make_stats(2, 4.0, 15.0))]);
 
-        // Panel should auto-minimize (not hide)
-        assert!(vm.is_visible()); // Still visible
-        assert!(vm.is_minimized()); // But minimized
+        // Panel remains visible - visibility controlled by control bar
+        assert!(vm.is_visible());
         assert!(!vm.is_hero_selected_pending());
     }
 
@@ -844,13 +811,11 @@ mod tests {
             (200, make_stats(1, 3.5, 20.0)),
         ]);
         assert!(vm.is_visible());
-        assert!(!vm.is_minimized());
         assert_eq!(vm.choice_count(), 2);
 
-        // Hero selected - should filter to selected hero and minimize
+        // Hero selected - should filter to selected hero
         assert!(vm.on_hero_selected("HERO_B"));
-        assert!(vm.is_visible()); // Still visible
-        assert!(vm.is_minimized()); // But minimized
+        assert!(vm.is_visible()); // Still visible (controlled by control bar)
         assert_eq!(vm.choice_count(), 1); // Filtered to selected hero
         assert_eq!(vm.choices()[0].card_id, "HERO_B");
         assert!(vm.is_hero_selected());
@@ -866,7 +831,6 @@ mod tests {
         assert!(!vm.on_hero_selected("HERO_NONEXISTENT"));
         // State should remain unchanged
         assert_eq!(vm.choice_count(), 1);
-        assert!(!vm.is_minimized());
     }
 
     #[test]
@@ -892,7 +856,7 @@ mod tests {
 
     #[test]
     fn test_clear_on_game_end() {
-        // Game end should fully clear the panel (not just minimize)
+        // Game end should fully clear the panel
         let mut vm = HeroPickingViewModel::new();
         let choices = vec![make_hero_choice(10, "HERO_A", "Hero A")];
         vm.set_choices(choices);
@@ -901,14 +865,12 @@ mod tests {
 
         // Simulate hero selection
         vm.on_hero_selected("HERO_A");
-        assert!(vm.is_minimized());
         assert!(vm.is_visible());
         assert!(vm.is_hero_selected());
 
         // Game ends - clear is called
         vm.clear();
         assert!(!vm.is_visible());
-        assert!(!vm.is_minimized());
         assert!(!vm.is_hero_selected());
         assert!(vm.choices().is_empty());
     }

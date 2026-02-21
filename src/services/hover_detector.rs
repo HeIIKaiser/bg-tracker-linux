@@ -4,8 +4,8 @@
 //! opponent portraits in the Hearthstone leaderboard.
 
 use crate::services::x11_geometry::WindowGeometry;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, error, trace, warn};
@@ -142,7 +142,9 @@ impl HoverDetector {
     ///
     /// # Returns
     /// The (x, y) cursor position, or an error if the query fails.
-    pub fn query_pointer_position(&self) -> Result<(i32, i32), Box<dyn std::error::Error + Send + Sync>> {
+    pub fn query_pointer_position(
+        &self,
+    ) -> Result<(i32, i32), Box<dyn std::error::Error + Send + Sync>> {
         let reply = self.conn.query_pointer(self.root)?.reply()?;
         Ok((reply.root_x as i32, reply.root_y as i32))
     }
@@ -226,7 +228,10 @@ impl HoverDetector {
                     }
                     (Some(prev_id), Some(new_id)) if prev_id != new_id => {
                         // Moved from one portrait to another
-                        debug!("HoverDetector: Leave player {}, Enter player {}", prev_id, new_id);
+                        debug!(
+                            "HoverDetector: Leave player {}, Enter player {}",
+                            prev_id, new_id
+                        );
                         let _ = event_tx.send(HoverEvent::Leave).await;
                         current_hover = Some(new_id);
                         let _ = event_tx

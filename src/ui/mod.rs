@@ -5,6 +5,7 @@
 //! - Wayland overlay window using gtk4-layer-shell
 //! - Panel system for organizing UI components
 //! - ViewModel infrastructure for cross-thread UI updates
+//! - Centralized theme system for consistent styling
 
 pub mod app;
 pub mod composition_viewmodel;
@@ -12,6 +13,7 @@ pub mod hero_picking_viewmodel;
 pub mod overlay;
 pub mod panel;
 pub mod panels;
+pub mod theme;
 pub mod viewmodel;
 
 // Re-export main types

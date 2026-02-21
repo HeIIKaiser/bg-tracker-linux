@@ -402,7 +402,10 @@ impl HSReplayClient {
         );
 
         let guides: Vec<CompositionGuide> = self.client.get(&url).await?;
-        info!("Fetched {} composition guides from public API", guides.len());
+        info!(
+            "Fetched {} composition guides from public API",
+            guides.len()
+        );
 
         // Filter out hidden guides
         let visible_guides: Vec<CompositionGuide> =
@@ -729,16 +732,28 @@ mod tests {
         };
         assert_eq!(guide.tier_letter(), 'S');
 
-        let guide_a = CompositionGuide { tier: 2, ..guide.clone() };
+        let guide_a = CompositionGuide {
+            tier: 2,
+            ..guide.clone()
+        };
         assert_eq!(guide_a.tier_letter(), 'A');
 
-        let guide_b = CompositionGuide { tier: 3, ..guide.clone() };
+        let guide_b = CompositionGuide {
+            tier: 3,
+            ..guide.clone()
+        };
         assert_eq!(guide_b.tier_letter(), 'B');
 
-        let guide_c = CompositionGuide { tier: 4, ..guide.clone() };
+        let guide_c = CompositionGuide {
+            tier: 4,
+            ..guide.clone()
+        };
         assert_eq!(guide_c.tier_letter(), 'C');
 
-        let guide_d = CompositionGuide { tier: 5, ..guide.clone() };
+        let guide_d = CompositionGuide {
+            tier: 5,
+            ..guide.clone()
+        };
         assert_eq!(guide_d.tier_letter(), 'D');
 
         // Edge case: tier 0 or negative should map to D
@@ -766,13 +781,22 @@ mod tests {
         };
         assert_eq!(guide.difficulty_text(), "Easy");
 
-        let guide_medium = CompositionGuide { difficulty: 2, ..guide.clone() };
+        let guide_medium = CompositionGuide {
+            difficulty: 2,
+            ..guide.clone()
+        };
         assert_eq!(guide_medium.difficulty_text(), "Medium");
 
-        let guide_hard = CompositionGuide { difficulty: 3, ..guide.clone() };
+        let guide_hard = CompositionGuide {
+            difficulty: 3,
+            ..guide.clone()
+        };
         assert_eq!(guide_hard.difficulty_text(), "Hard");
 
-        let guide_unknown = CompositionGuide { difficulty: 0, ..guide };
+        let guide_unknown = CompositionGuide {
+            difficulty: 0,
+            ..guide
+        };
         assert_eq!(guide_unknown.difficulty_text(), "Unknown");
     }
 
@@ -813,8 +837,17 @@ mod tests {
         ];
 
         for (tribe_id, expected_name) in test_cases {
-            let test_guide = CompositionGuide { primary_tribe: tribe_id, ..guide.clone() };
-            assert_eq!(test_guide.tribe_name(), expected_name, "Tribe ID {} should map to {}", tribe_id, expected_name);
+            let test_guide = CompositionGuide {
+                primary_tribe: tribe_id,
+                ..guide.clone()
+            };
+            assert_eq!(
+                test_guide.tribe_name(),
+                expected_name,
+                "Tribe ID {} should map to {}",
+                tribe_id,
+                expected_name
+            );
         }
     }
 
@@ -874,7 +907,10 @@ mod tests {
         let text = "Combine [[Deflect-o-Bot||67890]] with [[Replicating Menace||11111]] for value.";
         let stripped = strip_card_references(text);
 
-        assert_eq!(stripped, "Combine Deflect-o-Bot with Replicating Menace for value.");
+        assert_eq!(
+            stripped,
+            "Combine Deflect-o-Bot with Replicating Menace for value."
+        );
     }
 
     #[test]

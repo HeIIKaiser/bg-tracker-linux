@@ -8,6 +8,7 @@ use gdk4::Texture;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Label, Orientation, Picture, Window};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use std::cell::Cell;
 use std::path::Path;
 use tracing::{debug, info, warn};
 
@@ -20,12 +21,17 @@ pub const OPPONENT_BOARD_POPUP_ID: &str = "opponent_board_popup";
 /// 1. It needs to accept input (not click-through) so users can interact with it
 /// 2. It should appear near the cursor, not pinned to the game window
 /// 3. It has a different lifecycle than the main overlay
+/// Game window geometry: (x, y, width, height).
+pub type GameGeometry = (i32, i32, u32, u32);
+
 pub struct OpponentBoardPopup {
     window: Window,
     picture: Picture,
     name_label: Label,
     turn_label: Label,
     no_screenshot_label: Label,
+    /// Game window geometry for top-center positioning.
+    game_geometry: Cell<Option<GameGeometry>>,
 }
 
 impl OpponentBoardPopup {
@@ -39,8 +45,8 @@ impl OpponentBoardPopup {
             .decorated(false)
             .resizable(false)
             .modal(false)
-            .default_width(1343)  // 1327px screenshot + 16px padding
-            .default_height(320)  // 269px screenshot + ~50px for header/padding
+            .default_width(1343) // 1327px screenshot + 16px padding
+            .default_height(320) // 269px screenshot + ~50px for header/padding
             .build();
 
         // Initialize layer shell for Wayland overlay support
@@ -109,28 +115,32 @@ impl OpponentBoardPopup {
             name_label,
             turn_label,
             no_screenshot_label,
+            game_geometry: Cell::new(None),
         }
     }
 
     /// Shows the popup with the specified opponent's board screenshot.
     ///
+    /// The popup is positioned at the top-center of the game window (if geometry is set),
+    /// otherwise falls back to using cursor coordinates.
+    ///
     /// # Arguments
     /// * `player_name` - The name of the opponent.
     /// * `screenshot_path` - Path to the screenshot file, or None if no screenshot available.
     /// * `turn` - The turn number when the screenshot was captured.
-    /// * `x` - X position to show the popup at (screen coordinates).
-    /// * `y` - Y position to show the popup at (screen coordinates).
+    /// * `_x` - X position (legacy, ignored - popup uses game window center).
+    /// * `_y` - Y position (legacy, ignored - popup uses game window top).
     pub fn show(
         &self,
         player_name: &str,
         screenshot_path: Option<&Path>,
         turn: Option<u32>,
-        x: i32,
-        y: i32,
+        _x: i32,
+        _y: i32,
     ) {
         debug!(
-            "Showing opponent board popup for {} at ({}, {})",
-            player_name, x, y
+            "Showing opponent board popup for {} at top-center of game window",
+            player_name
         );
 
         // Update labels
@@ -170,8 +180,8 @@ impl OpponentBoardPopup {
             }
         }
 
-        // Position the popup using layer-shell margins
-        self.update_position(x, y);
+        // Position the popup at top-center of game window
+        self.position_at_top_center();
 
         // Show the window using present() - avoid set_visible() due to gtk4-layer-shell issues
         // See: https://github.com/wmww/gtk4-layer-shell/issues/23
@@ -195,15 +205,99 @@ impl OpponentBoardPopup {
         self.window.set_visible(false);
     }
 
-    /// Updates the popup position using layer-shell margins.
+    /// Set the game window geometry for top-center positioning.
     ///
-    /// On Wayland, we can't set arbitrary window positions. Instead, we use
-    /// layer-shell anchoring with margins to position the popup relative to
-    /// the monitor edges.
+    /// This should be called whenever the game window moves or resizes.
+    ///
+    /// # Arguments
+    /// * `game_x` - X coordinate of the game window
+    /// * `game_y` - Y coordinate of the game window
+    /// * `game_width` - Width of the game window
+    /// * `game_height` - Height of the game window
+    pub fn set_game_geometry(&self, game_x: i32, game_y: i32, game_width: u32, game_height: u32) {
+        self.game_geometry
+            .set(Some((game_x, game_y, game_width, game_height)));
+        debug!(
+            "Popup game geometry set to ({}, {}) {}x{}",
+            game_x, game_y, game_width, game_height
+        );
+    }
+
+    /// Position the popup at the top-center of the game window.
+    ///
+    /// Uses the stored game geometry to calculate the position.
+    /// Falls back to screen center if no game geometry is available.
+    fn position_at_top_center(&self) {
+        // Popup dimensions (approximate - actual size may vary)
+        let popup_width: i32 = 1343;
+        let margin_from_top: i32 = 15;
+
+        let Some(display) = gdk4::Display::default() else {
+            warn!("No default display available for popup positioning");
+            return;
+        };
+
+        if let Some((game_x, game_y, game_width, _game_height)) = self.game_geometry.get() {
+            // Calculate center position within game window
+            let game_center_x = game_x + (game_width as i32 / 2);
+            let popup_x = game_center_x - (popup_width / 2);
+            let popup_y = game_y + margin_from_top;
+
+            // Find the monitor containing the game window
+            let monitors = display.monitors();
+            for i in 0..monitors.n_items() {
+                if let Some(item) = monitors.item(i)
+                    && let Ok(monitor) = item.downcast::<gdk4::Monitor>()
+                {
+                    let mon_geom = monitor.geometry();
+
+                    // Check if game window is on this monitor
+                    if game_x >= mon_geom.x()
+                        && game_x < mon_geom.x() + mon_geom.width()
+                        && game_y >= mon_geom.y()
+                        && game_y < mon_geom.y() + mon_geom.height()
+                    {
+                        // Calculate margins relative to monitor
+                        let margin_left = popup_x - mon_geom.x();
+                        let margin_top = popup_y - mon_geom.y();
+
+                        debug!(
+                            "Positioning popup at top-center: game=({},{}) {}x?, popup_x={}, margins=({},{})",
+                            game_x, game_y, game_width, popup_x, margin_left, margin_top
+                        );
+
+                        self.window.set_monitor(&monitor);
+                        self.window.set_margin(Edge::Left, margin_left);
+                        self.window.set_margin(Edge::Top, margin_top);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Fallback: center on primary monitor
+        debug!("No game geometry, centering popup on primary monitor");
+        if let Some(item) = display.monitors().item(0)
+            && let Ok(monitor) = item.downcast::<gdk4::Monitor>()
+        {
+            let mon_geom = monitor.geometry();
+            let margin_left = (mon_geom.width() - popup_width) / 2;
+
+            self.window.set_monitor(&monitor);
+            self.window.set_margin(Edge::Left, margin_left);
+            self.window.set_margin(Edge::Top, margin_from_top);
+        }
+    }
+
+    /// Updates the popup position using layer-shell margins (legacy method).
+    ///
+    /// Note: This method is kept for backwards compatibility but the popup
+    /// now positions itself at top-center of the game window by default.
     ///
     /// # Arguments
     /// * `x` - X position (screen coordinates).
     /// * `y` - Y position (screen coordinates).
+    #[allow(dead_code)]
     pub fn update_position(&self, x: i32, y: i32) {
         // Find the monitor containing this position and calculate relative coordinates
         let (monitor, rel_x, rel_y) = Self::find_monitor_for_position(x, y);
@@ -254,26 +348,27 @@ impl OpponentBoardPopup {
         // Find the monitor that contains this point
         for i in 0..n_monitors {
             if let Some(item) = monitors.item(i)
-                && let Ok(monitor) = item.downcast::<gdk4::Monitor>() {
-                    let mon_geom = monitor.geometry();
+                && let Ok(monitor) = item.downcast::<gdk4::Monitor>()
+            {
+                let mon_geom = monitor.geometry();
 
-                    // Check if the point is within this monitor
-                    let in_x = x >= mon_geom.x() && x < mon_geom.x() + mon_geom.width();
-                    let in_y = y >= mon_geom.y() && y < mon_geom.y() + mon_geom.height();
+                // Check if the point is within this monitor
+                let in_x = x >= mon_geom.x() && x < mon_geom.x() + mon_geom.width();
+                let in_y = y >= mon_geom.y() && y < mon_geom.y() + mon_geom.height();
 
-                    if in_x && in_y {
-                        // Found the monitor! Calculate relative coordinates
-                        let rel_x = x - mon_geom.x();
-                        let rel_y = y - mon_geom.y();
+                if in_x && in_y {
+                    // Found the monitor! Calculate relative coordinates
+                    let rel_x = x - mon_geom.x();
+                    let rel_y = y - mon_geom.y();
 
-                        info!(
-                            "Popup cursor at ({},{}) on monitor {} -> relative ({},{})",
-                            x, y, i, rel_x, rel_y
-                        );
+                    info!(
+                        "Popup cursor at ({},{}) on monitor {} -> relative ({},{})",
+                        x, y, i, rel_x, rel_y
+                    );
 
-                        return (Some(monitor), rel_x, rel_y);
-                    }
+                    return (Some(monitor), rel_x, rel_y);
                 }
+            }
         }
 
         warn!(

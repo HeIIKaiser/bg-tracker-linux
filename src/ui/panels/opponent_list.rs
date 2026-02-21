@@ -86,15 +86,15 @@ impl OpponentListWindow {
         // No keyboard focus needed
         window.set_keyboard_mode(KeyboardMode::None);
 
-        // Position on the right side of the screen
+        // Position on the left side of the screen
         window.set_anchor(Edge::Top, true);
-        window.set_anchor(Edge::Left, false);
+        window.set_anchor(Edge::Left, true);
         window.set_anchor(Edge::Bottom, false);
-        window.set_anchor(Edge::Right, true);
+        window.set_anchor(Edge::Right, false);
 
-        // Margin from edges
+        // Margin from edges (left side positioning)
         window.set_margin(Edge::Top, 100);
-        window.set_margin(Edge::Right, 20);
+        window.set_margin(Edge::Left, 20);
 
         window.add_css_class("opponent-list-panel");
 
@@ -174,7 +174,7 @@ impl OpponentListWindow {
         // Update stored opponents, preserving existing screenshot data
         let updated_opponents: Vec<OpponentInfo> = {
             let mut stored = self.opponents.borrow_mut();
-            
+
             // Build updated list, preserving screenshot paths from existing entries
             let updated: Vec<OpponentInfo> = opponents
                 .into_iter()
@@ -190,13 +190,13 @@ impl OpponentListWindow {
                     opp
                 })
                 .collect();
-            
+
             // Replace stored opponents with updated list
             stored.clear();
             for opp in &updated {
                 stored.insert(opp.player_number, opp.clone());
             }
-            
+
             updated
         };
 
@@ -231,16 +231,16 @@ impl OpponentListWindow {
     /// # Arguments
     /// * `monitor` - The monitor to position on
     /// * `margin_top` - Margin from the top edge
-    /// * `margin_right` - Margin from the right edge
-    pub fn set_position(&self, monitor: &gdk4::Monitor, margin_top: i32, margin_right: i32) {
+    /// * `margin_left` - Margin from the left edge
+    pub fn set_position(&self, monitor: &gdk4::Monitor, margin_top: i32, margin_left: i32) {
         self.window.set_monitor(monitor);
         self.window.set_margin(Edge::Top, margin_top);
-        self.window.set_margin(Edge::Right, margin_right);
+        self.window.set_margin(Edge::Left, margin_left);
     }
 
     /// Update position based on Hearthstone window geometry.
     ///
-    /// Positions the opponent list on the right side of the game window,
+    /// Positions the opponent list on the left side of the game window,
     /// offset slightly inward. Also stores the game geometry for popup positioning.
     ///
     /// # Arguments
@@ -278,20 +278,18 @@ impl OpponentListWindow {
                     && game_y < mon_geom.y() + mon_geom.height()
                 {
                     // Calculate margins relative to monitor edges
-                    // Position list at the right side of the game window, slightly inward
-                    let game_right = game_x + game_width as i32;
-                    let monitor_right = mon_geom.x() + mon_geom.width();
-                    let margin_right = monitor_right - game_right + 10; // 10px inside game window from right
+                    // Position list at the left side of the game window, slightly inward
+                    let margin_left = game_x - mon_geom.x() + 10; // 10px inside game window from left
                     let margin_top = game_y - mon_geom.y() + 100; // 100px from top of game
 
                     debug!(
-                        "Setting opponent list to monitor {} with margins (top={}, right={})",
-                        i, margin_top, margin_right
+                        "Setting opponent list to monitor {} with margins (top={}, left={})",
+                        i, margin_top, margin_left
                     );
 
                     self.window.set_monitor(&monitor);
                     self.window.set_margin(Edge::Top, margin_top);
-                    self.window.set_margin(Edge::Right, margin_right);
+                    self.window.set_margin(Edge::Left, margin_left);
                     return;
                 }
             }
@@ -300,7 +298,7 @@ impl OpponentListWindow {
         // Fallback: use absolute margins if we can't find the right monitor
         debug!("Could not find monitor for game window, using absolute margins");
         self.window.set_margin(Edge::Top, game_y + 100);
-        self.window.set_margin(Edge::Right, 10);
+        self.window.set_margin(Edge::Left, 10);
     }
 
     /// Get the stored game geometry for popup positioning.

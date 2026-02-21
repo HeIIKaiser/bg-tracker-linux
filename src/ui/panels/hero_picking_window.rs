@@ -3,8 +3,8 @@
 //! Shows tier ratings, average placement, and pick rates for available
 //! hero choices during the Battlegrounds hero selection phase.
 //!
-//! This is a standalone interactive window (not embedded in the click-through overlay)
-//! so users can click to minimize/restore the panel.
+//! This is a standalone interactive window (not embedded in the click-through overlay).
+//! Visibility is controlled by the control bar's HG/CG toggle buttons.
 
 use crate::ui::hero_picking_viewmodel::{HeroPickingViewModel, LoadingState};
 use gdk4;
@@ -23,28 +23,18 @@ const UPDATE_INTERVAL_MS: u64 = 250;
 
 /// Standalone window displaying hero picking statistics.
 ///
-/// Uses layer-shell to appear above the game window. Unlike the main overlay,
-/// this window is NOT click-through - users can click to minimize/restore.
-///
-/// Supports minimize/restore functionality:
-/// - Full panel view (default): Shows all hero statistics
-/// - Minimized view: Shows a small restore button at top-left of screen
+/// Uses layer-shell to appear above the game window.
+/// Visibility is controlled externally via the control bar toggle buttons.
 pub struct HeroPickingWindow {
     /// The main panel window showing full hero stats
     window: Window,
-    /// Content box for the main panel (kept for potential future direct updates)
-    #[allow(dead_code)]
+    /// Content box for the main panel
     content_box: GtkBox,
-    /// The minimized restore button window
-    restore_button_window: Window,
     /// Shared viewmodel
     viewmodel: Arc<RwLock<HeroPickingViewModel>>,
     /// Hash for detecting content changes in main panel (used by timer closure)
     #[allow(dead_code)]
     last_update_hash: Rc<Cell<u64>>,
-    /// Hash for detecting minimized state changes (used by timer closure)
-    #[allow(dead_code)]
-    last_minimized_hash: Rc<Cell<bool>>,
 }
 
 impl HeroPickingWindow {
@@ -53,7 +43,7 @@ impl HeroPickingWindow {
     /// The window starts hidden and should be shown when hero choices are available.
     pub fn new(viewmodel: Arc<RwLock<HeroPickingViewModel>>) -> Self {
         let window = Window::builder()
-            .title("Hero Stats")
+            .title("Hero Guide")
             .decorated(false)
             .resizable(false)
             .modal(false)
@@ -72,15 +62,15 @@ impl HeroPickingWindow {
         // No keyboard focus needed (but mouse/scroll will work)
         window.set_keyboard_mode(KeyboardMode::None);
 
-        // Position on the top-left of the screen
+        // Position on the top-right of the screen (same position as composition guide)
         window.set_anchor(Edge::Top, true);
-        window.set_anchor(Edge::Left, true);
+        window.set_anchor(Edge::Right, true);
         window.set_anchor(Edge::Bottom, false);
-        window.set_anchor(Edge::Right, false);
+        window.set_anchor(Edge::Left, false);
 
-        // Margin from edges
-        window.set_margin(Edge::Top, 80);
-        window.set_margin(Edge::Left, 20);
+        // Margin from edges (right side positioning)
+        window.set_margin(Edge::Top, 60);
+        window.set_margin(Edge::Right, 20);
 
         window.add_css_class("hero-picking-window");
 
@@ -88,32 +78,16 @@ impl HeroPickingWindow {
         let container = GtkBox::new(Orientation::Vertical, 0);
         container.add_css_class("hero-picking-panel");
 
-        // Add fixed header row with title and minimize button
+        // Header row with title only (no minimize button - controlled by control bar)
         let header_row = GtkBox::new(Orientation::Horizontal, 8);
         header_row.add_css_class("hero-picking-header-row");
 
-        let header = Label::new(Some("Hero Stats"));
+        let header = Label::new(Some("Hero Guide"));
         header.add_css_class("hero-picking-header");
         header.set_hexpand(true);
         header.set_xalign(0.0);
         header_row.append(&header);
 
-        // Minimize button
-        let minimize_btn = Label::new(Some("\u{2212}")); // minus sign
-        minimize_btn.add_css_class("minimize-button");
-        minimize_btn.set_tooltip_text(Some("Minimize"));
-
-        // Make minimize button clickable
-        let click_controller = gtk4::GestureClick::new();
-        let viewmodel_for_minimize = Arc::clone(&viewmodel);
-        click_controller.connect_released(move |_, _, _, _| {
-            if let Ok(mut vm) = viewmodel_for_minimize.write() {
-                vm.minimize();
-            }
-        });
-        minimize_btn.add_controller(click_controller);
-
-        header_row.append(&minimize_btn);
         container.append(&header_row);
 
         // Create content box for hero entries (below the fixed header)
@@ -135,25 +109,15 @@ impl HeroPickingWindow {
 
         let last_update_hash = Rc::new(Cell::new(initial_hash));
 
-        // Create the minimized restore button window
-        let restore_button_window = Self::create_restore_button_window(Arc::clone(&viewmodel));
-
-        let last_minimized_hash = Rc::new(Cell::new(false));
-
         // Set up periodic update timer to sync content with viewmodel changes
         let content_box_clone = content_box.clone();
         let viewmodel_clone = Arc::clone(&viewmodel);
         let window_weak = window.downgrade();
-        let restore_button_weak = restore_button_window.downgrade();
         let last_hash_clone = Rc::clone(&last_update_hash);
-        let last_minimized_clone = Rc::clone(&last_minimized_hash);
 
         glib::timeout_add_local(Duration::from_millis(UPDATE_INTERVAL_MS), move || {
             // Check if the window still exists
-            let Some(main_win) = window_weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            let Some(restore_win) = restore_button_weak.upgrade() else {
+            let Some(_win) = window_weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
 
@@ -164,223 +128,47 @@ impl HeroPickingWindow {
                 last_hash_clone.set(current_hash);
             }
 
-            // Check minimized state and update window visibility accordingly
-            let is_minimized = viewmodel_clone
-                .read()
-                .map(|vm| vm.is_minimized())
-                .unwrap_or(false);
-            let is_visible = viewmodel_clone
-                .read()
-                .map(|vm| vm.is_visible())
-                .unwrap_or(false);
-
-            if is_minimized != last_minimized_clone.get() {
-                // State changed, update window visibility
-                if is_visible {
-                    if is_minimized {
-                        main_win.set_visible(false);
-                        restore_win.set_visible(true);
-                    } else {
-                        main_win.set_visible(true);
-                        restore_win.set_visible(false);
-                    }
-                }
-                last_minimized_clone.set(is_minimized);
-            }
-
-            // Also sync visibility when viewmodel visibility changes
-            if !is_visible {
-                main_win.set_visible(false);
-                restore_win.set_visible(false);
-            }
-
             glib::ControlFlow::Continue
         });
 
         Self {
             window,
             content_box,
-            restore_button_window,
             viewmodel,
             last_update_hash,
-            last_minimized_hash,
         }
-    }
-
-    /// Create the minimized restore button window.
-    fn create_restore_button_window(viewmodel: Arc<RwLock<HeroPickingViewModel>>) -> Window {
-        let window = Window::builder()
-            .title("Hero Stats (Minimized)")
-            .decorated(false)
-            .resizable(false)
-            .modal(false)
-            .default_width(110)
-            .default_height(36)
-            .build();
-
-        // Initialize layer shell for Wayland overlay support
-        window.init_layer_shell();
-        window.set_layer(Layer::Overlay);
-        window.set_namespace("battlegrounds-tracker-hero-picking-minimized");
-
-        // Don't reserve exclusive space
-        window.set_exclusive_zone(-1);
-
-        // No keyboard focus needed
-        window.set_keyboard_mode(KeyboardMode::None);
-
-        // Position on the top-left of the screen (same as main panel)
-        window.set_anchor(Edge::Top, true);
-        window.set_anchor(Edge::Left, true);
-        window.set_anchor(Edge::Bottom, false);
-        window.set_anchor(Edge::Right, false);
-
-        // Margin from edges
-        window.set_margin(Edge::Top, 80);
-        window.set_margin(Edge::Left, 20);
-
-        window.add_css_class("restore-button-window");
-
-        // Create restore button content
-        let button_box = GtkBox::new(Orientation::Horizontal, 6);
-        button_box.add_css_class("restore-button-container");
-
-        let icon_label = Label::new(Some("\u{25A1}")); // □ square
-        icon_label.add_css_class("restore-button-icon");
-        button_box.append(&icon_label);
-
-        let text_label = Label::new(Some("Heroes"));
-        text_label.add_css_class("restore-button-text");
-        button_box.append(&text_label);
-
-        // Make the button clickable
-        let click_controller = gtk4::GestureClick::new();
-        click_controller.connect_released(move |_, _, _, _| {
-            if let Ok(mut vm) = viewmodel.write() {
-                vm.restore();
-            }
-        });
-        button_box.add_controller(click_controller);
-
-        window.set_child(Some(&button_box));
-
-        // Apply CSS for restore button
-        Self::apply_restore_button_css(&window);
-
-        // Start hidden
-        window.set_visible(false);
-
-        window
-    }
-
-    /// Apply CSS styling for the restore button window.
-    fn apply_restore_button_css(window: &Window) {
-        let css = CssProvider::new();
-        css.load_from_string(
-            r#"
-            .restore-button-window {
-                background-color: transparent;
-            }
-
-            .restore-button-container {
-                background-color: rgba(20, 20, 30, 0.95);
-                border-radius: 6px;
-                padding: 6px 12px;
-                cursor: pointer;
-            }
-
-            .restore-button-container:hover {
-                background-color: rgba(40, 40, 60, 0.98);
-            }
-
-            .restore-button-icon {
-                color: #888888;
-                font-size: 14px;
-            }
-
-            .restore-button-text {
-                color: #cccccc;
-                font-size: 12px;
-                font-weight: 500;
-            }
-            "#,
-        );
-
-        gtk4::style_context_add_provider_for_display(
-            &WidgetExt::display(window),
-            &css,
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
     }
 
     /// Show the hero picking window.
-    ///
-    /// Shows either the full panel or the minimized restore button,
-    /// depending on the current minimized state.
     pub fn show(&self) {
-        let is_minimized = self
-            .viewmodel
-            .read()
-            .map(|vm| vm.is_minimized())
-            .unwrap_or(false);
-
-        if is_minimized {
-            self.window.set_visible(false);
-            self.restore_button_window.set_visible(true);
-        } else {
-            self.window.set_visible(true);
-            self.restore_button_window.set_visible(false);
-        }
+        self.window.set_visible(true);
     }
 
-    /// Hide the hero picking window (hides both panel and restore button).
+    /// Hide the hero picking window.
     pub fn hide(&self) {
         self.window.set_visible(false);
-        self.restore_button_window.set_visible(false);
     }
 
-    /// Check if the window is visible (either panel or restore button).
+    /// Check if the window is visible.
     pub fn is_visible(&self) -> bool {
-        self.window.is_visible() || self.restore_button_window.is_visible()
-    }
-
-    /// Set the minimized state and immediately update window visibility.
-    ///
-    /// This both updates the viewmodel's minimized state and immediately
-    /// shows/hides the appropriate windows (main panel or restore button).
-    pub fn set_minimized(&self, minimized: bool) {
-        if let Ok(mut vm) = self.viewmodel.write() {
-            vm.set_minimized(minimized);
-            
-            // Check if we should be visible at all
-            let is_visible = vm.is_visible();
-            
-            if is_visible {
-                if minimized {
-                    self.window.set_visible(false);
-                    self.restore_button_window.set_visible(true);
-                } else {
-                    self.window.set_visible(true);
-                    self.restore_button_window.set_visible(false);
-                }
-            }
-        }
+        self.window.is_visible()
     }
 
     /// Update position based on Hearthstone window geometry.
     ///
-    /// Positions the hero picking panel at the top-left of the game window.
+    /// Positions the hero picking panel at the top-right of the game window.
     ///
     /// # Arguments
     /// * `game_x` - X coordinate of the game window
     /// * `game_y` - Y coordinate of the game window
-    /// * `game_width` - Width of the game window (unused, kept for consistency)
-    /// * `game_height` - Height of the game window (unused, kept for consistency)
-    pub fn update_geometry(&self, game_x: i32, game_y: i32, _game_width: u32, _game_height: u32) {
+    /// * `game_width` - Width of the game window
+    /// * `_game_height` - Height of the game window (unused)
+    pub fn update_geometry(&self, game_x: i32, game_y: i32, game_width: u32, _game_height: u32) {
         tracing::debug!(
-            "Updating hero picking position for game window at ({}, {})",
+            "Updating hero picking position for game window at ({}, {}) size {}",
             game_x,
             game_y,
+            game_width,
         );
 
         // Get display - use default display since window may not have a surface yet
@@ -404,26 +192,23 @@ impl HeroPickingWindow {
                     && game_y < mon_geom.y() + mon_geom.height()
                 {
                     // Calculate margins relative to monitor edges
-                    // Position at top-left of the game window, slightly inward
-                    let margin_left = game_x - mon_geom.x() + 20; // 20px inside game window from left
-                    let margin_top = game_y - mon_geom.y() + 80; // 80px down from top (below hero portraits)
+                    // Position at top-right of the game window
+                    let game_right = game_x + game_width as i32;
+                    let monitor_right = mon_geom.x() + mon_geom.width();
+                    let margin_right = monitor_right - game_right + 20; // 20px inside from right edge
+                    let margin_top = game_y - mon_geom.y() + 60; // 60px down from top (below control bar)
 
                     tracing::debug!(
-                        "Setting hero picking to monitor {} with margins (top={}, left={})",
+                        "Setting hero picking to monitor {} with margins (top={}, right={})",
                         i,
                         margin_top,
-                        margin_left
+                        margin_right
                     );
 
                     // Update main panel window
                     self.window.set_monitor(&monitor);
                     self.window.set_margin(Edge::Top, margin_top);
-                    self.window.set_margin(Edge::Left, margin_left);
-
-                    // Update restore button window to same position
-                    self.restore_button_window.set_monitor(&monitor);
-                    self.restore_button_window.set_margin(Edge::Top, margin_top);
-                    self.restore_button_window.set_margin(Edge::Left, margin_left);
+                    self.window.set_margin(Edge::Right, margin_right);
                     return;
                 }
             }
@@ -431,10 +216,8 @@ impl HeroPickingWindow {
 
         // Fallback: use absolute margins if we can't find the right monitor
         tracing::debug!("Could not find monitor for game window, using absolute margins");
-        self.window.set_margin(Edge::Top, 80);
-        self.window.set_margin(Edge::Left, 20);
-        self.restore_button_window.set_margin(Edge::Top, 80);
-        self.restore_button_window.set_margin(Edge::Left, 20);
+        self.window.set_margin(Edge::Top, 60);
+        self.window.set_margin(Edge::Right, 20);
     }
 
     /// Compute a simple hash of the viewmodel state for change detection.
@@ -461,9 +244,6 @@ impl HeroPickingWindow {
         hash = hash
             .wrapping_mul(31)
             .wrapping_add(if vm.has_error() { 1 } else { 0 });
-        hash = hash
-            .wrapping_mul(31)
-            .wrapping_add(if vm.is_minimized() { 1 } else { 0 });
 
         // Include stats and guides in hash
         for choice in vm.choices() {
@@ -614,7 +394,7 @@ impl HeroPickingWindow {
             }
 
             .hero-picking-panel {
-                background-color: rgba(20, 20, 30, 0.85);
+                background-color: rgba(20, 20, 30, 0.95);
                 border-radius: 8px;
                 padding: 8px;
                 min-width: 320px;
@@ -630,18 +410,6 @@ impl HeroPickingWindow {
                 color: #ffffff;
                 font-weight: bold;
                 font-size: 14px;
-            }
-
-            .minimize-button {
-                color: #888888;
-                font-size: 16px;
-                font-weight: bold;
-                padding: 0 6px;
-                cursor: pointer;
-            }
-
-            .minimize-button:hover {
-                color: #ffffff;
             }
 
             .hero-picking-content {

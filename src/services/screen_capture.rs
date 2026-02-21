@@ -230,7 +230,8 @@ impl ScreenshotStorage {
                     let path = entry.path();
                     if let Some(filename) = path.file_name().and_then(|n| n.to_str()) {
                         // Parse opponent_<player_id>.png format
-                        if filename.starts_with("opponent_") && filename.ends_with(".png")
+                        if filename.starts_with("opponent_")
+                            && filename.ends_with(".png")
                             && let Ok(player_id) = filename
                                 .strip_prefix("opponent_")
                                 .and_then(|s| s.strip_suffix(".png"))
@@ -456,11 +457,7 @@ impl ScreenshotStorage {
         let filename = format!("opponent_{}.png", player_id);
         let path = self.game_dir.join(&filename);
 
-        if path.exists() {
-            Some(path)
-        } else {
-            None
-        }
+        if path.exists() { Some(path) } else { None }
     }
 
     /// Gets the turn number when an opponent's screenshot was captured.

@@ -5,8 +5,10 @@
 //!
 //! This is a standalone interactive window (not embedded in the click-through overlay)
 //! so users can scroll and click to expand composition details.
+//! Visibility is controlled by the control bar's HG/CG toggle buttons.
 
 use crate::ui::composition_viewmodel::{CompositionGuidesViewModel, CompositionLoadingState};
+use gdk4;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, CssProvider, Label, Orientation, ScrolledWindow, Window};
@@ -27,24 +29,17 @@ const UPDATE_INTERVAL_MS: u64 = 250;
 ///
 /// Uses layer-shell to appear above the game window. Unlike the main overlay,
 /// this window is NOT click-through - users can scroll and click to expand guides.
-///
-/// Supports minimize/restore functionality:
-/// - Full panel view (default): Shows all composition guides
-/// - Minimized view: Shows a small restore button at bottom of screen
+/// Visibility is controlled externally via the control bar toggle buttons.
 pub struct CompositionGuidesWindow {
     /// The main panel window showing full guides
     window: Window,
     /// Content box for the main panel
     content_box: GtkBox,
-    /// The minimized restore button window
-    restore_button_window: Window,
     /// Shared viewmodel
     viewmodel: Arc<RwLock<CompositionGuidesViewModel>>,
-    /// Hash for detecting content changes in main panel
-    last_update_hash: Rc<Cell<u64>>,
-    /// Hash for detecting minimized state changes (used in closure, hence allow dead_code)
+    /// Hash for detecting content changes in main panel (used by timer closure)
     #[allow(dead_code)]
-    last_minimized_hash: Rc<Cell<bool>>,
+    last_update_hash: Rc<Cell<u64>>,
 }
 
 impl CompositionGuidesWindow {
@@ -72,14 +67,14 @@ impl CompositionGuidesWindow {
         // No keyboard focus needed (but mouse/scroll will work)
         window.set_keyboard_mode(KeyboardMode::None);
 
-        // Position on the bottom-right of the screen
-        window.set_anchor(Edge::Top, false);
-        window.set_anchor(Edge::Left, false);
-        window.set_anchor(Edge::Bottom, true);
+        // Position on the top-right of the screen (same position as hero guide)
+        window.set_anchor(Edge::Top, true);
         window.set_anchor(Edge::Right, true);
+        window.set_anchor(Edge::Bottom, false);
+        window.set_anchor(Edge::Left, false);
 
-        // Margin from edges
-        window.set_margin(Edge::Bottom, 20);
+        // Margin from edges (right side positioning)
+        window.set_margin(Edge::Top, 60);
         window.set_margin(Edge::Right, 20);
 
         window.add_css_class("composition-guides-window");
@@ -88,7 +83,7 @@ impl CompositionGuidesWindow {
         let container = GtkBox::new(Orientation::Vertical, 0);
         container.add_css_class("composition-guides-panel");
 
-        // Add fixed header row with title and minimize button (outside scroll area)
+        // Header row with title only (no minimize button - controlled by control bar)
         let header_row = GtkBox::new(Orientation::Horizontal, 8);
         header_row.add_css_class("composition-guides-header-row");
 
@@ -98,22 +93,6 @@ impl CompositionGuidesWindow {
         header.set_xalign(0.0);
         header_row.append(&header);
 
-        // Minimize button
-        let minimize_btn = Label::new(Some("\u{2212}")); // minus sign
-        minimize_btn.add_css_class("minimize-button");
-        minimize_btn.set_tooltip_text(Some("Minimize"));
-
-        // Make minimize button clickable
-        let click_controller = gtk4::GestureClick::new();
-        let viewmodel_for_minimize = Arc::clone(&viewmodel);
-        click_controller.connect_released(move |_, _, _, _| {
-            if let Ok(mut vm) = viewmodel_for_minimize.write() {
-                vm.minimize();
-            }
-        });
-        minimize_btn.add_controller(click_controller);
-
-        header_row.append(&minimize_btn);
         container.append(&header_row);
 
         // Create scrolled window for content (below the fixed header)
@@ -147,26 +126,15 @@ impl CompositionGuidesWindow {
 
         let last_update_hash = Rc::new(Cell::new(initial_hash));
 
-        // Create the minimized restore button window
-        let restore_button_window = Self::create_restore_button_window(Arc::clone(&viewmodel));
-
-        let last_minimized_hash = Rc::new(Cell::new(false));
-
         // Set up periodic update timer to sync content with viewmodel changes
-        // Note: Visibility is controlled externally via show()/hide(), not by viewmodel
         let content_box_clone = content_box.clone();
         let viewmodel_clone = Arc::clone(&viewmodel);
         let window_weak = window.downgrade();
-        let restore_button_weak = restore_button_window.downgrade();
         let last_hash_clone = Rc::clone(&last_update_hash);
-        let last_minimized_clone = Rc::clone(&last_minimized_hash);
 
         glib::timeout_add_local(Duration::from_millis(UPDATE_INTERVAL_MS), move || {
             // Check if the window still exists
-            let Some(main_win) = window_weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            let Some(restore_win) = restore_button_weak.upgrade() else {
+            let Some(_win) = window_weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
 
@@ -177,205 +145,47 @@ impl CompositionGuidesWindow {
                 last_hash_clone.set(current_hash);
             }
 
-            // Check minimized state and update window visibility accordingly
-            let is_minimized = viewmodel_clone
-                .read()
-                .map(|vm| vm.is_minimized())
-                .unwrap_or(false);
-            let is_visible = viewmodel_clone
-                .read()
-                .map(|vm| vm.is_visible())
-                .unwrap_or(false);
-
-            if is_minimized != last_minimized_clone.get() {
-                // State changed, update window visibility
-                if is_visible {
-                    if is_minimized {
-                        main_win.set_visible(false);
-                        restore_win.set_visible(true);
-                    } else {
-                        main_win.set_visible(true);
-                        restore_win.set_visible(false);
-                    }
-                }
-                last_minimized_clone.set(is_minimized);
-            }
-
             glib::ControlFlow::Continue
         });
 
         Self {
             window,
             content_box,
-            restore_button_window,
             viewmodel,
             last_update_hash,
-            last_minimized_hash,
         }
-    }
-
-    /// Create the minimized restore button window.
-    fn create_restore_button_window(viewmodel: Arc<RwLock<CompositionGuidesViewModel>>) -> Window {
-        let window = Window::builder()
-            .title("Composition Guides (Minimized)")
-            .decorated(false)
-            .resizable(false)
-            .modal(false)
-            .default_width(120)
-            .default_height(36)
-            .build();
-
-        // Initialize layer shell for Wayland overlay support
-        window.init_layer_shell();
-        window.set_layer(Layer::Overlay);
-        window.set_namespace("battlegrounds-tracker-compositions-minimized");
-
-        // Don't reserve exclusive space
-        window.set_exclusive_zone(-1);
-
-        // No keyboard focus needed
-        window.set_keyboard_mode(KeyboardMode::None);
-
-        // Position on the bottom-right of the screen (same as main panel)
-        window.set_anchor(Edge::Top, false);
-        window.set_anchor(Edge::Left, false);
-        window.set_anchor(Edge::Bottom, true);
-        window.set_anchor(Edge::Right, true);
-
-        // Margin from edges
-        window.set_margin(Edge::Bottom, 20);
-        window.set_margin(Edge::Right, 20);
-
-        window.add_css_class("restore-button-window");
-
-        // Create restore button content
-        let button_box = GtkBox::new(Orientation::Horizontal, 6);
-        button_box.add_css_class("restore-button-container");
-
-        let icon_label = Label::new(Some("▢"));
-        icon_label.add_css_class("restore-button-icon");
-        button_box.append(&icon_label);
-
-        let text_label = Label::new(Some("Guides"));
-        text_label.add_css_class("restore-button-text");
-        button_box.append(&text_label);
-
-        // Make the button clickable
-        let click_controller = gtk4::GestureClick::new();
-        click_controller.connect_released(move |_, _, _, _| {
-            if let Ok(mut vm) = viewmodel.write() {
-                vm.restore();
-            }
-        });
-        button_box.add_controller(click_controller);
-
-        window.set_child(Some(&button_box));
-
-        // Apply CSS for restore button
-        Self::apply_restore_button_css(&window);
-
-        // Start hidden
-        window.set_visible(false);
-
-        window
-    }
-
-    /// Apply CSS styling for the restore button window.
-    fn apply_restore_button_css(window: &Window) {
-        let css = CssProvider::new();
-        css.load_from_string(
-            r#"
-            .restore-button-window {
-                background-color: transparent;
-            }
-
-            .restore-button-container {
-                background-color: rgba(20, 20, 30, 0.95);
-                border-radius: 6px;
-                padding: 6px 12px;
-                cursor: pointer;
-            }
-
-            .restore-button-container:hover {
-                background-color: rgba(40, 40, 60, 0.98);
-            }
-
-            .restore-button-icon {
-                color: #888888;
-                font-size: 14px;
-            }
-
-            .restore-button-text {
-                color: #cccccc;
-                font-size: 12px;
-                font-weight: 500;
-            }
-            "#,
-        );
-
-        gtk4::style_context_add_provider_for_display(
-            &WidgetExt::display(window),
-            &css,
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
     }
 
     /// Show the composition guides window.
-    ///
-    /// Shows either the full panel or the minimized restore button,
-    /// depending on the current minimized state.
     pub fn show(&self) {
-        let is_minimized = self
-            .viewmodel
-            .read()
-            .map(|vm| vm.is_minimized())
-            .unwrap_or(false);
-
-        if is_minimized {
-            self.window.set_visible(false);
-            self.restore_button_window.set_visible(true);
-        } else {
-            self.window.set_visible(true);
-            self.restore_button_window.set_visible(false);
-        }
+        self.window.set_visible(true);
     }
 
-    /// Hide the composition guides window (hides both panel and restore button).
+    /// Hide the composition guides window.
     pub fn hide(&self) {
         self.window.set_visible(false);
-        self.restore_button_window.set_visible(false);
     }
 
-    /// Check if the window is visible (either panel or restore button).
+    /// Check if the window is visible.
     pub fn is_visible(&self) -> bool {
-        self.window.is_visible() || self.restore_button_window.is_visible()
-    }
-
-    /// Toggle window visibility.
-    pub fn toggle_visibility(&self) {
-        if self.is_visible() {
-            self.hide();
-        } else {
-            self.show();
-        }
+        self.window.is_visible()
     }
 
     /// Update position based on Hearthstone window geometry.
     ///
-    /// Positions the composition guides on the bottom-right of the game window.
+    /// Positions the composition guides at the top-right of the game window.
     ///
     /// # Arguments
     /// * `game_x` - X coordinate of the game window
     /// * `game_y` - Y coordinate of the game window
     /// * `game_width` - Width of the game window
-    /// * `game_height` - Height of the game window
-    pub fn update_geometry(&self, game_x: i32, game_y: i32, game_width: u32, game_height: u32) {
+    /// * `_game_height` - Height of the game window (unused)
+    pub fn update_geometry(&self, game_x: i32, game_y: i32, game_width: u32, _game_height: u32) {
         tracing::debug!(
-            "Updating composition guides position for game window at ({}, {}) size {}x{}",
+            "Updating composition guides position for game window at ({}, {}) size {}",
             game_x,
             game_y,
             game_width,
-            game_height
         );
 
         // Get display - use default display since window may not have a surface yet
@@ -399,32 +209,23 @@ impl CompositionGuidesWindow {
                     && game_y < mon_geom.y() + mon_geom.height()
                 {
                     // Calculate margins relative to monitor edges
-                    // Position at bottom-right of the game window, slightly inward
+                    // Position at top-right of the game window (same as hero guide)
                     let game_right = game_x + game_width as i32;
-                    let game_bottom = game_y + game_height as i32;
                     let monitor_right = mon_geom.x() + mon_geom.width();
-                    let monitor_bottom = mon_geom.y() + mon_geom.height();
-                    let margin_right = monitor_right - game_right + 20; // 20px inside game window from right
-                    let margin_bottom = monitor_bottom - game_bottom + 20; // 20px inside game window from bottom
+                    let margin_right = monitor_right - game_right + 20; // 20px inside from right edge
+                    let margin_top = game_y - mon_geom.y() + 60; // 60px down from top (below control bar)
 
                     tracing::debug!(
-                        "Setting composition guides to monitor {} with margins (bottom={}, right={})",
+                        "Setting composition guides to monitor {} with margins (top={}, right={})",
                         i,
-                        margin_bottom,
+                        margin_top,
                         margin_right
                     );
 
                     // Update main panel window
                     self.window.set_monitor(&monitor);
-                    self.window.set_margin(Edge::Bottom, margin_bottom);
+                    self.window.set_margin(Edge::Top, margin_top);
                     self.window.set_margin(Edge::Right, margin_right);
-
-                    // Update restore button window to same position
-                    self.restore_button_window.set_monitor(&monitor);
-                    self.restore_button_window
-                        .set_margin(Edge::Bottom, margin_bottom);
-                    self.restore_button_window
-                        .set_margin(Edge::Right, margin_right);
                     return;
                 }
             }
@@ -432,25 +233,11 @@ impl CompositionGuidesWindow {
 
         // Fallback: use absolute margins if we can't find the right monitor
         tracing::debug!("Could not find monitor for game window, using absolute margins");
-        self.window.set_margin(Edge::Bottom, 20);
+        self.window.set_margin(Edge::Top, 60);
         self.window.set_margin(Edge::Right, 20);
-        self.restore_button_window.set_margin(Edge::Bottom, 20);
-        self.restore_button_window.set_margin(Edge::Right, 20);
-    }
-
-    /// Force update the window content (does not affect visibility).
-    pub fn update(&self) {
-        let current_hash = Self::compute_state_hash(&self.viewmodel);
-
-        // Only update if state changed
-        if current_hash != self.last_update_hash.get() {
-            Self::update_content(&self.content_box, &self.viewmodel);
-            self.last_update_hash.set(current_hash);
-        }
     }
 
     /// Compute a simple hash of the viewmodel state for change detection.
-    /// Note: Visibility is not included as it's controlled externally.
     fn compute_state_hash(viewmodel: &Arc<RwLock<CompositionGuidesViewModel>>) -> u64 {
         let Ok(vm) = viewmodel.read() else {
             return 0;
@@ -468,15 +255,12 @@ impl CompositionGuidesWindow {
         hash = hash
             .wrapping_mul(31)
             .wrapping_add(vm.expanded_id().unwrap_or(0) as u64);
-        hash = hash
-            .wrapping_mul(31)
-            .wrapping_add(if vm.is_minimized() { 1 } else { 0 });
 
         hash
     }
 
     /// Update the content box with current viewmodel state.
-    /// Note: The header with minimize button is fixed outside the scroll area,
+    /// Note: The header is fixed outside the scroll area,
     /// so this only updates the scrollable content (guides list).
     fn update_content(content_box: &GtkBox, viewmodel: &Arc<RwLock<CompositionGuidesViewModel>>) {
         // Clear existing children
@@ -704,7 +488,8 @@ impl CompositionGuidesWindow {
             }
 
             .composition-guides-header-row {
-                margin-bottom: 8px;
+                padding: 4px 8px;
+                margin-bottom: 4px;
             }
 
             .composition-guides-header {
@@ -713,32 +498,21 @@ impl CompositionGuidesWindow {
                 font-size: 14px;
             }
 
-            .minimize-button {
-                color: #888888;
-                font-size: 16px;
-                font-weight: bold;
-                padding: 2px 8px;
-                border-radius: 4px;
-                background-color: rgba(255, 255, 255, 0.05);
-            }
-
-            .minimize-button:hover {
-                color: #ffffff;
-                background-color: rgba(255, 255, 255, 0.15);
-            }
-
             .composition-guides-loading,
             .composition-guides-idle {
                 color: #aaaaaa;
                 font-style: italic;
+                padding: 8px;
             }
 
             .composition-guides-error {
                 color: #ff6666;
+                padding: 8px;
             }
 
             .composition-guides-empty {
                 color: #888888;
+                padding: 8px;
             }
 
             .tier-header {

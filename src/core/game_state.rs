@@ -286,10 +286,10 @@ impl GameState {
                 .players
                 .iter_mut()
                 .find(|p| p.hero_entity_id == Some(hero_eid))
-            {
-                Self::merge_player(existing, &player);
-                return;
-            }
+        {
+            Self::merge_player(existing, &player);
+            return;
+        }
 
         // Second, try to find existing player by player_number (1-8 only, not entity IDs)
         // A valid player_number is 1-8 in Battlegrounds
@@ -299,10 +299,10 @@ impl GameState {
                 .players
                 .iter_mut()
                 .find(|p| p.player_number == player.player_number)
-            {
-                Self::merge_player(existing, &player);
-                return;
-            }
+        {
+            Self::merge_player(existing, &player);
+            return;
+        }
 
         // No existing player found - add new one
         self.players.push(player);
@@ -495,7 +495,7 @@ impl GameState {
             .filter(|p| p.leaderboard_place >= 5)
             .count()
     }
-    
+
     /// Returns the count of truly eliminated players (those with health <= 0).
     ///
     /// In Battlegrounds, a player is truly eliminated when their health drops to 0 or below.
@@ -842,7 +842,7 @@ mod tests {
         // Create an entity via mutable accessor
         let entity = state.entities_mut().get_or_create(42);
         entity.set_card_id("TEST_CARD");
-        
+
         // Verify it persists
         let retrieved = state.entities().get(42);
         assert!(retrieved.is_some());
@@ -852,10 +852,10 @@ mod tests {
     #[test]
     fn test_game_entity_id_accessors() {
         let mut state = GameState::new();
-        
+
         // Initially None
         assert!(state.game_entity_id().is_none());
-        
+
         // Set and retrieve
         state.set_game_entity_id(42);
         assert_eq!(state.game_entity_id(), Some(42));
@@ -864,10 +864,10 @@ mod tests {
     #[test]
     fn test_local_player_id_accessors() {
         let mut state = GameState::new();
-        
+
         // Initially None
         assert!(state.local_player_id().is_none());
-        
+
         // Set and retrieve
         state.set_local_player_id(5);
         assert_eq!(state.local_player_id(), Some(5));
@@ -876,10 +876,10 @@ mod tests {
     #[test]
     fn test_account_ids_accessors() {
         let mut state = GameState::new();
-        
+
         // Initially None
         assert!(state.account_ids().is_none());
-        
+
         // Set and retrieve
         state.set_account_ids(123456789, 987654321);
         assert_eq!(state.account_ids(), Some((123456789, 987654321)));
@@ -888,11 +888,11 @@ mod tests {
     #[test]
     fn test_account_ids_partial_returns_none() {
         let mut state = GameState::new();
-        
+
         // Only set hi (lo remains None) - should return None
         state.account_hi = Some(123);
         assert!(state.account_ids().is_none());
-        
+
         // Only set lo (hi remains None) - should return None
         let mut state2 = GameState::new();
         state2.account_lo = Some(456);
@@ -906,19 +906,19 @@ mod tests {
     #[test]
     fn test_local_player_mut_exists() {
         let mut state = GameState::new();
-        
+
         state.add_player(BgPlayer {
             entity_id: 5,
             name: "LocalPlayer".to_string(),
             is_local: true,
             ..Default::default()
         });
-        
+
         // Get mutable reference and modify
         let player = state.local_player_mut();
         assert!(player.is_some());
         player.unwrap().damage = 10;
-        
+
         // Verify modification persisted
         assert_eq!(state.local_player().unwrap().damage, 10);
     }
@@ -926,7 +926,7 @@ mod tests {
     #[test]
     fn test_local_player_mut_none() {
         let mut state = GameState::new();
-        
+
         // Add non-local player
         state.add_player(BgPlayer {
             entity_id: 5,
@@ -934,7 +934,7 @@ mod tests {
             is_local: false,
             ..Default::default()
         });
-        
+
         // No local player should return None
         assert!(state.local_player_mut().is_none());
     }
@@ -942,19 +942,19 @@ mod tests {
     #[test]
     fn test_player_by_number_mut_exists() {
         let mut state = GameState::new();
-        
+
         state.add_player(BgPlayer {
             entity_id: 10,
             player_number: 3,
             name: "Player3".to_string(),
             ..Default::default()
         });
-        
+
         // Get mutable reference and modify
         let player = state.player_by_number_mut(3);
         assert!(player.is_some());
         player.unwrap().leaderboard_place = 5;
-        
+
         // Verify modification persisted
         assert_eq!(state.player_by_number(3).unwrap().leaderboard_place, 5);
     }
@@ -962,14 +962,14 @@ mod tests {
     #[test]
     fn test_player_by_number_mut_none() {
         let mut state = GameState::new();
-        
+
         state.add_player(BgPlayer {
             entity_id: 10,
             player_number: 3,
             name: "Player3".to_string(),
             ..Default::default()
         });
-        
+
         // Player 7 doesn't exist
         assert!(state.player_by_number_mut(7).is_none());
     }
@@ -981,7 +981,7 @@ mod tests {
     #[test]
     fn test_merge_player_entity_id_preference() {
         let mut state = GameState::new();
-        
+
         // First player with hero_entity_id but entity_id=0
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -990,7 +990,7 @@ mod tests {
             name: "Player5".to_string(),
             ..Default::default()
         });
-        
+
         // Second player with same hero_entity_id but entity_id=50
         state.add_player(BgPlayer {
             entity_id: 50,
@@ -999,7 +999,7 @@ mod tests {
             name: "Player5".to_string(),
             ..Default::default()
         });
-        
+
         // Should merge and prefer non-zero entity_id
         assert_eq!(state.players().len(), 1);
         assert_eq!(state.players()[0].entity_id, 50);
@@ -1008,7 +1008,7 @@ mod tests {
     #[test]
     fn test_merge_player_number_valid_wins() {
         let mut state = GameState::new();
-        
+
         // Player with invalid player_number (entity_id used as placeholder)
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1017,7 +1017,7 @@ mod tests {
             name: "Player".to_string(),
             ..Default::default()
         });
-        
+
         // Merge with valid player_number 5
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1026,7 +1026,7 @@ mod tests {
             name: "Player".to_string(),
             ..Default::default()
         });
-        
+
         // Should prefer valid player_number (1-8)
         assert_eq!(state.players().len(), 1);
         assert_eq!(state.players()[0].player_number, 5);
@@ -1035,7 +1035,7 @@ mod tests {
     #[test]
     fn test_merge_player_number_existing_valid_kept() {
         let mut state = GameState::new();
-        
+
         // Player with valid player_number 5
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1044,7 +1044,7 @@ mod tests {
             name: "Player".to_string(),
             ..Default::default()
         });
-        
+
         // Try to merge with different valid player_number 3
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1053,7 +1053,7 @@ mod tests {
             name: "Player".to_string(),
             ..Default::default()
         });
-        
+
         // Should keep existing valid player_number (5)
         assert_eq!(state.players().len(), 1);
         assert_eq!(state.players()[0].player_number, 5);
@@ -1062,7 +1062,7 @@ mod tests {
     #[test]
     fn test_merge_player_hero_entity_set() {
         let mut state = GameState::new();
-        
+
         // Player without hero_entity_id
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1071,7 +1071,7 @@ mod tests {
             name: "Player5".to_string(),
             ..Default::default()
         });
-        
+
         // Merge with hero_entity_id
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1080,7 +1080,7 @@ mod tests {
             name: "Player5".to_string(),
             ..Default::default()
         });
-        
+
         // Should set hero_entity_id
         assert_eq!(state.players().len(), 1);
         assert_eq!(state.players()[0].hero_entity_id, Some(200));
@@ -1089,7 +1089,7 @@ mod tests {
     #[test]
     fn test_merge_player_hero_entity_kept() {
         let mut state = GameState::new();
-        
+
         // Player with hero_entity_id=200
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1098,7 +1098,7 @@ mod tests {
             name: "Player5".to_string(),
             ..Default::default()
         });
-        
+
         // Try to merge with different hero_entity_id=300
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1107,7 +1107,7 @@ mod tests {
             name: "Player5".to_string(),
             ..Default::default()
         });
-        
+
         // Should keep existing hero_entity_id (200)
         assert_eq!(state.players().len(), 1);
         assert_eq!(state.players()[0].hero_entity_id, Some(200));
@@ -1116,7 +1116,7 @@ mod tests {
     #[test]
     fn test_merge_player_hero_card_set() {
         let mut state = GameState::new();
-        
+
         // Player without hero_card_id
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1125,7 +1125,7 @@ mod tests {
             name: "Player5".to_string(),
             ..Default::default()
         });
-        
+
         // Merge with hero_card_id
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1134,7 +1134,7 @@ mod tests {
             name: "Player5".to_string(),
             ..Default::default()
         });
-        
+
         // Should set hero_card_id
         assert_eq!(state.players().len(), 1);
         assert_eq!(
@@ -1146,7 +1146,7 @@ mod tests {
     #[test]
     fn test_merge_player_name_real_preferred() {
         let mut state = GameState::new();
-        
+
         // Player with placeholder name
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1154,7 +1154,7 @@ mod tests {
             name: "Player 5".to_string(),
             ..Default::default()
         });
-        
+
         // Merge with real name
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1162,7 +1162,7 @@ mod tests {
             name: "Kripp".to_string(),
             ..Default::default()
         });
-        
+
         // Should prefer real name over placeholder
         assert_eq!(state.players().len(), 1);
         assert_eq!(state.players()[0].name, "Kripp");
@@ -1171,7 +1171,7 @@ mod tests {
     #[test]
     fn test_merge_player_name_real_kept() {
         let mut state = GameState::new();
-        
+
         // Player with real name
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1179,7 +1179,7 @@ mod tests {
             name: "Kripp".to_string(),
             ..Default::default()
         });
-        
+
         // Try to merge with different real name
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1187,7 +1187,7 @@ mod tests {
             name: "Dog".to_string(),
             ..Default::default()
         });
-        
+
         // Should keep existing real name (Kripp)
         assert_eq!(state.players().len(), 1);
         assert_eq!(state.players()[0].name, "Kripp");
@@ -1196,7 +1196,7 @@ mod tests {
     #[test]
     fn test_merge_player_leaderboard_update() {
         let mut state = GameState::new();
-        
+
         // Player with leaderboard_place=0
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1205,7 +1205,7 @@ mod tests {
             name: "Player5".to_string(),
             ..Default::default()
         });
-        
+
         // Merge with leaderboard_place=3
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1214,7 +1214,7 @@ mod tests {
             name: "Player5".to_string(),
             ..Default::default()
         });
-        
+
         // Should update leaderboard_place
         assert_eq!(state.players().len(), 1);
         assert_eq!(state.players()[0].leaderboard_place, 3);
@@ -1223,7 +1223,7 @@ mod tests {
     #[test]
     fn test_merge_player_is_local_propagates() {
         let mut state = GameState::new();
-        
+
         // Player with is_local=false
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1232,7 +1232,7 @@ mod tests {
             name: "Player5".to_string(),
             ..Default::default()
         });
-        
+
         // Merge with is_local=true
         state.add_player(BgPlayer {
             entity_id: 0,
@@ -1241,7 +1241,7 @@ mod tests {
             name: "Player5".to_string(),
             ..Default::default()
         });
-        
+
         // Should propagate is_local=true
         assert_eq!(state.players().len(), 1);
         assert!(state.players()[0].is_local);
@@ -1254,7 +1254,7 @@ mod tests {
     #[test]
     fn test_opponent_names_excludes_local() {
         let mut state = GameState::new();
-        
+
         // Add local player
         state.add_player(BgPlayer {
             entity_id: 2,
@@ -1263,7 +1263,7 @@ mod tests {
             is_local: true,
             ..Default::default()
         });
-        
+
         // Add opponent
         state.add_player(BgPlayer {
             entity_id: 3,
@@ -1272,9 +1272,9 @@ mod tests {
             is_local: false,
             ..Default::default()
         });
-        
+
         let names = state.opponent_names();
-        
+
         // Should only have opponent, not local player
         assert_eq!(names.len(), 1);
         assert!(!names.contains_key(&1)); // Local player excluded
@@ -1284,7 +1284,7 @@ mod tests {
     #[test]
     fn test_opponent_names_excludes_invalid() {
         let mut state = GameState::new();
-        
+
         // Player with valid player_number
         state.add_player(BgPlayer {
             entity_id: 3,
@@ -1292,7 +1292,7 @@ mod tests {
             name: "ValidPlayer".to_string(),
             ..Default::default()
         });
-        
+
         // Player with invalid player_number (>8)
         state.add_player(BgPlayer {
             entity_id: 4,
@@ -1300,9 +1300,9 @@ mod tests {
             name: "InvalidPlayer".to_string(),
             ..Default::default()
         });
-        
+
         let names = state.opponent_names();
-        
+
         // Should only have valid player
         assert_eq!(names.len(), 1);
         assert_eq!(names.get(&5), Some(&"ValidPlayer".to_string()));
@@ -1312,7 +1312,7 @@ mod tests {
     #[test]
     fn test_opponent_names_deduplicates_by_hero_entity() {
         let mut state = GameState::new();
-        
+
         // First entry without hero_entity_id
         state.players.push(BgPlayer {
             entity_id: 3,
@@ -1321,7 +1321,7 @@ mod tests {
             name: "NoHeroEntity".to_string(),
             ..Default::default()
         });
-        
+
         // Second entry with hero_entity_id (same player_number)
         state.players.push(BgPlayer {
             entity_id: 4,
@@ -1330,9 +1330,9 @@ mod tests {
             name: "WithHeroEntity".to_string(),
             ..Default::default()
         });
-        
+
         let names = state.opponent_names();
-        
+
         // Should deduplicate and prefer entry with hero_entity_id
         assert_eq!(names.len(), 1);
         assert_eq!(names.get(&5), Some(&"WithHeroEntity".to_string()));

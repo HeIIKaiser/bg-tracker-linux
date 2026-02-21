@@ -38,12 +38,14 @@ use battlegrounds_tracker::ui::hero_picking_viewmodel::HeroStatsDisplay;
 use battlegrounds_tracker::ui::panels::hero_picking_window::HeroPickingWindow;
 use battlegrounds_tracker::ui::panels::opponent_board_popup::OpponentBoardPopup;
 use battlegrounds_tracker::ui::panels::opponent_list::{OpponentInfo, OpponentListWindow};
-use battlegrounds_tracker::ui::panels::turn_counter::TurnCounterPanel;
+// Note: TurnCounterPanel is no longer used - turn counter moved to ControlBarWindow
 use battlegrounds_tracker::ui::{
     BgTrackerApp, CompositionCommand, CompositionGuidesViewModel, GameCommand, GameViewModel,
     HeroPickingCommand, HeroPickingViewModel, OpponentCommand, OverlayManager, PanelContainer,
-    PanelPosition, SessionCommand, UiCommand, WindowCommand,
+    SessionCommand, UiCommand, WindowCommand,
 };
+use battlegrounds_tracker::ui::panels::control_bar::{ControlBarWindow, ActiveGuide};
+use battlegrounds_tracker::ui::theme;
 // Type alias for backward compatibility
 use battlegrounds_tracker::ui::UiMessage;
 use std::sync::RwLock;
@@ -239,7 +241,11 @@ fn main() -> glib::ExitCode {
 
     app.connect_startup(move |gtk_app| {
         info!("GTK4 application startup");
-        // Load CSS for panels
+        // Load global theme CSS first (provides consistent base styling)
+        if let Some(display) = gtk4::gdk::Display::default() {
+            theme::load_global_theme(&display);
+        }
+        // Load additional CSS for panels
         load_panel_css();
         // Viewmodel is ready
         debug!("Viewmodel initialized: turn={}", startup_viewmodel.turn());
@@ -276,23 +282,20 @@ fn main() -> glib::ExitCode {
         let builder_viewmodel = Arc::clone(&activate_viewmodel);
 
         // Set up the child builder that creates panel container on demand
+        // Note: The turn counter is now part of the control bar window (separate interactive layer)
+        // The overlay is click-through and should only contain non-interactive elements
         overlay_manager.set_child_builder(move || {
-            // Create panel container
-            let mut panel_container = PanelContainer::new();
+            // Create panel container (currently empty - panels are separate windows)
+            let panel_container = PanelContainer::new();
 
-            // Create and register turn counter panel (top-right corner)
-            let turn_panel = TurnCounterPanel::new(Arc::clone(&builder_viewmodel));
-            panel_container.register(turn_panel, PanelPosition::TopRight);
+            // Note: Turn counter is now in ControlBarWindow (top-right, interactive)
+            // Note: Hero picking panel is a separate interactive window
+            // Note: Composition guides panel is a separate interactive window
 
-            // Note: Hero picking panel is now a separate interactive window,
-            // not part of the click-through overlay panel container
-
-            // Note: Composition guides panel is a separate interactive window,
-            // not part of the click-through overlay panel container
+            // Keep builder_viewmodel reference alive (may be used for future overlay panels)
+            let _ = &builder_viewmodel;
 
             // Return the container widget
-            // Note: We need to store the container somewhere to keep it alive
-            // and allow updates. Using a static/thread-local for now.
             panel_container.widget().clone().upcast()
         });
 
@@ -305,6 +308,11 @@ fn main() -> glib::ExitCode {
         use battlegrounds_tracker::ui::panels::CompositionGuidesWindow;
         let composition_window = std::rc::Rc::new(CompositionGuidesWindow::new(
             Arc::clone(&activate_composition_vm),
+        ));
+
+        // Create control bar window (turn counter + guide toggle buttons at top-right)
+        let control_bar = std::rc::Rc::new(ControlBarWindow::new(
+            Arc::clone(&activate_viewmodel),
         ));
 
         // BG-only overlay visibility state tracking
@@ -327,6 +335,7 @@ fn main() -> glib::ExitCode {
         let handler_overlay = std::rc::Rc::clone(&overlay_manager);
         let handler_hero_window = std::rc::Rc::clone(&hero_picking_window);
         let handler_composition_window = std::rc::Rc::clone(&composition_window);
+        let handler_control_bar = std::rc::Rc::clone(&control_bar);
 
         // Set up message receiver in the glib main context
         let rx_clone = rx.clone();
@@ -368,7 +377,43 @@ fn main() -> glib::ExitCode {
                 });
             }
             
-
+            // Set up periodic polling for guide toggle state
+            // This polls the control bar's active_guide() to switch between hero guide and composition guide
+            {
+                let control_bar_poll = Rc::clone(&handler_control_bar);
+                let hero_window_poll = Rc::clone(&handler_hero_window);
+                let comp_window_poll = Rc::clone(&handler_composition_window);
+                let last_guide = Rc::new(std::cell::Cell::new(ActiveGuide::None));
+                
+                glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                    let current_guide = control_bar_poll.active_guide();
+                    
+                    // Only act on changes to avoid unnecessary show/hide calls
+                    if current_guide != last_guide.get() {
+                        last_guide.set(current_guide);
+                        
+                        match current_guide {
+                            ActiveGuide::None => {
+                                debug!("Hiding all guide panels");
+                                hero_window_poll.hide();
+                                comp_window_poll.hide();
+                            }
+                            ActiveGuide::HeroGuide => {
+                                debug!("Switching to Hero Guide panel");
+                                comp_window_poll.hide();
+                                hero_window_poll.show();
+                            }
+                            ActiveGuide::CompositionGuide => {
+                                debug!("Switching to Composition Guide panel");
+                                hero_window_poll.hide();
+                                comp_window_poll.show();
+                            }
+                        }
+                    }
+                    
+                    glib::ControlFlow::Continue
+                });
+            }
 
             while let Ok(message) = rx_clone.recv().await {
                 debug!("UI received message: {:?}", message);
@@ -392,6 +437,7 @@ fn main() -> glib::ExitCode {
                             hs_running = false;
                             bg_active = false; // Game can't be active if HS stopped
                             handler_overlay.hide();
+                            handler_control_bar.hide();
                             // Hide popup, opponent list, hero picking, and composition guides
                             opponent_popup.hide();
                             opponent_list.hide();
@@ -424,6 +470,20 @@ fn main() -> glib::ExitCode {
                             );
                             // Update hero picking window position to match game window
                             handler_hero_window.update_geometry(
+                                geometry.x,
+                                geometry.y,
+                                geometry.width,
+                                geometry.height,
+                            );
+                            // Update control bar position to match game window (top-right)
+                            handler_control_bar.update_geometry(
+                                geometry.x,
+                                geometry.y,
+                                geometry.width,
+                                geometry.height,
+                            );
+                            // Update opponent board popup game geometry for top-center positioning
+                            opponent_popup.set_game_geometry(
                                 geometry.x,
                                 geometry.y,
                                 geometry.width,
@@ -486,29 +546,34 @@ fn main() -> glib::ExitCode {
                                     info!("UI: Hero selected while loading, marking for delayed selection");
                                     vm.on_hero_selected_pending(card_id);
                                 } else {
-                                    // Normal flow: filter to selected hero and auto-minimize
-                                    // The guide remains accessible throughout the game
+                                    // Filter to selected hero - the guide remains visible
+                                    // (if HG toggle is active in control bar)
                                     if vm.on_hero_selected(card_id) {
-                                        info!("UI: Hero guide minimized, accessible via restore button");
+                                        info!("UI: Hero guide updated to show selected hero");
                                     } else {
                                         warn!("UI: Selected hero {} not found in choices", card_id);
                                         vm.clear();
                                     }
                                 }
                             }
-                            // Minimize the hero picking window (show restore button instead)
-                            handler_hero_window.set_minimized(true);
+                            // Note: Hero guide visibility is now controlled by control bar HG/CG toggle
+                            // User can switch to composition guide using the CG button if desired
                         }
                     },
                     UiCommand::Game(game_cmd) => match game_cmd {
                         GameCommand::Started { game_id } => {
                             info!("BG game started (game_id={})", game_id);
                             bg_active = true;
+                            // Reset control bar to default (Hero Guide active)
+                            handler_control_bar.reset_to_default();
                             if hs_running {
                                 info!("Showing overlay for BG game");
                                 handler_overlay.show();
-                                // Show composition guides window
-                                handler_composition_window.show();
+                                handler_control_bar.show();
+                                // Show guide window based on active toggle (default: Hero Guide)
+                                // Hero guide shown when hero choices arrive (ChoicesAvailable event)
+                                // Composition guide hidden initially (user can toggle via CG button)
+                                handler_composition_window.hide();
                             }
                             // Initialize screenshot storage for this game session using stable game_id
                             // Only create if not already initialized (e.g., from CatchupComplete or previous GameStarted)
@@ -531,6 +596,7 @@ fn main() -> glib::ExitCode {
                             info!("BG game ended - hiding overlay");
                             bg_active = false;
                             handler_overlay.hide();
+                            handler_control_bar.hide();
                             // Explicitly clean up screenshot storage (Drop no longer auto-cleans)
                             if let Some(mut storage) = screenshot_storage.borrow_mut().take() {
                                 info!("Cleaning up screenshot storage");
@@ -554,11 +620,15 @@ fn main() -> glib::ExitCode {
                             );
                             if *is_game_active {
                                 bg_active = true;
+                                // Reset control bar to default (Hero Guide active)
+                                handler_control_bar.reset_to_default();
                                 if hs_running {
                                     info!("Mid-game start detected - showing overlay");
                                     handler_overlay.show();
-                                    // Show composition guides window
+                                    handler_control_bar.show();
+                                    // For mid-game catchup, show composition guide (hero selection already done)
                                     handler_composition_window.show();
+                                    handler_hero_window.hide();
                                 }
                                 // Initialize screenshot storage for mid-game catchup
                                 // Use provided game_id (from log timestamp) or generate new one

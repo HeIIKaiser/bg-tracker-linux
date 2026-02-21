@@ -43,7 +43,7 @@ pub enum LogWatcherError {
 pub type Result<T> = std::result::Result<T, LogWatcherError>;
 
 /// Watches a log file and emits new lines.
-/// 
+///
 /// Supports session folder rotation detection: when Hearthstone creates a new
 /// session folder (e.g., after a restart), the watcher automatically switches
 /// to watching the new `Power.log` file.
@@ -56,30 +56,30 @@ pub struct LogWatcher {
 
 impl LogWatcher {
     /// Creates a new log watcher for the given file path.
-    /// 
+    ///
     /// Session rotation detection is automatically enabled if the path looks like
     /// a Hearthstone session folder path (contains `Hearthstone_` in the parent directory).
     #[must_use]
     pub fn new(path: impl AsRef<Path>) -> Self {
         let path_buf = path.as_ref().to_path_buf();
-        
+
         // Try to extract the Logs base directory for session rotation detection
         // Path structure: .../Logs/Hearthstone_YYYY_MM_DD_HH_MM_SS/Power.log
         let logs_base_dir = path_buf
-            .parent()  // Hearthstone_YYYY_MM_DD_HH_MM_SS
+            .parent() // Hearthstone_YYYY_MM_DD_HH_MM_SS
             .filter(|session_dir| {
                 session_dir
                     .file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|name| name.starts_with("Hearthstone_"))
             })
-            .and_then(|session_dir| session_dir.parent())  // Logs
+            .and_then(|session_dir| session_dir.parent()) // Logs
             .map(|p| p.to_path_buf());
-        
+
         if let Some(ref base) = logs_base_dir {
             debug!("Session rotation detection enabled, base dir: {:?}", base);
         }
-        
+
         Self {
             path: path_buf,
             logs_base_dir,
@@ -343,17 +343,24 @@ impl LogWatcher {
     }
 
     async fn watch_task(
-        initial_path: PathBuf, 
+        initial_path: PathBuf,
         logs_base_dir: Option<PathBuf>,
         tx: mpsc::Sender<String>,
     ) -> Result<()> {
         let mut current_path = initial_path;
         let mut last_rotation_check = std::time::Instant::now();
-        
+
         loop {
             // Run the inner watch loop for the current path
             // Returns Ok(Some(new_path)) if rotation detected, Ok(None) if should exit
-            match Self::watch_single_file(&current_path, logs_base_dir.as_ref(), &tx, &mut last_rotation_check).await {
+            match Self::watch_single_file(
+                &current_path,
+                logs_base_dir.as_ref(),
+                &tx,
+                &mut last_rotation_check,
+            )
+            .await
+            {
                 Ok(Some(new_path)) => {
                     info!("Session rotation detected, switching to: {:?}", new_path);
                     current_path = new_path;
@@ -369,9 +376,9 @@ impl LogWatcher {
             }
         }
     }
-    
+
     /// Watch a single log file until rotation is detected or an error occurs.
-    /// 
+    ///
     /// Returns:
     /// - `Ok(Some(new_path))` if a newer session folder was detected
     /// - `Ok(None)` if watching should stop (channel closed, etc.)
@@ -431,14 +438,14 @@ impl LogWatcher {
                     // Check for session folder rotation periodically
                     if last_rotation_check.elapsed() >= Duration::from_secs(SESSION_ROTATION_CHECK_INTERVAL_SECS) {
                         *last_rotation_check = std::time::Instant::now();
-                        
+
                         if let Some(base_dir) = logs_base_dir
                             && let Some(new_path) = Self::check_for_session_rotation(path, base_dir)
                         {
                             return Ok(Some(new_path));
                         }
                     }
-                    
+
                     if path.exists() {
                         let metadata = tokio::fs::metadata(path).await?;
                         if metadata.len() > file_pos {
@@ -454,21 +461,21 @@ impl LogWatcher {
             }
         }
     }
-    
+
     /// Check if a newer session folder exists and return the new Power.log path if so.
     fn check_for_session_rotation(current_path: &Path, logs_base_dir: &Path) -> Option<PathBuf> {
         // Get current session folder name
         let current_session = current_path.parent()?;
         let current_session_name = current_session.file_name()?.to_str()?;
-        
+
         // Find the newest session folder
         let newest_session = Self::find_newest_log_folder(logs_base_dir)?;
         let newest_session_name = newest_session.file_name()?.to_str()?;
-        
+
         // If the newest session is different from current, we have rotation
         if newest_session_name != current_session_name {
             let new_power_log = newest_session.join("Power.log");
-            
+
             // Only switch if the new Power.log exists (game has started writing)
             if new_power_log.exists() {
                 info!(
@@ -483,7 +490,7 @@ impl LogWatcher {
                 );
             }
         }
-        
+
         None
     }
 
@@ -756,87 +763,89 @@ mod tests {
         let lines = timeout.unwrap();
         assert!(lines.iter().any(|l| l.contains("New line")));
     }
-    
+
     #[test]
     fn test_session_rotation_detection_extracts_logs_base_dir() {
         // Test that LogWatcher extracts the logs_base_dir correctly from session paths
-        let path = PathBuf::from("/home/user/.var/app/bottles/Hearthstone/Logs/Hearthstone_2026_02_19_19_35_49/Power.log");
+        let path = PathBuf::from(
+            "/home/user/.var/app/bottles/Hearthstone/Logs/Hearthstone_2026_02_19_19_35_49/Power.log",
+        );
         let watcher = LogWatcher::new(&path);
-        
+
         assert!(watcher.logs_base_dir.is_some());
         assert!(watcher.logs_base_dir.unwrap().ends_with("Logs"));
     }
-    
+
     #[test]
     fn test_session_rotation_detection_disabled_for_non_session_paths() {
         // Test that LogWatcher disables rotation for non-session paths
         let path = PathBuf::from("/some/random/Power.log");
         let watcher = LogWatcher::new(&path);
-        
+
         assert!(watcher.logs_base_dir.is_none());
     }
-    
+
     #[test]
     fn test_check_for_session_rotation_detects_new_folder() {
         let temp_dir = TempDir::new().unwrap();
         let logs_dir = temp_dir.path();
-        
+
         // Create old session folder with Power.log
         let old_folder = logs_dir.join("Hearthstone_2026_02_08_10_00_00");
         fs::create_dir(&old_folder).unwrap();
         let old_power_log = old_folder.join("Power.log");
         fs::write(&old_power_log, "old content").unwrap();
-        
+
         // Small delay to ensure different mtime
         std::thread::sleep(std::time::Duration::from_millis(50));
-        
+
         // Create new session folder with Power.log
         let new_folder = logs_dir.join("Hearthstone_2026_02_09_15_00_00");
         fs::create_dir(&new_folder).unwrap();
         let new_power_log = new_folder.join("Power.log");
         fs::write(&new_power_log, "new content").unwrap();
-        
+
         // Check rotation from old path
         let result = LogWatcher::check_for_session_rotation(&old_power_log, logs_dir);
         assert!(result.is_some());
         assert_eq!(result.unwrap(), new_power_log);
     }
-    
+
     #[test]
     fn test_check_for_session_rotation_no_new_folder() {
         let temp_dir = TempDir::new().unwrap();
         let logs_dir = temp_dir.path();
-        
+
         // Create only one session folder
         let folder = logs_dir.join("Hearthstone_2026_02_08_10_00_00");
         fs::create_dir(&folder).unwrap();
         let power_log = folder.join("Power.log");
         fs::write(&power_log, "content").unwrap();
-        
+
         // Check rotation - should return None since we're already watching newest
         let result = LogWatcher::check_for_session_rotation(&power_log, logs_dir);
         assert!(result.is_none());
     }
-    
+
     #[test]
     fn test_check_for_session_rotation_new_folder_no_power_log() {
         let temp_dir = TempDir::new().unwrap();
         let logs_dir = temp_dir.path();
-        
+
         // Create old session folder with Power.log
         let old_folder = logs_dir.join("Hearthstone_2026_02_08_10_00_00");
         fs::create_dir(&old_folder).unwrap();
         let old_power_log = old_folder.join("Power.log");
         fs::write(&old_power_log, "content").unwrap();
-        
+
         // Small delay to ensure different mtime
         std::thread::sleep(std::time::Duration::from_millis(50));
-        
+
         // Create new session folder WITHOUT Power.log (game not started yet)
         let new_folder = logs_dir.join("Hearthstone_2026_02_09_15_00_00");
         fs::create_dir(&new_folder).unwrap();
         // Note: NOT creating Power.log in new folder
-        
+
         // Check rotation - should return None since new Power.log doesn't exist
         let result = LogWatcher::check_for_session_rotation(&old_power_log, logs_dir);
         assert!(result.is_none());
