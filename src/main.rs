@@ -414,6 +414,26 @@ fn main() -> glib::ExitCode {
                     glib::ControlFlow::Continue
                 });
             }
+            
+            // Set up periodic polling for opponents panel toggle state
+            // This polls the control bar's opponents_panel_expanded() to control opponent list visibility
+            {
+                let control_bar_poll = Rc::clone(&handler_control_bar);
+                let opponent_list_poll = Rc::clone(&opponent_list);
+                let last_expanded = Rc::new(std::cell::Cell::new(false));
+                
+                glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                    let current_expanded = control_bar_poll.opponents_panel_expanded();
+                    
+                    // Only act on changes to avoid unnecessary calls
+                    if current_expanded != last_expanded.get() {
+                        last_expanded.set(current_expanded);
+                        opponent_list_poll.set_expanded(current_expanded);
+                    }
+                    
+                    glib::ControlFlow::Continue
+                });
+            }
 
             while let Ok(message) = rx_clone.recv().await {
                 debug!("UI received message: {:?}", message);
@@ -566,6 +586,8 @@ fn main() -> glib::ExitCode {
                             bg_active = true;
                             // Reset control bar to default (no guide visible until user toggles)
                             handler_control_bar.reset_to_default();
+                            // Reset opponents panel to expanded state (also syncs button state)
+                            handler_control_bar.reset_opponents_panel();
                             // Reset opponent list toggle to expanded (visible) state
                             opponent_list.reset_toggle_state();
                             if hs_running {
@@ -622,6 +644,8 @@ fn main() -> glib::ExitCode {
                                 bg_active = true;
                                 // Reset control bar to default (no guide visible until user toggles)
                                 handler_control_bar.reset_to_default();
+                                // Reset opponents panel to expanded state (also syncs button state)
+                                handler_control_bar.reset_opponents_panel();
                                 // Reset opponent list toggle to expanded (visible) state
                                 opponent_list.reset_toggle_state();
                                 if hs_running {

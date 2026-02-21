@@ -6,6 +6,19 @@
 
 ### Recent Changes (Feb 21 2026)
 
+**Opponents Panel Button Move to Control Bar - COMPLETE**
+- Moved OP (Opponents Panel) toggle button from opponent list window to control bar
+- OP button now appears to the right of the CG button in the turn/guide panel (top-right)
+- Opponents list panel still opens on the top-left of the game window (unchanged)
+- Added `opponents_panel_expanded()` and `set_opponents_panel_expanded()` to ControlBarWindow
+- Added polling mechanism in main.rs to sync OP button state with opponent list visibility
+- Panel auto-expands when new game starts (via `reset_opponents_panel()`)
+
+**Files Modified:**
+- `src/ui/panels/control_bar.rs` - Added OP button, opponents_expanded state, related methods
+- `src/ui/panels/opponent_list.rs` - Removed toggle button from UI, added `set_expanded()` method
+- `src/main.rs` - Added polling for OP button state, reset calls for new games
+
 **Session Stats Feature Removal (openspec: remove-session-stats) - COMPLETE**
 - Removed session stats UI panel (`SessionPanel`) and viewmodel (`SessionViewModel`)
 - Removed `show_session_panel` config option

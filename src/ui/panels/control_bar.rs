@@ -38,12 +38,14 @@ pub enum ActiveGuide {
 /// Control bar window with turn counter and guide toggle buttons.
 ///
 /// Uses layer-shell to appear above the game window at the top-right.
-/// Provides buttons to toggle between hero guide and composition guide panels.
+/// Provides buttons to toggle between hero guide and composition guide panels,
+/// and a button to toggle the opponents panel visibility.
 ///
 /// # Usage
 ///
 /// The control bar manages its own button state internally. External code should
-/// poll [`active_guide()`] to determine which guide panel to show.
+/// poll [`active_guide()`] to determine which guide panel to show, and
+/// [`opponents_panel_expanded()`] to determine opponents panel visibility.
 pub struct ControlBarWindow {
     /// The main window
     window: Window,
@@ -51,8 +53,12 @@ pub struct ControlBarWindow {
     hg_button: Label,
     /// Composition Guide button
     cg_button: Label,
+    /// Opponents Panel button
+    op_button: Label,
     /// Currently active guide (shared with click handlers)
     active_guide: Rc<Cell<ActiveGuide>>,
+    /// Whether the opponents panel is expanded (shared with click handlers)
+    opponents_expanded: Rc<Cell<bool>>,
 }
 
 impl ControlBarWindow {
@@ -121,6 +127,12 @@ impl ControlBarWindow {
         cg_button.set_tooltip_text(Some("Composition Guide"));
         container.append(&cg_button);
 
+        // Opponents Panel button
+        let op_button = Label::new(Some("OP"));
+        op_button.add_css_class("control-bar-button");
+        op_button.set_tooltip_text(Some("Opponents Panel"));
+        container.append(&op_button);
+
         window.set_child(Some(&container));
 
         // Apply CSS
@@ -172,6 +184,28 @@ impl ControlBarWindow {
         });
         cg_button.add_controller(cg_click);
 
+        // State tracking for opponents panel - starts collapsed (matching opponent_list behavior)
+        let opponents_expanded = Rc::new(Cell::new(false));
+
+        // OP button click handler - toggle opponents panel visibility
+        let op_click = gtk4::GestureClick::new();
+        let opponents_expanded_for_op = Rc::clone(&opponents_expanded);
+        let op_button_for_op = op_button.clone();
+        op_click.connect_released(move |_, _, _, _| {
+            let currently_expanded = opponents_expanded_for_op.get();
+            let new_state = !currently_expanded;
+            opponents_expanded_for_op.set(new_state);
+
+            if new_state {
+                op_button_for_op.add_css_class("active");
+                tracing::debug!("Opponents Panel expanded");
+            } else {
+                op_button_for_op.remove_css_class("active");
+                tracing::debug!("Opponents Panel collapsed");
+            }
+        });
+        op_button.add_controller(op_click);
+
         // Set up periodic update timer for turn counter
         let turn_label_clone = turn_label.clone();
         let viewmodel_clone = Arc::clone(&viewmodel);
@@ -200,7 +234,9 @@ impl ControlBarWindow {
             window,
             hg_button,
             cg_button,
+            op_button,
             active_guide,
+            opponents_expanded,
         }
     }
 
@@ -234,6 +270,29 @@ impl ControlBarWindow {
     /// Call this when a new game starts.
     pub fn reset_to_default(&self) {
         self.set_active_guide(ActiveGuide::None);
+    }
+
+    /// Get whether the opponents panel is expanded.
+    pub fn opponents_panel_expanded(&self) -> bool {
+        self.opponents_expanded.get()
+    }
+
+    /// Set the opponents panel expanded state programmatically.
+    pub fn set_opponents_panel_expanded(&self, expanded: bool) {
+        if self.opponents_expanded.get() != expanded {
+            self.opponents_expanded.set(expanded);
+            if expanded {
+                self.op_button.add_css_class("active");
+            } else {
+                self.op_button.remove_css_class("active");
+            }
+        }
+    }
+
+    /// Reset opponents panel to expanded state.
+    /// Call this when a new game starts.
+    pub fn reset_opponents_panel(&self) {
+        self.set_opponents_panel_expanded(true);
     }
 
     /// Show the control bar window.
