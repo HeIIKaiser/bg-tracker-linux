@@ -34,7 +34,7 @@ The codebase demonstrates mature Rust architecture with excellent separation of 
 ┌─────────────────────────────────────────────────────────────────┐
 │                       main.rs (Orchestration)                    │
 │  - GTK Application lifecycle                                     │
-│  - Message routing (500+ lines)                                 │
+│  - UiMessageHandler integration                                  │
 │  - Screenshot capture coordination                              │
 └─────────────────────────────────────────────────────────────────┘
                               │
@@ -115,23 +115,15 @@ The architecture is inherently deadlock-free:
 | `ui/panels/*.rs` | GTK4, viewmodels | **Good** | Widget-specific |
 | `main.rs` | Everything | **Poor** | Orchestration blob |
 
-### Critical Issue: main.rs Message Handler Complexity
+### ~~Critical Issue: main.rs Message Handler Complexity~~ **RESOLVED (Feb 21)**
 
-**Location:** `main.rs:438-846` (408 lines in async closure)
+**Original Problem:** `main.rs:438-846` (408 lines in async closure)
 
-**Problem:** The `glib::spawn_future_local` closure handles:
-- All `UiCommand` variant matching
-- State tracking (`hs_running`, `bg_active`)
-- Screenshot storage lifecycle
-- Opponent popup wiring
-- Periodic polling timers
-- Database recording
-
-**Cohesion violation:** This is effectively a "God closure" mixing:
-1. UI visibility logic
-2. Screenshot infrastructure
-3. Database recording
-4. Timer management
+**Resolution:** Extracted to `UiMessageHandler` struct in `src/ui/message_handler.rs`:
+- Clean handler methods for each `UiCommand` category
+- State tracking (`hs_running`, `bg_active`) encapsulated in handler
+- Screenshot storage, opponent popup, database recording all properly isolated
+- main.rs reduced from ~850 lines in activate handler to ~130 lines
 
 ### UI Framework Portability Assessment
 
@@ -524,7 +516,7 @@ pub enum PlayerEvent {
 | Extract GameController | High | 4-6h | Phase 3 | **Done** (Feb 15) |
 | Bounded channel | Medium | 30m | Phase 4 | **Done** (Feb 18) |
 | Split UiMessage enum | Medium | 2-3h | Phase 4 | **Done** (Feb 18) |
-| Extract UiMessageHandler | High | 4-6h | Phase 5 | Pending |
+| Extract UiMessageHandler | High | 4-6h | Phase 5 | **Done** (Feb 21) |
 | Audit expect/unwrap | High | 1-2h | Phase 5 | **Done** (Feb 21) |
 | API retry logic | Medium | 2-3h | Phase 5 | **Done** (Feb 21) |
 | Split LogEvent enum | Low | 2-3h | Phase 6+ | Pending |
@@ -539,7 +531,7 @@ pub enum PlayerEvent {
 - [x] Add API retry logic - quest/trinket stats will use same API (Done Feb 21)
 
 ### Before Phase 6 (Combat Simulator)
-- [ ] Extract UiMessageHandler - combat sim will add many new UI events
+- [x] Extract UiMessageHandler - combat sim will add many new UI events (Done Feb 21)
 - [ ] Split LogEvent enum - combat sim needs detailed entity tracking
 
 ### Phase 8 (Polish & Distribution)
@@ -560,7 +552,7 @@ The architecture is **fundamentally sound** for its current scope. The GameContr
 4. 297 tests with 91%+ coverage
 
 **Remaining debt prioritized by impact:**
-1. main.rs message handler blob - large fix, improves maintainability
-2. Split LogEvent enum - medium fix, improves future extensibility
+1. Split LogEvent enum - medium fix, improves future extensibility
+2. Move database writes off GTK main thread - low priority, improves responsiveness
 
 The codebase is well-positioned for Phase 5+ development with these fixes.

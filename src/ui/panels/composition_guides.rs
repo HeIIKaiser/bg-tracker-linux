@@ -33,13 +33,6 @@ const UPDATE_INTERVAL_MS: u64 = 250;
 pub struct CompositionGuidesWindow {
     /// The main panel window showing full guides
     window: Window,
-    /// Content box for the main panel
-    content_box: GtkBox,
-    /// Shared viewmodel
-    viewmodel: Arc<RwLock<CompositionGuidesViewModel>>,
-    /// Hash for detecting content changes in main panel (used by timer closure)
-    #[allow(dead_code)]
-    last_update_hash: Rc<Cell<u64>>,
 }
 
 impl CompositionGuidesWindow {
@@ -148,12 +141,9 @@ impl CompositionGuidesWindow {
             glib::ControlFlow::Continue
         });
 
-        Self {
-            window,
-            content_box,
-            viewmodel,
-            last_update_hash,
-        }
+        // Note: content_box, viewmodel, and last_update_hash are captured by the
+        // timer closure above, which keeps them alive for the window's lifetime.
+        Self { window }
     }
 
     /// Show the composition guides window.

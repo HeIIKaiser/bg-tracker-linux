@@ -5,11 +5,13 @@
 //! - Wayland overlay window using gtk4-layer-shell
 //! - Panel system for organizing UI components
 //! - ViewModel infrastructure for cross-thread UI updates
+//! - Message handler for routing UiCommand to components
 //! - Centralized theme system for consistent styling
 
 pub mod app;
 pub mod composition_viewmodel;
 pub mod hero_picking_viewmodel;
+pub mod message_handler;
 pub mod overlay;
 pub mod panel;
 pub mod panels;
@@ -24,6 +26,7 @@ pub use composition_viewmodel::{
 pub use hero_picking_viewmodel::{
     HeroChoiceDisplay, HeroPickingViewModel, HeroStatsDisplay, LoadingState,
 };
+pub use message_handler::UiMessageHandler;
 pub use overlay::{OverlayManager, OverlayWindow};
 pub use panel::{Panel, PanelContainer, PanelPosition};
 pub use panels::HeroPickingPanel;

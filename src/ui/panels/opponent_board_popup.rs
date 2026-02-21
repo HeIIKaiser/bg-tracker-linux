@@ -21,6 +21,7 @@ pub const OPPONENT_BOARD_POPUP_ID: &str = "opponent_board_popup";
 /// 1. It needs to accept input (not click-through) so users can interact with it
 /// 2. It should appear near the cursor, not pinned to the game window
 /// 3. It has a different lifecycle than the main overlay
+///
 /// Game window geometry: (x, y, width, height).
 pub type GameGeometry = (i32, i32, u32, u32);
 

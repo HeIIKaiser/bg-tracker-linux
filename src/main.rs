@@ -28,21 +28,19 @@ use battlegrounds_tracker::services::api::hsreplay::HSReplayClient;
 use battlegrounds_tracker::services::log_parser::{HeroChoice, LogParser};
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
 
-use battlegrounds_tracker::services::screen_capture::{
-    BoardRegion, ScreenCapture, ScreenshotStorage,
-};
+use battlegrounds_tracker::services::screen_capture::ScreenshotStorage;
 use battlegrounds_tracker::services::window_detector::{
     WindowDetector, WindowDetectorEvent, is_hearthstone_running,
 };
 use battlegrounds_tracker::ui::hero_picking_viewmodel::HeroStatsDisplay;
 use battlegrounds_tracker::ui::panels::hero_picking_window::HeroPickingWindow;
 use battlegrounds_tracker::ui::panels::opponent_board_popup::OpponentBoardPopup;
-use battlegrounds_tracker::ui::panels::opponent_list::{OpponentInfo, OpponentListWindow};
+use battlegrounds_tracker::ui::panels::opponent_list::OpponentListWindow;
 // Note: TurnCounterPanel is no longer used - turn counter moved to ControlBarWindow
 use battlegrounds_tracker::ui::{
     BgTrackerApp, CompositionCommand, CompositionGuidesViewModel, GameCommand, GameViewModel,
     HeroPickingCommand, HeroPickingViewModel, OpponentCommand, OverlayManager, PanelContainer,
-    SessionCommand, UiCommand, WindowCommand,
+    SessionCommand, UiCommand, UiMessageHandler, WindowCommand,
 };
 use battlegrounds_tracker::ui::panels::control_bar::{ControlBarWindow, ActiveGuide};
 use battlegrounds_tracker::ui::theme;
@@ -327,520 +325,120 @@ fn main() -> glib::ExitCode {
         );
         // Overlay starts hidden - will be shown when BG game starts (via CatchupComplete or GameStarted)
 
-        // Clone for the message handler closure
-        let handler_viewmodel = Arc::clone(&activate_viewmodel);
-        let handler_hero_vm = Arc::clone(&activate_hero_vm);
-        let handler_composition_vm = Arc::clone(&activate_composition_vm);
-        let handler_database = activate_database.clone();
-        let handler_overlay = std::rc::Rc::clone(&overlay_manager);
-        let handler_hero_window = std::rc::Rc::clone(&hero_picking_window);
-        let handler_composition_window = std::rc::Rc::clone(&composition_window);
-        let handler_control_bar = std::rc::Rc::clone(&control_bar);
+        // Screenshot capture infrastructure for opponent board tracking
+        // Using Rc<RefCell<>> to allow delayed captures via glib::timeout
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let screenshot_storage: Rc<RefCell<Option<ScreenshotStorage>>> = Rc::new(RefCell::new(None));
+        let current_geometry: Rc<RefCell<Option<battlegrounds_tracker::services::x11_geometry::WindowGeometry>>> = Rc::new(RefCell::new(None));
+        
+        // Opponent board popup and list window for hover-to-view screenshots
+        let opponent_popup = Rc::new(OpponentBoardPopup::new());
+        let opponent_list = Rc::new(OpponentListWindow::new());
+        
+        // Wire up hover callback: when hovering over opponent in list, show popup
+        {
+            let popup_clone = Rc::clone(&opponent_popup);
+            opponent_list.set_hover_callback(move |hover_info, x, y| {
+                match hover_info {
+                    Some((opp, screenshot_path, screenshot_turn)) => {
+                        debug!("Opponent list hover: {} at ({}, {})", opp.display_name, x, y);
+                        popup_clone.show(
+                            &opp.display_name,
+                            screenshot_path.map(|p| p.as_path()),
+                            screenshot_turn,
+                            x,
+                            y,
+                        );
+                    }
+                    None => {
+                        popup_clone.hide();
+                    }
+                }
+            });
+        }
+
+        // Create the message handler with all dependencies
+        let message_handler = Rc::new(UiMessageHandler::new(
+            Rc::clone(&overlay_manager),
+            Rc::clone(&hero_picking_window),
+            Rc::clone(&composition_window),
+            Rc::clone(&control_bar),
+            Rc::clone(&opponent_list),
+            Rc::clone(&opponent_popup),
+            Arc::clone(&activate_viewmodel),
+            Arc::clone(&activate_hero_vm),
+            Arc::clone(&activate_composition_vm),
+            Rc::clone(&screenshot_storage),
+            Rc::clone(&current_geometry),
+            activate_database.clone(),
+            current_session_id,
+            hs_running_initial,
+        ));
+
+        // Set up periodic polling for guide toggle state
+        // This polls the control bar's active_guide() to switch between hero guide and composition guide
+        {
+            let control_bar_poll = Rc::clone(&control_bar);
+            let hero_window_poll = Rc::clone(&hero_picking_window);
+            let comp_window_poll = Rc::clone(&composition_window);
+            let last_guide = Rc::new(std::cell::Cell::new(ActiveGuide::None));
+            
+            glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                let current_guide = control_bar_poll.active_guide();
+                
+                // Only act on changes to avoid unnecessary show/hide calls
+                if current_guide != last_guide.get() {
+                    last_guide.set(current_guide);
+                    
+                    match current_guide {
+                        ActiveGuide::None => {
+                            debug!("Hiding all guide panels");
+                            hero_window_poll.hide();
+                            comp_window_poll.hide();
+                        }
+                        ActiveGuide::HeroGuide => {
+                            debug!("Switching to Hero Guide panel");
+                            comp_window_poll.hide();
+                            hero_window_poll.show();
+                        }
+                        ActiveGuide::CompositionGuide => {
+                            debug!("Switching to Composition Guide panel");
+                            hero_window_poll.hide();
+                            comp_window_poll.show();
+                        }
+                    }
+                }
+                
+                glib::ControlFlow::Continue
+            });
+        }
+        
+        // Set up periodic polling for opponents panel toggle state
+        // This polls the control bar's opponents_panel_expanded() to control opponent list visibility
+        {
+            let control_bar_poll = Rc::clone(&control_bar);
+            let opponent_list_poll = Rc::clone(&opponent_list);
+            let last_expanded = Rc::new(std::cell::Cell::new(false));
+            
+            glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                let current_expanded = control_bar_poll.opponents_panel_expanded();
+                
+                // Only act on changes to avoid unnecessary calls
+                if current_expanded != last_expanded.get() {
+                    last_expanded.set(current_expanded);
+                    opponent_list_poll.set_expanded(current_expanded);
+                }
+                
+                glib::ControlFlow::Continue
+            });
+        }
 
         // Set up message receiver in the glib main context
         let rx_clone = rx.clone();
         glib::spawn_future_local(async move {
-            // State tracking for BG-only overlay visibility
-            let mut hs_running = hs_running_initial;
-            let mut bg_active = false;
-
-            // Screenshot capture infrastructure for opponent board tracking
-            // Using Rc<RefCell<>> to allow delayed captures via glib::timeout
-            use std::cell::RefCell;
-            use std::rc::Rc;
-            let screenshot_storage: Rc<RefCell<Option<ScreenshotStorage>>> = Rc::new(RefCell::new(None));
-            let current_geometry: Rc<RefCell<Option<battlegrounds_tracker::services::x11_geometry::WindowGeometry>>> = Rc::new(RefCell::new(None));
-            
-            // Opponent board popup and list window for hover-to-view screenshots
-            let opponent_popup = Rc::new(OpponentBoardPopup::new());
-            let opponent_list = Rc::new(OpponentListWindow::new());
-            
-            // Wire up hover callback: when hovering over opponent in list, show popup
-            {
-                let popup_clone = Rc::clone(&opponent_popup);
-                opponent_list.set_hover_callback(move |hover_info, x, y| {
-                    match hover_info {
-                        Some((opp, screenshot_path, screenshot_turn)) => {
-                            debug!("Opponent list hover: {} at ({}, {})", opp.display_name, x, y);
-                            popup_clone.show(
-                                &opp.display_name,
-                                screenshot_path.map(|p| p.as_path()),
-                                screenshot_turn,
-                                x,
-                                y,
-                            );
-                        }
-                        None => {
-                            popup_clone.hide();
-                        }
-                    }
-                });
-            }
-            
-            // Set up periodic polling for guide toggle state
-            // This polls the control bar's active_guide() to switch between hero guide and composition guide
-            {
-                let control_bar_poll = Rc::clone(&handler_control_bar);
-                let hero_window_poll = Rc::clone(&handler_hero_window);
-                let comp_window_poll = Rc::clone(&handler_composition_window);
-                let last_guide = Rc::new(std::cell::Cell::new(ActiveGuide::None));
-                
-                glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
-                    let current_guide = control_bar_poll.active_guide();
-                    
-                    // Only act on changes to avoid unnecessary show/hide calls
-                    if current_guide != last_guide.get() {
-                        last_guide.set(current_guide);
-                        
-                        match current_guide {
-                            ActiveGuide::None => {
-                                debug!("Hiding all guide panels");
-                                hero_window_poll.hide();
-                                comp_window_poll.hide();
-                            }
-                            ActiveGuide::HeroGuide => {
-                                debug!("Switching to Hero Guide panel");
-                                comp_window_poll.hide();
-                                hero_window_poll.show();
-                            }
-                            ActiveGuide::CompositionGuide => {
-                                debug!("Switching to Composition Guide panel");
-                                hero_window_poll.hide();
-                                comp_window_poll.show();
-                            }
-                        }
-                    }
-                    
-                    glib::ControlFlow::Continue
-                });
-            }
-            
-            // Set up periodic polling for opponents panel toggle state
-            // This polls the control bar's opponents_panel_expanded() to control opponent list visibility
-            {
-                let control_bar_poll = Rc::clone(&handler_control_bar);
-                let opponent_list_poll = Rc::clone(&opponent_list);
-                let last_expanded = Rc::new(std::cell::Cell::new(false));
-                
-                glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
-                    let current_expanded = control_bar_poll.opponents_panel_expanded();
-                    
-                    // Only act on changes to avoid unnecessary calls
-                    if current_expanded != last_expanded.get() {
-                        last_expanded.set(current_expanded);
-                        opponent_list_poll.set_expanded(current_expanded);
-                    }
-                    
-                    glib::ControlFlow::Continue
-                });
-            }
-
             while let Ok(message) = rx_clone.recv().await {
-                debug!("UI received message: {:?}", message);
-
-                // Handle overlay visibility and geometry based on Hearthstone + BG state
-                match &message {
-                    UiCommand::Window(window_cmd) => match window_cmd {
-                        WindowCommand::HearthstoneRunning => {
-                            hs_running = true;
-                            info!("Hearthstone detected");
-                            // Only show overlay if BG game is already active (mid-game tracker start)
-                            if bg_active {
-                                info!("BG game active - showing overlay");
-                                handler_overlay.show();
-                            } else {
-                                info!("Waiting for BG game to start");
-                            }
-                        }
-                        WindowCommand::HearthstoneStopped => {
-                            info!("Hearthstone stopped - hiding overlay");
-                            hs_running = false;
-                            bg_active = false; // Game can't be active if HS stopped
-                            handler_overlay.hide();
-                            handler_control_bar.hide();
-                            // Hide popup, opponent list, hero picking, and composition guides
-                            opponent_popup.hide();
-                            opponent_list.hide();
-                            opponent_list.clear();
-                            handler_hero_window.hide();
-                            handler_composition_window.hide();
-                        }
-                        WindowCommand::GeometryChanged(geometry) => {
-                            debug!(
-                                "Hearthstone window geometry: x={}, y={}, {}x{}",
-                                geometry.x, geometry.y, geometry.width, geometry.height
-                            );
-                            // Always update geometry (even when hidden) so it's ready when we show
-                            handler_overlay.update_geometry(Some(*geometry));
-                            // Track geometry for screenshot capture
-                            *current_geometry.borrow_mut() = Some(*geometry);
-                            // Update opponent list position to match game window
-                            opponent_list.update_geometry(
-                                geometry.x,
-                                geometry.y,
-                                geometry.width,
-                                geometry.height,
-                            );
-                            // Update composition guides window position to match game window
-                            handler_composition_window.update_geometry(
-                                geometry.x,
-                                geometry.y,
-                                geometry.width,
-                                geometry.height,
-                            );
-                            // Update hero picking window position to match game window
-                            handler_hero_window.update_geometry(
-                                geometry.x,
-                                geometry.y,
-                                geometry.width,
-                                geometry.height,
-                            );
-                            // Update control bar position to match game window (top-right)
-                            handler_control_bar.update_geometry(
-                                geometry.x,
-                                geometry.y,
-                                geometry.width,
-                                geometry.height,
-                            );
-                            // Update opponent board popup game geometry for top-center positioning
-                            opponent_popup.set_game_geometry(
-                                geometry.x,
-                                geometry.y,
-                                geometry.width,
-                                geometry.height,
-                            );
-                        }
-                        WindowCommand::GeometryLost => {
-                            debug!("Hearthstone window geometry lost");
-                            // Fall back to full-screen mode when geometry is unavailable
-                            handler_overlay.update_geometry(None);
-                            *current_geometry.borrow_mut() = None;
-                        }
-                    },
-                    UiCommand::HeroPicking(hero_cmd) => match hero_cmd {
-                        HeroPickingCommand::ChoicesAvailable { choices } => {
-                            info!("UI: Hero choices available ({} heroes)", choices.len());
-                            if let Ok(mut vm) = handler_hero_vm.write() {
-                                vm.set_choices(choices.clone());
-                            }
-                            // Hero window visibility is controlled by control bar HG/CG toggle
-                            // User can show hero guide by clicking HG button
-                        }
-                        HeroPickingCommand::StatsLoaded { stats } => {
-                            info!("UI: Hero stats loaded ({} entries)", stats.len());
-                            if let Ok(mut vm) = handler_hero_vm.write() {
-                                vm.set_stats(stats.clone());
-                                vm.sort_by_placement();
-                            }
-                        }
-                        HeroPickingCommand::GuidesLoaded { guides } => {
-                            info!("UI: Hero guides loaded ({} entries)", guides.len());
-                            if let Ok(mut vm) = handler_hero_vm.write() {
-                                vm.set_guides(guides.clone());
-                            }
-                        }
-                        HeroPickingCommand::DbfIdsResolved { card_id_to_dbf_id } => {
-                            info!(
-                                "UI: Hero DBF IDs resolved ({} entries)",
-                                card_id_to_dbf_id.len()
-                            );
-                            if let Ok(mut vm) = handler_hero_vm.write() {
-                                // Set DBF IDs on choices by card_id lookup
-                                for (card_id, dbf_id) in card_id_to_dbf_id {
-                                    vm.set_dbf_id_for_card(card_id, *dbf_id);
-                                }
-                            }
-                        }
-                        HeroPickingCommand::StatsError { message } => {
-                            warn!("UI: Hero stats error: {}", message);
-                            if let Ok(mut vm) = handler_hero_vm.write() {
-                                vm.set_error(message.clone());
-                            }
-                        }
-                        HeroPickingCommand::Selected { entity_id, card_id } => {
-                            info!("UI: Hero selected - {} (entity={})", card_id, entity_id);
-                            if let Ok(mut vm) = handler_hero_vm.write() {
-                                // During catchup mode, HeroSelected may fire before API response arrives.
-                                // Mark as pending so we filter to selected hero when guides arrive.
-                                if vm.is_loading() {
-                                    info!("UI: Hero selected while loading, marking for delayed selection");
-                                    vm.on_hero_selected_pending(card_id);
-                                } else {
-                                    // Filter to selected hero - the guide remains visible
-                                    // (if HG toggle is active in control bar)
-                                    if vm.on_hero_selected(card_id) {
-                                        info!("UI: Hero guide updated to show selected hero");
-                                    } else {
-                                        warn!("UI: Selected hero {} not found in choices", card_id);
-                                        vm.clear();
-                                    }
-                                }
-                            }
-                            // Note: Hero guide visibility is now controlled by control bar HG/CG toggle
-                            // User can switch to composition guide using the CG button if desired
-                        }
-                    },
-                    UiCommand::Game(game_cmd) => match game_cmd {
-                        GameCommand::Started { game_id } => {
-                            info!("BG game started (game_id={})", game_id);
-                            bg_active = true;
-                            // Reset control bar to default (no guide visible until user toggles)
-                            handler_control_bar.reset_to_default();
-                            // Opponents panel stays collapsed - user must click OP button to show
-                            if hs_running {
-                                info!("Showing overlay for BG game");
-                                handler_overlay.show();
-                                handler_control_bar.show();
-                                // Guide visibility is controlled by control bar HG/CG toggle
-                                // User can show guides by clicking HG or CG button
-                            }
-                            // Initialize screenshot storage for this game session using stable game_id
-                            // Only create if not already initialized (e.g., from CatchupComplete or previous GameStarted)
-                            // This prevents GameOver recovery from replacing the correct storage with a fallback ID
-                            if screenshot_storage.borrow().is_none() {
-                                match ScreenshotStorage::new(game_id) {
-                                    Ok(storage) => {
-                                        info!("Screenshot storage initialized: {}", storage.game_dir().display());
-                                        *screenshot_storage.borrow_mut() = Some(storage);
-                                    }
-                                    Err(e) => {
-                                        warn!("Failed to create screenshot storage: {}", e);
-                                    }
-                                }
-                            } else {
-                                debug!("Screenshot storage already initialized, skipping (game_id={})", game_id);
-                            }
-                        }
-                        GameCommand::Ended => {
-                            info!("BG game ended - hiding overlay");
-                            bg_active = false;
-                            handler_overlay.hide();
-                            handler_control_bar.hide();
-                            // Explicitly clean up screenshot storage (Drop no longer auto-cleans)
-                            if let Some(mut storage) = screenshot_storage.borrow_mut().take() {
-                                info!("Cleaning up screenshot storage");
-                                storage.cleanup();
-                            }
-                            // Hide popup, opponent list, hero picking, and composition guides
-                            opponent_popup.hide();
-                            opponent_list.hide();
-                            opponent_list.clear();
-                            // Fully clear hero picking panel (game end clears all data)
-                            handler_hero_window.hide();
-                            if let Ok(mut vm) = handler_hero_vm.write() {
-                                vm.clear();
-                            }
-                            handler_composition_window.hide();
-                        }
-                        GameCommand::CatchupComplete { turn, is_game_active, game_id } => {
-                            info!(
-                                "Catchup complete: turn={}, game_active={}, game_id={:?}",
-                                turn, is_game_active, game_id
-                            );
-                            if *is_game_active {
-                                bg_active = true;
-                                // Reset control bar to default (no guide visible until user toggles)
-                                handler_control_bar.reset_to_default();
-                                // Opponents panel stays collapsed - user must click OP button to show
-                                if hs_running {
-                                    info!("Mid-game start detected - showing overlay");
-                                    handler_overlay.show();
-                                    handler_control_bar.show();
-                                    // Guide visibility is controlled by control bar HG/CG toggle
-                                    // User can show guides by clicking HG or CG button
-                                }
-                                // Initialize screenshot storage for mid-game catchup
-                                // Use provided game_id (from log timestamp) or generate new one
-                                if screenshot_storage.borrow().is_none() {
-                                    let storage_game_id = game_id.clone().unwrap_or_else(ScreenshotStorage::generate_game_id);
-                                    match ScreenshotStorage::new(&storage_game_id) {
-                                        Ok(storage) => {
-                                            info!("Screenshot storage initialized (catchup): {}", storage.game_dir().display());
-                                            *screenshot_storage.borrow_mut() = Some(storage);
-                                        }
-                                        Err(e) => {
-                                            warn!("Failed to create screenshot storage: {}", e);
-                                        }
-                                    }
-                                }
-                            }
-                            // If not game_active, overlay stays hidden
-                        }
-                        GameCommand::TurnChanged(_) 
-                        | GameCommand::HeroSelectionStarted 
-                        | GameCommand::CombatStarted 
-                        | GameCommand::RecruitStarted => {
-                            // These are handled by GameViewModel::handle_message
-                        }
-                    },
-                    UiCommand::Opponent(opponent_cmd) => match opponent_cmd {
-                        OpponentCommand::CaptureBoard { player_id, turn } => {
-                            // Capture screenshot of opponent's board after a delay
-                            // The delay allows the combat animation to settle and show the opponent's board
-                            let storage_clone = Rc::clone(&screenshot_storage);
-                            let geometry_clone = Rc::clone(&current_geometry);
-                            let opponent_list_clone = Rc::clone(&opponent_list);
-                            let player_id = *player_id;
-                            let turn = *turn;
-                            
-                            info!("Scheduling screenshot capture for opponent {} in 4 seconds", player_id);
-                            
-                            glib::timeout_add_local_once(
-                                std::time::Duration::from_millis(4000),
-                                move || {
-                                    let geometry_guard = geometry_clone.borrow();
-                                    let mut storage_guard = storage_clone.borrow_mut();
-                                    
-                                    if let (Some(storage), Some(geometry)) = (storage_guard.as_mut(), geometry_guard.as_ref()) {
-                                        let region = BoardRegion::calculate_opponent_board_region(
-                                            geometry.x,
-                                            geometry.y,
-                                            geometry.width,
-                                            geometry.height,
-                                        );
-                                        info!(
-                                            "Capturing opponent {} board: region ({},{}) {}x{}",
-                                            player_id, region.x, region.y, region.width, region.height
-                                        );
-                                        
-                                        let screen_capture = ScreenCapture::new();
-                                        match screen_capture.capture_region(&region) {
-                                            Ok(image) => {
-                                                match storage.save_opponent_board(player_id, &image, turn) {
-                                                    Ok(path) => {
-                                                        info!("Saved opponent {} screenshot to {}", player_id, path.display());
-                                                        // Update the opponent list so hover shows the screenshot
-                                                        opponent_list_clone.update_screenshot(player_id, path, turn);
-                                                    }
-                                                    Err(e) => {
-                                                        warn!("Failed to save opponent {} screenshot: {}", player_id, e);
-                                                    }
-                                                }
-                                            }
-                                            Err(e) => {
-                                                warn!("Failed to capture opponent {} board: {}", player_id, e);
-                                            }
-                                        }
-                                    } else {
-                                        if storage_guard.is_none() {
-                                            warn!("Screenshot capture requested but storage not initialized");
-                                        }
-                                        if geometry_guard.is_none() {
-                                            warn!("Screenshot capture requested but window geometry unknown");
-                                        }
-                                    }
-                                }
-                            );
-                        }
-                        OpponentCommand::ListUpdated { player_numbers, player_names } => {
-                            debug!("Opponent list updated: {:?}", player_numbers);
-                            
-                            // Update the opponent list window with new opponent data
-                            let storage_guard = screenshot_storage.borrow();
-                            let opponents: Vec<OpponentInfo> = player_numbers
-                                .iter()
-                                .enumerate()
-                                .map(|(idx, &player_num)| {
-                                    let name = player_names
-                                        .get(&player_num)
-                                        .cloned()
-                                        .unwrap_or_else(|| format!("Player {}", player_num));
-                                    
-                                    let (screenshot_path, screenshot_turn) = storage_guard
-                                        .as_ref()
-                                        .map(|s| (s.get_opponent_board_path(player_num), s.get_capture_turn(player_num)))
-                                        .unwrap_or((None, None));
-                                    
-                                    OpponentInfo {
-                                        player_number: player_num,
-                                        display_name: name,
-                                        hero_card_id: None, // TODO: Track hero card IDs
-                                        screenshot_path,
-                                        screenshot_turn,
-                                        leaderboard_place: (idx + 1) as i32, // Position in list (1-indexed)
-                                        is_eliminated: false, // TODO: Track elimination state
-                                    }
-                                })
-                                .collect();
-                            drop(storage_guard); // Release borrow before calling update_opponents
-                            
-                            opponent_list.update_opponents(opponents);
-                            
-                            // Show the list window if we have opponents and game is active
-                            if !player_numbers.is_empty() && bg_active {
-                                opponent_list.show();
-                            }
-                        }
-                        OpponentCommand::HoverEnter { player_id, cursor_x, cursor_y } => {
-                            // Direct hover event (from tokio-based detector if we switch to it)
-                            debug!("Hover enter event: player {} at ({}, {})", player_id, cursor_x, cursor_y);
-                        }
-                        OpponentCommand::HoverLeave => {
-                            // Direct hover event (from tokio-based detector if we switch to it)
-                            debug!("Hover leave event");
-                        }
-                    },
-                    UiCommand::Composition(comp_cmd) => match comp_cmd {
-                        CompositionCommand::GuidesLoaded { guides } => {
-                            info!("UI: Composition guides loaded ({} entries)", guides.len());
-                            if let Ok(mut vm) = handler_composition_vm.write() {
-                                vm.set_guides(guides.clone());
-                            }
-                        }
-                        CompositionCommand::LoadError { message } => {
-                            warn!("UI: Composition guides error: {}", message);
-                            if let Ok(mut vm) = handler_composition_vm.write() {
-                                vm.set_error(message.clone());
-                            }
-                        }
-                        CompositionCommand::ToggleVisibility => {
-                            if let Ok(mut vm) = handler_composition_vm.write() {
-                                vm.toggle_visibility();
-                            }
-                        }
-                        CompositionCommand::ToggleExpanded { id } => {
-                            if let Ok(mut vm) = handler_composition_vm.write() {
-                                vm.toggle_expanded(*id);
-                            }
-                        }
-                    },
-                    UiCommand::Session(session_cmd) => match session_cmd {
-                        SessionCommand::GameRecorded { placement, hero_card_id, duration_secs } => {
-                            info!(
-                                "UI: Game recorded - placement={}, hero={:?}, duration={:?}s",
-                                placement, hero_card_id, duration_secs
-                            );
-                            
-                            // Record to database if available
-                            if let (Some(db), Some(session_id)) = (&handler_database, current_session_id)
-                                && let Ok(db_guard) = db.lock()
-                            {
-                                // Use "unknown" as fallback if hero_card_id is not available
-                                let hero = hero_card_id.as_deref().unwrap_or("unknown");
-                                match db_guard.record_game(
-                                    session_id,
-                                    hero,
-                                    *placement,
-                                    *duration_secs,
-                                ) {
-                                    Ok(game_record) => {
-                                        info!("Game {} recorded to database (session {})", game_record.id, session_id);
-                                    }
-                                    Err(e) => {
-                                        warn!("Failed to record game to database: {}", e);
-                                    }
-                                }
-                            }
-                        }
-                    },
-                }
-
-                // Update viewmodel
-                handler_viewmodel.handle_message(&message);
-
-                // Note: Panels use a periodic timer to sync with the viewmodel.
-                // This approach handles overlay recreation gracefully since each
-                // panel instance creates its own timer on construction.
+                message_handler.handle(message);
             }
             debug!("UI message channel closed");
         });
