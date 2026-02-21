@@ -530,14 +530,6 @@ impl OpponentListWindow {
         }
     }
 
-    /// Reset the toggle state to expanded (content visible).
-    ///
-    /// Call this when a new game starts to ensure the panel is expanded by default.
-    pub fn reset_toggle_state(&self) {
-        debug!("Resetting opponent list toggle state to expanded");
-        self.set_expanded(true);
-    }
-
     /// Check if the panel content is expanded.
     pub fn is_expanded(&self) -> bool {
         self.is_expanded.get()

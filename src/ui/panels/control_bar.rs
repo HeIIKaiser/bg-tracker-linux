@@ -289,12 +289,6 @@ impl ControlBarWindow {
         }
     }
 
-    /// Reset opponents panel to expanded state.
-    /// Call this when a new game starts.
-    pub fn reset_opponents_panel(&self) {
-        self.set_opponents_panel_expanded(true);
-    }
-
     /// Show the control bar window.
     pub fn show(&self) {
         self.window.set_visible(true);
