@@ -12,15 +12,15 @@
 //!         ▼
 //! UiMessageHandler (GTK main thread)
 //!         │
-//!    ┌────┴────┬────────┬──────────┬──────────┬──────────┐
-//!    ▼         ▼        ▼          ▼          ▼          ▼
-//! Overlay  HeroWindow  Control  Opponent  Composition  Database
+//!    ┌────┴────┬────────┬──────────┬──────────┐
+//!    ▼         ▼        ▼          ▼          ▼
+//! Overlay  HeroWindow  Control  Opponent  Composition
 //!                       Bar      List      Window
 //! ```
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 use tracing::{debug, info, warn};
 
@@ -33,11 +33,8 @@ use crate::ui::panels::opponent_list::{OpponentInfo, OpponentListWindow};
 use crate::ui::panels::CompositionGuidesWindow;
 use crate::ui::{
     CompositionCommand, CompositionGuidesViewModel, GameCommand, GameViewModel, HeroPickingCommand,
-    HeroPickingViewModel, OpponentCommand, OverlayManager, SessionCommand, UiCommand,
-    WindowCommand,
+    HeroPickingViewModel, OpponentCommand, OverlayManager, UiCommand, WindowCommand,
 };
-
-use crate::data::database::Database;
 
 /// Handles all UiCommand message routing to UI components.
 ///
@@ -73,10 +70,6 @@ pub struct UiMessageHandler {
     screenshot_storage: Rc<RefCell<Option<ScreenshotStorage>>>,
     current_geometry: Rc<RefCell<Option<WindowGeometry>>>,
 
-    // Database (optional)
-    database: Option<Arc<Mutex<Database>>>,
-    session_id: Option<i64>,
-
     // Visibility state
     hs_running: Cell<bool>,
     bg_active: Cell<bool>,
@@ -97,8 +90,6 @@ impl UiMessageHandler {
         composition_viewmodel: Arc<RwLock<CompositionGuidesViewModel>>,
         screenshot_storage: Rc<RefCell<Option<ScreenshotStorage>>>,
         current_geometry: Rc<RefCell<Option<WindowGeometry>>>,
-        database: Option<Arc<Mutex<Database>>>,
-        session_id: Option<i64>,
         hs_running_initial: bool,
     ) -> Self {
         Self {
@@ -113,8 +104,6 @@ impl UiMessageHandler {
             composition_viewmodel,
             screenshot_storage,
             current_geometry,
-            database,
-            session_id,
             hs_running: Cell::new(hs_running_initial),
             bg_active: Cell::new(false),
         }
@@ -132,7 +121,6 @@ impl UiMessageHandler {
             UiCommand::Game(cmd) => self.handle_game(cmd),
             UiCommand::Opponent(cmd) => self.handle_opponent(cmd),
             UiCommand::Composition(cmd) => self.handle_composition(cmd),
-            UiCommand::Session(cmd) => self.handle_session(cmd),
         }
 
         // Update the game viewmodel with the message
@@ -496,40 +484,6 @@ impl UiMessageHandler {
             CompositionCommand::ToggleExpanded { id } => {
                 if let Ok(mut vm) = self.composition_viewmodel.write() {
                     vm.toggle_expanded(*id);
-                }
-            }
-        }
-    }
-
-    /// Handle session recording commands.
-    fn handle_session(&self, cmd: &SessionCommand) {
-        match cmd {
-            SessionCommand::GameRecorded {
-                placement,
-                hero_card_id,
-                duration_secs,
-            } => {
-                info!(
-                    "UI: Game recorded - placement={}, hero={:?}, duration={:?}s",
-                    placement, hero_card_id, duration_secs
-                );
-
-                // Record to database if available
-                if let (Some(db), Some(session_id)) = (&self.database, self.session_id)
-                    && let Ok(db_guard) = db.lock()
-                {
-                    let hero = hero_card_id.as_deref().unwrap_or("unknown");
-                    match db_guard.record_game(session_id, hero, *placement, *duration_secs) {
-                        Ok(game_record) => {
-                            info!(
-                                "Game {} recorded to database (session {})",
-                                game_record.id, session_id
-                            );
-                        }
-                        Err(e) => {
-                            warn!("Failed to record game to database: {}", e);
-                        }
-                    }
                 }
             }
         }

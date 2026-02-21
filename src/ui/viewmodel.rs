@@ -8,7 +8,6 @@
 //! - `HeroPickingCommand` - hero selection phase events
 //! - `WindowCommand` - Hearthstone process and window events
 //! - `OpponentCommand` - opponent tracking and screenshot events
-//! - `SessionCommand` - session recording events
 
 use async_channel::{Receiver, Sender};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -131,21 +130,6 @@ pub enum OpponentCommand {
     },
 }
 
-/// Session recording events.
-#[derive(Debug, Clone)]
-pub enum SessionCommand {
-    /// A game result was recorded to the session.
-    /// Sent after successfully recording a game to the database.
-    GameRecorded {
-        /// The placement achieved (1-8)
-        placement: i32,
-        /// Hero card ID used in the game
-        hero_card_id: Option<String>,
-        /// Duration of the game in seconds
-        duration_secs: Option<u64>,
-    },
-}
-
 /// Composition guides panel events.
 #[derive(Debug, Clone)]
 pub enum CompositionCommand {
@@ -181,8 +165,6 @@ pub enum UiCommand {
     Window(WindowCommand),
     /// Opponent tracking events.
     Opponent(OpponentCommand),
-    /// Session recording events.
-    Session(SessionCommand),
     /// Composition guides events.
     Composition(CompositionCommand),
 }
@@ -269,10 +251,6 @@ impl GameViewModel {
             }
             UiCommand::Opponent(_) => {
                 // Opponent list updates and hover events are handled by hover detection code
-                // These don't affect the basic game viewmodel state
-            }
-            UiCommand::Session(_) => {
-                // Session events are handled by SessionViewModel
                 // These don't affect the basic game viewmodel state
             }
             UiCommand::Composition(_) => {

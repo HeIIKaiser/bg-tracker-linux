@@ -637,55 +637,41 @@ impl HeroPickingViewModel {
 
 ---
 
-### 9. Session ViewModel (`viewmodels/session.rs`)
+### 9. Composition ViewModel (`viewmodels/composition.rs`)
 
-**Purpose:** Track current session statistics.
+**Purpose:** Manage composition guides display state.
 
 ```rust
-pub struct SessionViewModel {
-    // Session data
-    games: RefCell<Vec<GameSummary>>,
-    current_mmr: Cell<Option<i32>>,
-    session_start_mmr: Cell<Option<i32>>,
-    
-    // Computed stats
-    total_games: Cell<u32>,
-    avg_placement: Cell<f64>,
-    top4_count: Cell<u32>,
-    win_count: Cell<u32>,
-    mmr_change: Cell<i32>,
+pub struct CompositionViewModel {
+    // State
+    guides: RefCell<Vec<CompositionGuide>>,
+    is_visible: Cell<bool>,
+    is_minimized: Cell<bool>,
+    selected_composition: Cell<Option<usize>>,
 }
 
-#[derive(Debug, Clone)]
-pub struct GameSummary {
-    pub hero_card_id: String,
-    pub hero_name: String,
-    pub placement: i32,
-    pub mmr_change: i32,
-    pub timestamp: DateTime<Local>,
-}
-
-impl SessionViewModel {
+impl CompositionViewModel {
     pub fn new() -> Self;
     
-    /// Add completed game
-    pub fn add_game(&self, summary: GameSummary);
+    /// Set guides from API response
+    pub fn set_guides(&self, guides: Vec<CompositionGuide>);
     
-    /// Reset session
-    pub fn reset(&self);
+    /// Visibility control
+    pub fn set_visible(&self, visible: bool);
+    pub fn is_visible(&self) -> bool;
     
-    /// Stats getters
-    pub fn total_games(&self) -> u32;
-    pub fn avg_placement(&self) -> f64;
-    pub fn top4_rate(&self) -> f64;
-    pub fn win_rate(&self) -> f64;
-    pub fn mmr_change(&self) -> i32;
+    /// Minimize/restore
+    pub fn set_minimized(&self, minimized: bool);
+    pub fn is_minimized(&self) -> bool;
+    
+    /// Get current guides
+    pub fn guides(&self) -> Ref<Vec<CompositionGuide>>;
 }
 ```
 
 ---
 
-### 10. Bob's Buddy ViewModel (`viewmodels/bobs_buddy.rs`)
+### 10. Bob's Buddy ViewModel (`viewmodels/bobs_buddy.rs`) - Future
 
 **Purpose:** Display combat simulation results.
 
@@ -745,10 +731,10 @@ pub struct OverlayWindow {
 
 pub struct OverlayPanels {
     pub hero_picking: HeroPickingPanel,
-    pub session: SessionPanel,
-    pub bobs_buddy: BobsBuddyPanel,
+    pub composition_guides: CompositionGuidesPanel,
+    pub opponent_list: OpponentListPanel,
     pub turn_counter: TurnCounterPanel,
-    pub minion_guide: MinionGuidePanel,
+    pub control_bar: ControlBarPanel,
 }
 
 impl OverlayWindow {
@@ -809,18 +795,27 @@ impl HeroPickingPanel {
 }
 ```
 
-**Session Panel:**
+**Composition Guides Panel:**
 
 ```rust
-pub struct SessionPanel {
+pub struct CompositionGuidesPanel {
     container: gtk4::Box,
-    stats_labels: SessionStatsLabels,
-    game_list: gtk4::ListBox,
-    viewmodel: Arc<SessionViewModel>,
+    guide_rows: Vec<GuideRow>,
+    viewmodel: Arc<CompositionViewModel>,
 }
 ```
 
-**Bob's Buddy Panel:**
+**Opponent List Panel:**
+
+```rust
+pub struct OpponentListPanel {
+    container: gtk4::Box,
+    opponent_rows: Vec<OpponentRow>,
+    screenshot_popup: ScreenshotPopup,
+}
+```
+
+**Bob's Buddy Panel (Future):**
 
 ```rust
 pub struct BobsBuddyPanel {
@@ -840,74 +835,30 @@ pub struct BobsBuddyPanel {
 
 ## Data Layer Components
 
-### 13. Database (`data/database.rs`)
+### 13. Configuration (`data/config.rs`)
 
-**Purpose:** SQLite storage for game history and settings.
+**Purpose:** JSON-based configuration persistence.
 
 ```rust
-pub struct Database {
-    conn: Connection,
+pub struct Config {
+    pub show_composition_guides: bool,
+    pub show_opponent_list: bool,
+    // ... other settings
 }
 
-impl Database {
-    pub fn open(path: &Path) -> Result<Self>;
+impl Config {
+    /// Load from XDG config directory
+    pub fn load() -> Result<Self>;
     
-    /// Migrations
-    pub fn migrate(&self) -> Result<()>;
+    /// Save to XDG config directory
+    pub fn save(&self) -> Result<()>;
     
-    /// Game history
-    pub fn save_game(&self, game: &GameRecord) -> Result<i64>;
-    pub fn get_recent_games(&self, limit: u32) -> Result<Vec<GameRecord>>;
-    pub fn get_games_for_hero(&self, hero_id: &str) -> Result<Vec<GameRecord>>;
-    
-    /// Session
-    pub fn save_session(&self, session: &SessionRecord) -> Result<i64>;
-    pub fn get_current_session(&self) -> Result<Option<SessionRecord>>;
-    
-    /// Statistics
-    pub fn get_hero_stats(&self, hero_id: &str) -> Result<LocalHeroStats>;
-    pub fn get_overall_stats(&self) -> Result<OverallStats>;
-}
-
-#[derive(Debug, Clone)]
-pub struct GameRecord {
-    pub id: Option<i64>,
-    pub hero_card_id: String,
-    pub placement: i32,
-    pub mmr_before: Option<i32>,
-    pub mmr_after: Option<i32>,
-    pub turns: i32,
-    pub timestamp: DateTime<Utc>,
-    pub replay_path: Option<PathBuf>,
+    /// Get default config
+    pub fn default() -> Self;
 }
 ```
 
-**Schema:**
-
-```sql
-CREATE TABLE IF NOT EXISTS games (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    hero_card_id TEXT NOT NULL,
-    placement INTEGER NOT NULL,
-    mmr_before INTEGER,
-    mmr_after INTEGER,
-    turns INTEGER NOT NULL,
-    timestamp TEXT NOT NULL,
-    replay_path TEXT
-);
-
-CREATE TABLE IF NOT EXISTS sessions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    start_time TEXT NOT NULL,
-    end_time TEXT,
-    start_mmr INTEGER,
-    end_mmr INTEGER,
-    games_played INTEGER DEFAULT 0
-);
-
-CREATE INDEX idx_games_hero ON games(hero_card_id);
-CREATE INDEX idx_games_timestamp ON games(timestamp);
-```
+**Location:** `~/.config/battlegrounds-tracker/config.json`
 
 ---
 
@@ -1027,7 +978,7 @@ pub fn find_power_log() -> Option<PathBuf> {
 │        │                                          │                  │
 │        ▼                                          ▼                  │
 │  ┌───────────┐     ┌───────────────┐     ┌──────────────────┐       │
-│  │AppState   ├────►│GameStateManager│◄───┤  API Clients     │       │
+│  │ Controller├────►│  GameState    │◄───┤  API Clients     │       │
 │  └─────┬─────┘     └───────┬───────┘     └──────────────────┘       │
 │        │                   │                                         │
 │        │                   ▼                                         │
@@ -1037,13 +988,8 @@ pub fn find_power_log() -> Option<PathBuf> {
 │        │                   │                                         │
 │        ▼                   ▼                                         │
 │  ┌───────────┐     ┌───────────────┐     ┌──────────────────┐       │
-│  │LogWatcher ├────►│  LogParser    │     │CombatSimulator   │       │
+│  │LogWatcher ├────►│  LogParser    │     │  CardDatabase    │       │
 │  └───────────┘     └───────────────┘     └──────────────────┘       │
-│                                                   │                  │
-│                                                   ▼                  │
-│                                          ┌──────────────────┐        │
-│                                          │  CardDatabase    │        │
-│                                          └──────────────────┘        │
 │                                                                      │
 └─────────────────────────────────────────────────────────────────────┘
 ```

@@ -23,7 +23,6 @@ use battlegrounds_tracker::LogEvent;
 use battlegrounds_tracker::controller::{GameController, StateChange};
 use battlegrounds_tracker::data::cards::CardDatabase;
 use battlegrounds_tracker::data::config::Config;
-use battlegrounds_tracker::data::database::Database;
 use battlegrounds_tracker::services::api::hsreplay::HSReplayClient;
 use battlegrounds_tracker::services::log_parser::{HeroChoice, LogParser};
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
@@ -40,7 +39,7 @@ use battlegrounds_tracker::ui::panels::opponent_list::OpponentListWindow;
 use battlegrounds_tracker::ui::{
     BgTrackerApp, CompositionCommand, CompositionGuidesViewModel, GameCommand, GameViewModel,
     HeroPickingCommand, HeroPickingViewModel, OpponentCommand, OverlayManager, PanelContainer,
-    SessionCommand, UiCommand, UiMessageHandler, WindowCommand,
+    UiCommand, UiMessageHandler, WindowCommand,
 };
 use battlegrounds_tracker::ui::panels::control_bar::{ControlBarWindow, ActiveGuide};
 use battlegrounds_tracker::ui::theme;
@@ -102,30 +101,6 @@ fn main() -> glib::ExitCode {
     // Load configuration
     let _config = Config::load();
     info!("Config loaded");
-
-    // Initialize database and session
-    let (database, current_session_id) = match Database::new() {
-        Ok(db) => match db.get_or_create_session() {
-            Ok(session) => {
-                info!("Session initialized: id={}", session.id);
-                (Some(Arc::new(std::sync::Mutex::new(db))), Some(session.id))
-            }
-            Err(e) => {
-                warn!(
-                    "Failed to create session: {} - session tracking disabled",
-                    e
-                );
-                (None, None)
-            }
-        },
-        Err(e) => {
-            warn!(
-                "Failed to initialize database: {} - session tracking disabled",
-                e
-            );
-            (None, None)
-        }
-    };
 
     // Create shared viewmodels
     let viewmodel = Arc::new(GameViewModel::new());
@@ -262,7 +237,6 @@ fn main() -> glib::ExitCode {
     let activate_viewmodel = Arc::clone(&viewmodel);
     let activate_hero_vm = Arc::clone(&hero_picking_viewmodel);
     let activate_composition_vm = Arc::clone(&composition_viewmodel);
-    let activate_database = database.clone();
 
     app.connect_activate(move |gtk_app| {
         info!("GTK4 application activate");
@@ -371,8 +345,6 @@ fn main() -> glib::ExitCode {
             Arc::clone(&activate_composition_vm),
             Rc::clone(&screenshot_storage),
             Rc::clone(&current_geometry),
-            activate_database.clone(),
-            current_session_id,
             hs_running_initial,
         ));
 
@@ -794,16 +766,6 @@ fn process_and_dispatch(
 
                 // Send GameEnded to hide overlay
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::Ended));
-
-                // If we have a valid placement, send GameRecorded for session tracking
-                // Database recording happens in the GTK message loop where db is accessible
-                if let Some(p) = placement {
-                    let _ = ui_tx.send_blocking(UiCommand::Session(SessionCommand::GameRecorded {
-                        placement: p,
-                        hero_card_id,
-                        duration_secs,
-                    }));
-                }
             }
 
             StateChange::TurnAdvanced(turn) => {

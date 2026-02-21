@@ -32,5 +32,5 @@ pub use panel::{Panel, PanelContainer, PanelPosition};
 pub use panels::HeroPickingPanel;
 pub use viewmodel::{
     CompositionCommand, GameCommand, GameViewModel, HeroPickingCommand, OpponentCommand,
-    SessionCommand, UiCommand, UiMessage, WindowCommand,
+    UiCommand, UiMessage, WindowCommand,
 };

@@ -17,7 +17,6 @@ pub use core::game_state::{BgPhase, GameState};
 pub use core::game_tag::GameTag;
 pub use data::cards::{CardDatabase, CardInfo};
 pub use data::config::Config;
-pub use data::database::{Database, GameRecord, Session};
 pub use services::log_parser::{LogEvent, LogParser};
 pub use services::log_watcher::LogWatcher;
 pub use services::window_detector::{WindowDetector, WindowDetectorEvent};

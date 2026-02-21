@@ -3,7 +3,7 @@
 **Date:** February 21, 2026  
 **Auditor:** Architecture Review (Senior Rust Systems Architect)  
 **Codebase Version:** Post-Phase 4 (Session Tracking Complete)  
-**Test Count:** 297 tests passing, clippy clean
+**Test Count:** 291 tests passing, clippy clean
 
 ---
 
@@ -16,7 +16,7 @@ The codebase demonstrates mature Rust architecture with excellent separation of 
 ### Key Strengths
 - Clean `core/` → `services/` → `ui/` layering with minimal cross-dependencies
 - `GameController` successfully extracted from UI, enabling testable game logic
-- Nested `UiCommand` enum for domain separation (`Game`, `HeroPicking`, `Window`, `Opponent`, `Session`, `Composition`)
+- Nested `UiCommand` enum for domain separation (`Game`, `HeroPicking`, `Window`, `Opponent`, `Composition`)
 - Bounded channel (capacity 1000) provides backpressure during catchup
 - No deadlock risk - unidirectional channel flow with single ownership patterns
 
@@ -84,20 +84,6 @@ The architecture is inherently deadlock-free:
 2. **Single writer**: `GameController` is the only writer to `GameState`
 3. **Read-heavy locks**: ViewModels use `RwLock` with infrequent writes
 4. **Bounded backpressure**: `send_blocking()` blocks tokio, `recv().await` is non-blocking
-
-### Concern: Arc<Mutex<Database>> in GTK Thread
-
-**Location:** `main.rs:113`
-
-```rust
-(Some(Arc::new(std::sync::Mutex::new(db))), Some(session.id))
-```
-
-**Issue:** Database writes block the GTK main loop during `GameRecorded` events.
-
-**Impact:** Low - writes are infrequent (end of game only).
-
-**Recommendation:** Consider moving database writes to a dedicated thread or using async SQLite.
 
 ---
 
@@ -186,18 +172,17 @@ This is the **correct pattern**: Controller emits domain events, adapter maps to
 #### 3. Nested UiCommand Enum (Good)
 
 ```rust
-// ui/viewmodel.rs:171-188
+// ui/viewmodel.rs
 pub enum UiCommand {
     Game(GameCommand),
     HeroPicking(HeroPickingCommand),
     Window(WindowCommand),
     Opponent(OpponentCommand),
-    Session(SessionCommand),
     Composition(CompositionCommand),
 }
 ```
 
-**23 variants** organized into 6 domain categories - much better than a flat enum.
+**~20 variants** organized into 5 domain categories - much better than a flat enum.
 
 #### 4. GameTag with Unknown Variant (Good)
 
@@ -525,7 +510,7 @@ pub enum PlayerEvent {
 | Audit expect/unwrap | High | 1-2h | Phase 5 | **Done** (Feb 21) |
 | API retry logic | Medium | 2-3h | Phase 5 | **Done** (Feb 21) |
 | Split LogEvent enum | Low | 2-3h | Phase 5 | **Done** (Feb 21) |
-| Move DB writes off main thread | Low | 3-4h | Phase 8 | Pending |
+| Remove SQLite database | Low | 1-2h | Phase 5 | **Done** (Feb 21) |
 
 ---
 
@@ -540,7 +525,6 @@ pub enum PlayerEvent {
 - [x] Split LogEvent enum - combat sim needs detailed entity tracking (Done Feb 21)
 
 ### Phase 8 (Polish & Distribution)
-- [ ] Move database writes off GTK main thread
 - [ ] Add structured logging with log levels
 - [ ] Profile and optimize hot paths
 
@@ -554,10 +538,10 @@ The architecture is **fundamentally sound** for its current scope. The GameContr
 1. Unidirectional data flow (tokio → channel → GTK)
 2. Single ownership of GameState
 3. Nested UiCommand enum for domain organization
-4. 297 tests with 91%+ coverage
+4. 291 tests with 91%+ coverage
 
-**Remaining debt prioritized by impact:**
-1. ~~Split LogEvent enum - medium fix, improves future extensibility~~ **Done** (Feb 21) - Refactored to nested `LifecycleEvent`, `EntityEvent`, `PlayerEvent`, `BlockEvent` sub-enums
-2. Move database writes off GTK main thread - low priority, improves responsiveness
+**Completed tech debt items:**
+1. ~~Split LogEvent enum~~ **Done** (Feb 21) - Refactored to nested `LifecycleEvent`, `EntityEvent`, `PlayerEvent`, `BlockEvent` sub-enums
+2. ~~SQLite database~~ **Removed** (Feb 21) - Database complexity eliminated, session tracking removed
 
-The codebase is well-positioned for Phase 5+ development with these fixes.
+The codebase is well-positioned for Phase 5+ development.

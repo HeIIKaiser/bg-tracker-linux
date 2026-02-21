@@ -23,23 +23,30 @@
 - Removed session stats UI panel (`SessionPanel`) and viewmodel (`SessionViewModel`)
 - Removed `show_session_panel` config option
 - Removed `SessionStats` struct and `get_session_stats()` from database
-- Database game recording retained (games still recorded to SQLite, just not displayed)
 - Deleted `openspec/specs/session-stats/` and `openspec/specs/session-panel/` directories
 - Updated `config-persistence` spec to reflect removal of `show_session_panel`
-- All 297 tests passing, clippy clean
+
+**SQLite Database Removal - COMPLETE (Feb 21 2026)**
+- Removed SQLite database entirely (rusqlite dependency removed)
+- Removed `SessionCommand` from viewmodel system (was only used for database recording)
+- Games are no longer recorded to any persistent storage
+- All 291 tests passing, clippy clean
 
 **Files Deleted:**
 - `src/ui/panels/session.rs`
 - `src/ui/session_viewmodel.rs`
+- `src/data/database.rs` - SQLite database module
 
 **Files Modified:**
-- `src/main.rs` - Removed session panel/viewmodel imports and creation
-- `src/ui/mod.rs` - Removed session_viewmodel module, added SessionCommand re-export
+- `src/main.rs` - Removed session panel/viewmodel imports, database initialization, GameRecorded message
+- `src/ui/mod.rs` - Removed session_viewmodel module and SessionCommand re-export
 - `src/ui/panels/mod.rs` - Removed session module
-- `src/data/database.rs` - Removed SessionStats struct and get_session_stats()
-- `src/data/mod.rs` - Removed SessionStats export
-- `src/lib.rs` - Removed SessionStats export
+- `src/ui/viewmodel.rs` - Removed SessionCommand enum and UiCommand::Session variant
+- `src/ui/message_handler.rs` - Removed database field, session_id, handle_session method
+- `src/data/mod.rs` - Removed database module and exports
+- `src/lib.rs` - Removed Database, GameRecord, Session re-exports
 - `src/data/config.rs` - Removed show_session_panel field
+- `Cargo.toml` - Removed rusqlite dependency
 
 ### Recent Changes (Feb 20 2026)
 
@@ -58,22 +65,19 @@
 
 ### Recent Changes (Feb 18 2026)
 
-**Session Tracking (openspec: session-tracking) - COMPLETE**
-- Implemented SQLite database for game/session persistence (XDG_DATA_HOME)
-- Added config persistence with JSON (XDG_CONFIG_HOME)
-- Created SessionViewModel for tracking session statistics
-- Built SessionPanel UI showing: Games, Avg placement, Top4%, 1st place count
-- Extended GameController with `hero_card_id` and `duration_secs` in GameEnded
-- Database uses WAL mode for crash recovery
-- Session stats persist across tracker restarts
-- All 240+ tests passing, clippy clean
+**Session Tracking (openspec: session-tracking) - REMOVED**
+- Originally implemented SQLite database for game/session persistence
+- Session stats UI was removed (openspec: remove-session-stats)
+- SQLite database was subsequently removed entirely (Feb 21 2026)
+- Config persistence with JSON (XDG_CONFIG_HOME) still active
+- GameController still has `hero_card_id` and `duration_secs` in GameEnded (for potential future use)
 
-**Files Added:**
-- `src/data/mod.rs` - Data module exports
-- `src/data/database.rs` - SQLite database operations
-- `src/data/config.rs` - Config persistence
-- `src/ui/session_viewmodel.rs` - Session statistics ViewModel
-- `src/ui/panels/session.rs` - Session stats panel
+**Files Added (later removed):**
+- `src/data/mod.rs` - Data module exports (still exists, but database removed)
+- `src/data/database.rs` - SQLite database operations (REMOVED Feb 21 2026)
+- `src/data/config.rs` - Config persistence (still exists)
+- `src/ui/session_viewmodel.rs` - Session statistics ViewModel (REMOVED)
+- `src/ui/panels/session.rs` - Session stats panel (REMOVED)
 
 ### Recent Changes (Feb 15 2026)
 

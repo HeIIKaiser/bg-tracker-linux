@@ -18,9 +18,8 @@ This document describes the architecture for the Linux Battlegrounds Tracker, a 
 | UI Framework | GTK4 | Native Linux UI, Wayland support |
 | Overlay | gtk4-layer-shell | Wayland overlay windows |
 | Async Runtime | tokio | Async file watching, API calls |
-| Serialization | serde + serde_json | Configuration, data storage |
+| Serialization | serde + serde_json | Configuration, card data |
 | HTTP Client | reqwest | HSReplay API integration |
-| Database | SQLite (rusqlite) | Game history, statistics |
 
 ## High-Level Architecture
 
@@ -36,12 +35,12 @@ This document describes the architecture for the Linux Battlegrounds Tracker, a 
 ├─────────┼────────────────────────────────────────────────────────┤
 │         │              UI Layer (GTK4 Widgets)                   │
 │  ┌──────┴──────────────────────────────────────────────────┐    │
-│  │  Hero Picking │ Session Panel │ Bob's Buddy │ Guides    │    │
+│  │  Hero Picking │ Opponent List │ Bob's Buddy │ Guides    │    │
 │  └──────────────────────────────────────────────────────────┘    │
 ├─────────────────────────────────────────────────────────────────┤
 │                     ViewModel Layer                              │
 │  ┌─────────────┐  ┌─────────────┐  ┌─────────────────────────┐  │
-│  │  HeroPick   │  │   Session   │  │    BobsBuddy            │  │
+│  │  HeroPick   │  │ Composition │  │    BobsBuddy            │  │
 │  │  ViewModel  │  │  ViewModel  │  │    ViewModel            │  │
 │  └─────────────┘  └─────────────┘  └─────────────────────────┘  │
 ├─────────────────────────────────────────────────────────────────┤
@@ -59,10 +58,10 @@ This document describes the architecture for the Linux Battlegrounds Tracker, a 
 │  └─────────────┘  └─────────────┘  └─────────────────────────┘  │
 ├─────────────────────────────────────────────────────────────────┤
 │                      Data Layer                                  │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────────────────┐  │
-│  │   SQLite    │  │   Config    │  │    Card Database        │  │
-│  │  (History)  │  │   (JSON)    │  │    (HearthSim JSON)     │  │
-│  └─────────────┘  └─────────────┘  └─────────────────────────┘  │
+│  ┌─────────────────────────────┐  ┌─────────────────────────┐  │
+│  │          Config             │  │    Card Database        │  │
+│  │          (JSON)             │  │    (HearthSim JSON)     │  │
+│  └─────────────────────────────┘  └─────────────────────────┘  │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -121,10 +120,10 @@ battlegrounds-tracker/
 │   ├── viewmodels/             # UI state (no GTK types)
 │   │   ├── mod.rs
 │   │   ├── hero_picking.rs     # Hero selection VM
-│   │   ├── session.rs          # Session recap VM
-│   │   ├── bobs_buddy.rs       # Combat simulation VM
-│   │   ├── quest_picking.rs    # Quest selection VM
-│   │   └── trinket_picking.rs  # Trinket selection VM
+│   │   ├── composition.rs      # Composition guides VM
+│   │   ├── bobs_buddy.rs       # Combat simulation VM (future)
+│   │   ├── quest_picking.rs    # Quest selection VM (future)
+│   │   └── trinket_picking.rs  # Trinket selection VM (future)
 │   │
 │   ├── ui/                     # GTK4 UI
 │   │   ├── mod.rs
@@ -135,8 +134,8 @@ battlegrounds-tracker/
 │   │   │   └── panels/         # Individual panels
 │   │   │       ├── mod.rs
 │   │   │       ├── hero_picking.rs
-│   │   │       ├── session.rs
-│   │   │       ├── bobs_buddy.rs
+│   │   │       ├── composition_guides.rs
+│   │   │       ├── opponent_list.rs
 │   │   │       └── ...
 │   │   │
 │   │   ├── main_window/        # Main application window
@@ -152,9 +151,7 @@ battlegrounds-tracker/
 │   │
 │   ├── data/                   # Data layer
 │   │   ├── mod.rs
-│   │   ├── database.rs         # SQLite operations
-│   │   ├── models.rs           # Data models
-│   │   └── migrations.rs       # DB migrations
+│   │   └── config.rs           # Configuration persistence
 │   │
 │   └── utils/                  # Utilities
 │       ├── mod.rs
@@ -162,8 +159,7 @@ battlegrounds-tracker/
 │       └── platform.rs         # Platform detection
 │
 ├── data/                       # Static data files
-│   ├── cards.json              # Card database
-│   └── schema.sql              # Database schema
+│   └── cards.json              # Card database (cached from HearthstoneJSON)
 │
 └── resources/                  # GTK resources
     ├── style.css               # Application styles
@@ -421,9 +417,8 @@ Following XDG Base Directory Specification:
 ```
 ~/.config/battlegrounds-tracker/config.json
 ~/.local/share/battlegrounds-tracker/
-    ├── games.db          # SQLite database
     ├── cards.json        # Card database cache
-    └── replays/          # Local replay storage
+    └── screenshots/      # Opponent board screenshots
 ```
 
 ### Config Structure
@@ -481,8 +476,6 @@ pub enum TrackerError {
     #[error("API request failed: {0}")]
     ApiError(#[from] reqwest::Error),
     
-    #[error("Database error: {0}")]
-    DatabaseError(#[from] rusqlite::Error),
     
     #[error("Configuration error: {0}")]
     ConfigError(String),
@@ -495,7 +488,7 @@ pub type Result<T> = std::result::Result<T, TrackerError>;
 
 - API failures: Show cached data or "unavailable" message
 - Log parsing errors: Skip malformed lines, log warning
-- Database errors: Continue without history, warn user
+- Config errors: Use defaults, warn user
 
 ## Testing Strategy
 
@@ -543,5 +536,4 @@ async fn test_full_game_parsing() {
 2. **Entity Storage**: HashMap with pre-allocated capacity
 3. **UI Updates**: Batch updates, use GTK's idle handlers
 4. **API Calls**: Cache responses, implement rate limiting
-5. **Database**: Use prepared statements, batch inserts
-6. **Memory**: Stream large files, avoid unnecessary allocations
+5. **Memory**: Stream large files, avoid unnecessary allocations
