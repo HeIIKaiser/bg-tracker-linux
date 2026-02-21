@@ -1226,8 +1226,7 @@ fn process_and_dispatch(
                 if !controller.is_catchup()
                     && let Some(opponent_id) = next_opponent_id
                 {
-                    let turn = u32::try_from(controller.state().bg_turn())
-                        .expect("bg_turn should never be negative");
+                    let turn = controller.state().bg_turn().max(0) as u32;
                     info!(
                         "Triggering screenshot capture for opponent {} (turn {})",
                         opponent_id, turn

@@ -109,64 +109,64 @@ lazy_static! {
     // CREATE_GAME GameEntity EntityID=1
     static ref CREATE_GAME_RE: Regex = Regex::new(
         r"CREATE_GAME"
-    ).unwrap();
+    ).expect("invalid regex: CREATE_GAME_RE");
 
     // GameEntity EntityID=1
     static ref GAME_ENTITY_RE: Regex = Regex::new(
         r"GameEntity EntityID=(\d+)"
-    ).unwrap();
+    ).expect("invalid regex: GAME_ENTITY_RE");
 
     // Player EntityID=2 PlayerID=1 GameAccountId=[hi=144115198130930503 lo=123456789]
     static ref PLAYER_RE: Regex = Regex::new(
         r"Player EntityID=(\d+) PlayerID=(\d+)(?: GameAccountId=\[hi=(\d+) lo=(\d+)\])?"
-    ).unwrap();
+    ).expect("invalid regex: PLAYER_RE");
 
     // FULL_ENTITY - Creating ID=4 CardID=TB_BaconShop_HERO_01
     static ref FULL_ENTITY_RE: Regex = Regex::new(
         r"FULL_ENTITY - Creating ID=(\d+)(?: CardID=(\S+))?"
-    ).unwrap();
+    ).expect("invalid regex: FULL_ENTITY_RE");
 
     // SHOW_ENTITY - Updating Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id=5 zone=DECK zonePos=0 cardId= player=1] CardID=CS2_092
     static ref SHOW_ENTITY_RE: Regex = Regex::new(
         r"SHOW_ENTITY - Updating Entity=.*?id=(\d+).*?CardID=(\S+)"
-    ).unwrap();
+    ).expect("invalid regex: SHOW_ENTITY_RE");
 
     // TAG_CHANGE Entity=[entityName=GameEntity id=1 zone=PLAY zonePos=0 cardId= player=1] tag=STEP value=BEGIN_MULLIGAN
     // TAG_CHANGE Entity=2 tag=MULLIGAN_STATE value=DONE
     // TAG_CHANGE Entity=GameEntity tag=STEP value=BEGIN_MULLIGAN  (named entity without brackets)
     static ref TAG_CHANGE_RE: Regex = Regex::new(
         r"TAG_CHANGE Entity=(?:\[.*?id=(\d+).*?\]|(\d+)|GameEntity) tag=(\w+) value=(\S+)"
-    ).unwrap();
+    ).expect("invalid regex: TAG_CHANGE_RE");
 
     // BLOCK_START BlockType=TRIGGER Entity=[entityName=BaconShopBob id=3 zone=PLAY zonePos=0 cardId=TB_BaconShop_HERO_PH player=1]
     static ref BLOCK_START_RE: Regex = Regex::new(
         r"BLOCK_START BlockType=(\w+) Entity=(?:\[.*?id=(\d+).*?\]|(\d+))"
-    ).unwrap();
+    ).expect("invalid regex: BLOCK_START_RE");
 
     // BLOCK_END
     static ref BLOCK_END_RE: Regex = Regex::new(
         r"BLOCK_END"
-    ).unwrap();
+    ).expect("invalid regex: BLOCK_END_RE");
 
     // tag=ZONE value=HAND (inside entity blocks)
     static ref TAG_RE: Regex = Regex::new(
         r"tag=(\w+) value=(\S+)"
-    ).unwrap();
+    ).expect("invalid regex: TAG_RE");
 
     // Entity choice header: id=1 Player=TestPlayer#1234 TaskList=7 ChoiceType=MULLIGAN CountMin=1 CountMax=1
     static ref ENTITY_CHOICES_HEADER_RE: Regex = Regex::new(
         r"id=\d+.*ChoiceType=MULLIGAN"
-    ).unwrap();
+    ).expect("invalid regex: ENTITY_CHOICES_HEADER_RE");
 
     // Entity choice entry: Entities[0]=[entityName=Captain Hooktusk id=81 zone=HAND zonePos=1 cardId=TB_BaconShop_HERO_67 player=7]
     static ref ENTITY_CHOICES_ENTRY_RE: Regex = Regex::new(
         r"Entities\[\d+\]=\[entityName=(.*?) id=(\d+).*?cardId=(\S+)"
-    ).unwrap();
+    ).expect("invalid regex: ENTITY_CHOICES_ENTRY_RE");
 
     // Chosen entity: m_chosenEntities[0]=[entityName=Tin-o-Mechano id=83 zone=HAND zonePos=4 cardId=BG24_HERO_204_SKIN_C player=7]
     static ref CHOSEN_ENTITY_RE: Regex = Regex::new(
         r"m_chosenEntities\[\d+\]=\[entityName=(.*?) id=(\d+).*?cardId=(\S+)"
-    ).unwrap();
+    ).expect("invalid regex: CHOSEN_ENTITY_RE");
 }
 
 /// Parser for Power.log lines.
