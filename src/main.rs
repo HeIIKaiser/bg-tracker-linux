@@ -566,6 +566,8 @@ fn main() -> glib::ExitCode {
                             bg_active = true;
                             // Reset control bar to default (no guide visible until user toggles)
                             handler_control_bar.reset_to_default();
+                            // Reset opponent list toggle to expanded (visible) state
+                            opponent_list.reset_toggle_state();
                             if hs_running {
                                 info!("Showing overlay for BG game");
                                 handler_overlay.show();
@@ -620,6 +622,8 @@ fn main() -> glib::ExitCode {
                                 bg_active = true;
                                 // Reset control bar to default (no guide visible until user toggles)
                                 handler_control_bar.reset_to_default();
+                                // Reset opponent list toggle to expanded (visible) state
+                                opponent_list.reset_toggle_state();
                                 if hs_running {
                                     info!("Mid-game start detected - showing overlay");
                                     handler_overlay.show();

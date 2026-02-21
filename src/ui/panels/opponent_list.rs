@@ -6,9 +6,9 @@
 //! is shown in a popup.
 
 use gtk4::prelude::*;
-use gtk4::{Box as GtkBox, EventControllerMotion, Label, Orientation, Window};
+use gtk4::{Box as GtkBox, EventControllerMotion, GestureClick, Label, Orientation, Window};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -51,6 +51,14 @@ pub type GameGeometry = Option<(i32, i32, u32, u32)>;
 pub struct OpponentListWindow {
     window: Window,
     list_box: GtkBox,
+    /// Main container with background styling.
+    container: GtkBox,
+    /// Container for content (header + list) that can be shown/hidden.
+    content_box: GtkBox,
+    /// Toggle button for expanding/collapsing the panel.
+    toggle_button: Label,
+    /// Whether the panel content is expanded (visible).
+    is_expanded: Rc<Cell<bool>>,
     /// Current opponent list, keyed by player number.
     opponents: Rc<RefCell<HashMap<i32, OpponentInfo>>>,
     /// Callback when user hovers over an opponent.
@@ -86,37 +94,90 @@ impl OpponentListWindow {
         // No keyboard focus needed
         window.set_keyboard_mode(KeyboardMode::None);
 
-        // Position on the left side of the screen
+        // Position on the top-left side of the screen
         window.set_anchor(Edge::Top, true);
         window.set_anchor(Edge::Left, true);
         window.set_anchor(Edge::Bottom, false);
         window.set_anchor(Edge::Right, false);
 
-        // Margin from edges (left side positioning)
-        window.set_margin(Edge::Top, 100);
+        // Margin from edges (top-left corner positioning)
+        // Use 20px left margin to match control bar's 20px right margin
+        window.set_margin(Edge::Top, 10);
         window.set_margin(Edge::Left, 20);
 
-        window.add_css_class("opponent-list-panel");
+        // Window is transparent, the container has the actual background
+        window.add_css_class("opponent-list-window");
 
-        // Main container
+        // Main container with the styled background
         let container = GtkBox::new(Orientation::Vertical, 4);
+        container.add_css_class("opponent-list-panel");
+        // Start collapsed (no expanded class = transparent background)
         container.set_margin_top(8);
         container.set_margin_bottom(8);
         container.set_margin_start(8);
         container.set_margin_end(8);
 
+        // Toggle button row
+        let toggle_row = GtkBox::new(Orientation::Horizontal, 4);
+        toggle_row.add_css_class("opponent-toggle-row");
+
+        let toggle_button = Label::new(Some("OP"));
+        toggle_button.add_css_class("control-bar-button");
+        // No "active" class - panel starts collapsed
+        toggle_button.set_tooltip_text(Some("Toggle Opponents Panel"));
+        toggle_row.append(&toggle_button);
+
+        container.append(&toggle_row);
+
+        // Content box (header + list) - can be shown/hidden
+        let content_box = GtkBox::new(Orientation::Vertical, 2);
+        content_box.add_css_class("opponent-list-content");
+        content_box.set_visible(false); // Start collapsed
+
         // Header
         let header = Label::new(Some("Opponents"));
         header.add_css_class("opponent-list-header");
-        container.append(&header);
+        content_box.append(&header);
 
         // List of opponents
         let list_box = GtkBox::new(Orientation::Vertical, 2);
         list_box.add_css_class("opponent-list");
-        container.append(&list_box);
+        content_box.append(&list_box);
+
+        container.append(&content_box);
 
         window.set_child(Some(&container));
         window.set_visible(false);
+
+        // Toggle state - starts collapsed (content hidden)
+        let is_expanded: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+
+        // Setup toggle click handler
+        let toggle_click = GestureClick::new();
+        let is_expanded_for_click = Rc::clone(&is_expanded);
+        let content_box_for_click = content_box.clone();
+        let toggle_button_for_click = toggle_button.clone();
+        let container_for_click = container.clone();
+        toggle_click.connect_released(move |_, _, _, _| {
+            let currently_expanded = is_expanded_for_click.get();
+            let new_state = !currently_expanded;
+            is_expanded_for_click.set(new_state);
+
+            if new_state {
+                // Expanding: show content, add active class, show background
+                content_box_for_click.set_visible(true);
+                toggle_button_for_click.add_css_class("active");
+                container_for_click.add_css_class("expanded");
+                debug!("Opponents panel expanded");
+            } else {
+                // Collapsing: hide content, remove active class, hide background
+                content_box_for_click.set_visible(false);
+                toggle_button_for_click.remove_css_class("active");
+                container_for_click.remove_css_class("expanded");
+                debug!("Opponents panel collapsed");
+            }
+        });
+        toggle_button.add_controller(toggle_click);
 
         let opponents: Rc<RefCell<HashMap<i32, OpponentInfo>>> =
             Rc::new(RefCell::new(HashMap::new()));
@@ -127,6 +188,10 @@ impl OpponentListWindow {
         Self {
             window,
             list_box,
+            container,
+            content_box,
+            toggle_button,
+            is_expanded,
             opponents,
             hover_callback,
             current_hover,
@@ -240,8 +305,8 @@ impl OpponentListWindow {
 
     /// Update position based on Hearthstone window geometry.
     ///
-    /// Positions the opponent list on the left side of the game window,
-    /// offset slightly inward. Also stores the game geometry for popup positioning.
+    /// Positions the opponent list on the top-left side of the game window.
+    /// Also stores the game geometry for popup positioning.
     ///
     /// # Arguments
     /// * `game_x` - X coordinate of the game window
@@ -278,9 +343,10 @@ impl OpponentListWindow {
                     && game_y < mon_geom.y() + mon_geom.height()
                 {
                     // Calculate margins relative to monitor edges
-                    // Position list at the left side of the game window, slightly inward
-                    let margin_left = game_x - mon_geom.x() + 10; // 10px inside game window from left
-                    let margin_top = game_y - mon_geom.y() + 100; // 100px from top of game
+                    // Position list at the top-left corner of the game window
+                    // Use 20px to match control bar's 20px right margin
+                    let margin_left = game_x - mon_geom.x() + 20; // 20px inside game window from left
+                    let margin_top = game_y - mon_geom.y() + 10; // 10px from top of game
 
                     debug!(
                         "Setting opponent list to monitor {} with margins (top={}, left={})",
@@ -297,8 +363,8 @@ impl OpponentListWindow {
 
         // Fallback: use absolute margins if we can't find the right monitor
         debug!("Could not find monitor for game window, using absolute margins");
-        self.window.set_margin(Edge::Top, game_y + 100);
-        self.window.set_margin(Edge::Left, 10);
+        self.window.set_margin(Edge::Top, game_y + 10);
+        self.window.set_margin(Edge::Left, game_x + 20);
     }
 
     /// Get the stored game geometry for popup positioning.
@@ -480,6 +546,22 @@ impl OpponentListWindow {
     pub fn window(&self) -> &Window {
         &self.window
     }
+
+    /// Reset the toggle state to expanded (content visible).
+    ///
+    /// Call this when a new game starts to ensure the panel is expanded by default.
+    pub fn reset_toggle_state(&self) {
+        debug!("Resetting opponent list toggle state to expanded");
+        self.is_expanded.set(true);
+        self.content_box.set_visible(true);
+        self.toggle_button.add_css_class("active");
+        self.container.add_css_class("expanded");
+    }
+
+    /// Check if the panel content is expanded.
+    pub fn is_expanded(&self) -> bool {
+        self.is_expanded.get()
+    }
 }
 
 impl Default for OpponentListWindow {
@@ -489,19 +571,69 @@ impl Default for OpponentListWindow {
 }
 
 /// CSS for the opponent list panel.
+/// Styled to match the composition guides theme.
 pub fn opponent_list_css() -> &'static str {
     r#"
+    .opponent-list-window {
+        background-color: transparent;
+    }
+
     .opponent-list-panel {
-        background-color: rgba(20, 20, 30, 0.9);
-        border: 1px solid rgba(100, 100, 120, 0.6);
+        background-color: transparent;
         border-radius: 8px;
+        padding: 0;
+        min-width: 0;
+    }
+
+    .opponent-list-panel.expanded {
+        background-color: rgba(20, 20, 30, 0.95);
+        padding: 8px;
+        min-width: 180px;
+    }
+
+    /* Toggle row - when collapsed, this becomes the visible container */
+    .opponent-toggle-row {
+        margin-bottom: 4px;
+    }
+
+    /* When collapsed, the toggle row gets its own small background box */
+    .opponent-list-panel:not(.expanded) .opponent-toggle-row {
+        background-color: rgba(20, 20, 30, 0.95);
+        border-radius: 6px;
+        padding: 4px;
+        margin-bottom: 0;
+    }
+
+    .opponent-list-content {
+        /* Container for header + list that can be hidden */
+    }
+
+    /* Button styling - same as control bar buttons */
+    .opponent-list-panel .control-bar-button {
+        color: #888888;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 4px;
+        background-color: rgba(40, 40, 60, 0.6);
+    }
+
+    .opponent-list-panel .control-bar-button:hover {
+        background-color: rgba(60, 60, 80, 0.8);
+        color: #cccccc;
+    }
+
+    .opponent-list-panel .control-bar-button.active {
+        background-color: rgba(100, 100, 140, 0.8);
+        color: #ffffff;
     }
 
     .opponent-list-header {
-        font-size: 12px;
+        font-size: 14px;
         font-weight: bold;
-        color: #cccccc;
+        color: #ffffff;
         margin-bottom: 4px;
+        padding: 4px 8px;
     }
 
     .opponent-list {
@@ -510,12 +642,13 @@ pub fn opponent_list_css() -> &'static str {
 
     .opponent-row {
         padding: 4px 8px;
+        margin: 2px 0;
         border-radius: 4px;
-        background-color: rgba(40, 40, 50, 0.6);
+        background-color: rgba(255, 255, 255, 0.03);
     }
 
     .opponent-row:hover {
-        background-color: rgba(80, 80, 100, 0.8);
+        background-color: rgba(255, 255, 255, 0.08);
     }
 
     .opponent-position {
@@ -527,6 +660,7 @@ pub fn opponent_list_css() -> &'static str {
     .opponent-name {
         font-size: 12px;
         color: #ffffff;
+        font-weight: 500;
     }
 
     .opponent-eliminated {
@@ -539,6 +673,7 @@ pub fn opponent_list_css() -> &'static str {
 
     .screenshot-indicator {
         font-size: 10px;
+        color: #666666;
     }
     "#
 }
