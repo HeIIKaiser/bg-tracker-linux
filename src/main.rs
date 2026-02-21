@@ -503,8 +503,8 @@ fn main() -> glib::ExitCode {
                             if let Ok(mut vm) = handler_hero_vm.write() {
                                 vm.set_choices(choices.clone());
                             }
-                            // Show the hero picking window
-                            handler_hero_window.show();
+                            // Hero window visibility is controlled by control bar HG/CG toggle
+                            // User can show hero guide by clicking HG button
                         }
                         HeroPickingCommand::StatsLoaded { stats } => {
                             info!("UI: Hero stats loaded ({} entries)", stats.len());
@@ -564,16 +564,14 @@ fn main() -> glib::ExitCode {
                         GameCommand::Started { game_id } => {
                             info!("BG game started (game_id={})", game_id);
                             bg_active = true;
-                            // Reset control bar to default (Hero Guide active)
+                            // Reset control bar to default (no guide visible until user toggles)
                             handler_control_bar.reset_to_default();
                             if hs_running {
                                 info!("Showing overlay for BG game");
                                 handler_overlay.show();
                                 handler_control_bar.show();
-                                // Show guide window based on active toggle (default: Hero Guide)
-                                // Hero guide shown when hero choices arrive (ChoicesAvailable event)
-                                // Composition guide hidden initially (user can toggle via CG button)
-                                handler_composition_window.hide();
+                                // Guide visibility is controlled by control bar HG/CG toggle
+                                // User can show guides by clicking HG or CG button
                             }
                             // Initialize screenshot storage for this game session using stable game_id
                             // Only create if not already initialized (e.g., from CatchupComplete or previous GameStarted)
@@ -620,15 +618,14 @@ fn main() -> glib::ExitCode {
                             );
                             if *is_game_active {
                                 bg_active = true;
-                                // Reset control bar to default (Hero Guide active)
+                                // Reset control bar to default (no guide visible until user toggles)
                                 handler_control_bar.reset_to_default();
                                 if hs_running {
                                     info!("Mid-game start detected - showing overlay");
                                     handler_overlay.show();
                                     handler_control_bar.show();
-                                    // For mid-game catchup, show composition guide (hero selection already done)
-                                    handler_composition_window.show();
-                                    handler_hero_window.hide();
+                                    // Guide visibility is controlled by control bar HG/CG toggle
+                                    // User can show guides by clicking HG or CG button
                                 }
                                 // Initialize screenshot storage for mid-game catchup
                                 // Use provided game_id (from log timestamp) or generate new one
