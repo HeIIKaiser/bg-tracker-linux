@@ -526,7 +526,7 @@ pub enum PlayerEvent {
 | Split UiMessage enum | Medium | 2-3h | Phase 4 | **Done** (Feb 18) |
 | Extract UiMessageHandler | High | 4-6h | Phase 5 | Pending |
 | Audit expect/unwrap | High | 1-2h | Phase 5 | **Done** (Feb 21) |
-| API retry logic | Medium | 2-3h | Phase 5 | Pending |
+| API retry logic | Medium | 2-3h | Phase 5 | **Done** (Feb 21) |
 | Split LogEvent enum | Low | 2-3h | Phase 6+ | Pending |
 | Move DB writes off main thread | Low | 3-4h | Phase 8 | Pending |
 
@@ -536,7 +536,7 @@ pub enum PlayerEvent {
 
 ### Before Phase 5 (Quest/Trinket Stats)
 - [x] Audit expect/unwrap calls - prevents production panics (Done Feb 21)
-- [ ] Add API retry logic - quest/trinket stats will use same API
+- [x] Add API retry logic - quest/trinket stats will use same API (Done Feb 21)
 
 ### Before Phase 6 (Combat Simulator)
 - [ ] Extract UiMessageHandler - combat sim will add many new UI events
@@ -560,8 +560,7 @@ The architecture is **fundamentally sound** for its current scope. The GameContr
 4. 297 tests with 91%+ coverage
 
 **Remaining debt prioritized by impact:**
-1. `expect()` in hot paths - small fix, prevents crashes
-2. main.rs message handler blob - large fix, improves maintainability
-3. API retry logic - medium fix, improves reliability
+1. main.rs message handler blob - large fix, improves maintainability
+2. Split LogEvent enum - medium fix, improves future extensibility
 
 The codebase is well-positioned for Phase 5+ development with these fixes.

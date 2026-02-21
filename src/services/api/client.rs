@@ -1,5 +1,6 @@
 //! Base HTTP client with retry logic, caching, and rate limiting.
 
+use reqwest::header::HeaderMap;
 use reqwest::{Client, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
@@ -203,7 +204,21 @@ impl ApiClient {
         body: &B,
     ) -> Result<String, ApiError> {
         // POST requests are not cached or deduplicated
-        self.post_with_retry(url, body).await
+        self.post_with_retry(url, body, None).await
+    }
+
+    /// Make a POST request with custom headers and JSON body.
+    ///
+    /// This method provides retry logic for POST requests that require
+    /// authentication headers (e.g., Bearer token, X-Trial-Token).
+    pub async fn post_with_headers<T: DeserializeOwned, B: serde::Serialize>(
+        &self,
+        url: &str,
+        body: &B,
+        headers: HeaderMap,
+    ) -> Result<T, ApiError> {
+        let response_body = self.post_with_retry(url, body, Some(headers)).await?;
+        serde_json::from_str(&response_body).map_err(|e| ApiError::ParseError(e.to_string()))
     }
 
     /// Make a request with exponential backoff retry.
@@ -242,10 +257,13 @@ impl ApiClient {
     }
 
     /// Make a POST request with retry logic.
+    ///
+    /// Supports optional custom headers for authenticated requests.
     async fn post_with_retry<B: serde::Serialize>(
         &self,
         url: &str,
         body: &B,
+        headers: Option<HeaderMap>,
     ) -> Result<String, ApiError> {
         let mut last_error = ApiError::Timeout;
         let mut delay = self.base_retry_delay;
@@ -260,7 +278,12 @@ impl ApiClient {
                 delay *= 2;
             }
 
-            match self.client.post(url).json(body).send().await {
+            let mut request = self.client.post(url).json(body);
+            if let Some(ref h) = headers {
+                request = request.headers(h.clone());
+            }
+
+            match request.send().await {
                 Ok(response) => match self.handle_response(response).await {
                     Ok(body) => return Ok(body),
                     Err(e) => {
@@ -369,5 +392,43 @@ mod tests {
         let client = ApiClient::with_settings(10, 5);
         assert_eq!(client.max_retries, 5);
         assert_eq!(client.cache_ttl, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn test_header_map_construction() {
+        // Verify HeaderMap can be constructed with auth headers
+        use reqwest::header::{HeaderValue, AUTHORIZATION};
+
+        let mut headers = HeaderMap::new();
+
+        // OAuth Bearer token
+        let bearer = HeaderValue::from_str("Bearer test-token-123").unwrap();
+        headers.insert(AUTHORIZATION, bearer);
+        assert!(headers.contains_key(AUTHORIZATION));
+
+        // Trial token
+        let mut trial_headers = HeaderMap::new();
+        let trial = HeaderValue::from_str("trial-token-abc").unwrap();
+        trial_headers.insert("X-Trial-Token", trial);
+        assert!(trial_headers.contains_key("X-Trial-Token"));
+    }
+
+    #[test]
+    fn test_header_map_clone_for_retry() {
+        // Verify headers can be cloned (needed for retry logic)
+        use reqwest::header::{HeaderValue, AUTHORIZATION};
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            AUTHORIZATION,
+            HeaderValue::from_str("Bearer token").unwrap(),
+        );
+
+        // Clone should preserve the header
+        let cloned = headers.clone();
+        assert_eq!(
+            cloned.get(AUTHORIZATION).unwrap().to_str().unwrap(),
+            "Bearer token"
+        );
     }
 }

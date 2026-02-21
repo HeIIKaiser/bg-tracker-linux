@@ -2,6 +2,7 @@
 
 use super::auth::{AuthManager, AuthToken, TrialData, TrialStatus};
 use super::client::{ApiClient, ApiError};
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -327,6 +328,7 @@ impl HSReplayClient {
     /// Get hero pick statistics from Tier7 API.
     ///
     /// Requires Tier7 Premium or trial token.
+    /// Uses retry logic with exponential backoff for transient failures.
     pub async fn get_hero_pick_stats(
         &self,
         params: &HeroPickStatsParams,
@@ -335,28 +337,41 @@ impl HSReplayClient {
 
         let url = format!("{}/hero-picking/", TIER7_API_BASE);
 
-        // Build request with auth header
-        let request = self.client.inner().post(&url).json(params);
-
-        let request = match &token {
-            AuthToken::OAuth(t) => request.bearer_auth(t),
-            AuthToken::Trial(t) => request.header("X-Trial-Token", t),
+        // Build auth headers
+        let mut headers = HeaderMap::new();
+        match &token {
+            AuthToken::OAuth(t) => {
+                let auth_value = format!("Bearer {}", t);
+                if let Ok(value) = HeaderValue::from_str(&auth_value) {
+                    headers.insert(AUTHORIZATION, value);
+                } else {
+                    warn!("Invalid OAuth token format");
+                    return Err(HSReplayError::NoAuth);
+                }
+            }
+            AuthToken::Trial(t) => {
+                if let Ok(value) = HeaderValue::from_str(t) {
+                    headers.insert("X-Trial-Token", value);
+                } else {
+                    warn!("Invalid trial token format");
+                    return Err(HSReplayError::NoAuth);
+                }
+            }
             AuthToken::None => return Err(HSReplayError::NoAuth),
         };
 
-        let response = request
-            .send()
+        // Use ApiClient's retry logic with custom headers
+        let stats: HeroPickStatsResponse = self
+            .client
+            .post_with_headers(&url, params, headers)
             .await
-            .map_err(|e| ApiError::Network(e.to_string()))?;
-
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(HSReplayError::NoAuth);
-        }
-
-        let stats: HeroPickStatsResponse = response
-            .json()
-            .await
-            .map_err(|e| ApiError::ParseError(e.to_string()))?;
+            .map_err(|e| {
+                if matches!(e, ApiError::Unauthorized) {
+                    HSReplayError::NoAuth
+                } else {
+                    HSReplayError::Api(e)
+                }
+            })?;
 
         Ok(stats
             .results
