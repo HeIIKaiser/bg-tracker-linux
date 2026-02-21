@@ -16,20 +16,18 @@ The system SHALL store configuration at `$XDG_CONFIG_HOME/battlegrounds-tracker/
 - **THEN** config is stored at `/custom/config/battlegrounds-tracker/config.json`
 
 ### Requirement: Config structure
-The Config struct SHALL contain: `show_session_panel: bool` (default: true), `auto_start_session: bool` (default: true).
+The Config struct SHALL contain: `auto_start_session: bool` (default: true).
 
 #### Scenario: Default configuration
 - **WHEN** no config file exists
-- **THEN** Config is created with show_session_panel = true
 - **THEN** Config is created with auto_start_session = true
 
 ### Requirement: Load configuration
 The system SHALL provide a `Config::load()` method that reads from the config file. If the file doesn't exist or is invalid, it SHALL return default values.
 
 #### Scenario: Loading existing config
-- **WHEN** config.json contains `{"show_session_panel": false}`
-- **THEN** Config.show_session_panel is false
-- **THEN** Config.auto_start_session is true (default for missing field)
+- **WHEN** config.json contains `{"auto_start_session": false}`
+- **THEN** Config.auto_start_session is false
 
 #### Scenario: Corrupted config file
 - **WHEN** config.json contains invalid JSON

@@ -39,19 +39,6 @@ pub struct Session {
     pub notes: Option<String>,
 }
 
-/// Aggregate statistics for a session.
-#[derive(Debug, Clone, Default)]
-pub struct SessionStats {
-    /// Number of games played.
-    pub games_played: u32,
-    /// Sum of all placements (for calculating average).
-    pub total_placement: u32,
-    /// Number of games finishing in top 4.
-    pub top4_count: u32,
-    /// Number of first-place finishes.
-    pub first_place_count: u32,
-}
-
 /// SQLite database wrapper for session tracking.
 pub struct Database {
     conn: Connection,
@@ -259,36 +246,6 @@ impl Database {
 
         games.collect()
     }
-
-    /// Gets aggregate statistics for a session.
-    pub fn get_session_stats(&self, session_id: i64) -> SqliteResult<SessionStats> {
-        let result = self.conn.query_row(
-            r#"
-            SELECT 
-                COUNT(*) as games_played,
-                COALESCE(SUM(placement), 0) as total_placement,
-                COALESCE(SUM(CASE WHEN placement <= 4 THEN 1 ELSE 0 END), 0) as top4_count,
-                COALESCE(SUM(CASE WHEN placement = 1 THEN 1 ELSE 0 END), 0) as first_place_count
-            FROM games 
-            WHERE session_id = ?1
-            "#,
-            [session_id],
-            |row| {
-                Ok(SessionStats {
-                    games_played: row.get::<_, i64>(0)? as u32,
-                    total_placement: row.get::<_, i64>(1)? as u32,
-                    top4_count: row.get::<_, i64>(2)? as u32,
-                    first_place_count: row.get::<_, i64>(3)? as u32,
-                })
-            },
-        );
-
-        match result {
-            Ok(stats) => Ok(stats),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(SessionStats::default()),
-            Err(e) => Err(e),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -395,41 +352,6 @@ mod tests {
         assert_eq!(games.len(), 3);
         // Should be ordered by played_at descending (most recent first)
         assert_eq!(games[0].hero_card_id, "BG_Hero_Ragnaros");
-    }
-
-    #[test]
-    fn test_get_session_stats() {
-        let db = Database::new_in_memory().expect("Failed to create database");
-        let session = db.create_session().expect("Failed to create session");
-
-        db.record_game(session.id, "Hero1", 1, None).unwrap();
-        db.record_game(session.id, "Hero2", 2, None).unwrap();
-        db.record_game(session.id, "Hero3", 5, None).unwrap();
-        db.record_game(session.id, "Hero4", 3, None).unwrap();
-
-        let stats = db
-            .get_session_stats(session.id)
-            .expect("Failed to get stats");
-
-        assert_eq!(stats.games_played, 4);
-        assert_eq!(stats.total_placement, 11); // 1+2+5+3
-        assert_eq!(stats.top4_count, 3); // placements 1, 2, 3
-        assert_eq!(stats.first_place_count, 1);
-    }
-
-    #[test]
-    fn test_get_session_stats_empty() {
-        let db = Database::new_in_memory().expect("Failed to create database");
-        let session = db.create_session().expect("Failed to create session");
-
-        let stats = db
-            .get_session_stats(session.id)
-            .expect("Failed to get stats");
-
-        assert_eq!(stats.games_played, 0);
-        assert_eq!(stats.total_placement, 0);
-        assert_eq!(stats.top4_count, 0);
-        assert_eq!(stats.first_place_count, 0);
     }
 
     #[test]

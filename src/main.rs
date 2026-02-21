@@ -38,9 +38,7 @@ use battlegrounds_tracker::ui::hero_picking_viewmodel::HeroStatsDisplay;
 use battlegrounds_tracker::ui::panels::hero_picking_window::HeroPickingWindow;
 use battlegrounds_tracker::ui::panels::opponent_board_popup::OpponentBoardPopup;
 use battlegrounds_tracker::ui::panels::opponent_list::{OpponentInfo, OpponentListWindow};
-use battlegrounds_tracker::ui::panels::session::{SessionPanel, session_panel_css};
 use battlegrounds_tracker::ui::panels::turn_counter::TurnCounterPanel;
-use battlegrounds_tracker::ui::session_viewmodel::SessionViewModel;
 use battlegrounds_tracker::ui::{
     BgTrackerApp, CompositionCommand, CompositionGuidesViewModel, GameCommand, GameViewModel,
     HeroPickingCommand, HeroPickingViewModel, OpponentCommand, OverlayManager, PanelContainer,
@@ -102,11 +100,8 @@ fn main() -> glib::ExitCode {
     info!("Will watch log file: {:?}", log_path);
 
     // Load configuration
-    let config = Config::load();
-    info!(
-        "Config loaded: show_session_panel={}",
-        config.show_session_panel
-    );
+    let _config = Config::load();
+    info!("Config loaded");
 
     // Initialize database and session
     let (database, current_session_id) = match Database::new() {
@@ -136,25 +131,6 @@ fn main() -> glib::ExitCode {
     let viewmodel = Arc::new(GameViewModel::new());
     let hero_picking_viewmodel = Arc::new(RwLock::new(HeroPickingViewModel::new()));
     let composition_viewmodel = Arc::new(RwLock::new(CompositionGuidesViewModel::new()));
-
-    // Initialize session viewmodel with stats from database
-    let session_viewmodel = {
-        let mut vm = SessionViewModel::new();
-        vm.set_visible(config.show_session_panel);
-        if let (Some(db), Some(session_id)) = (&database, current_session_id)
-            && let Ok(db_guard) = db.lock()
-            && let Ok(stats) = db_guard.get_session_stats(session_id)
-        {
-            vm = SessionViewModel::from_stats(&stats, session_id);
-            vm.set_visible(config.show_session_panel);
-            info!(
-                "Session stats loaded: {} games, avg={:?}",
-                stats.games_played,
-                vm.avg_placement()
-            );
-        }
-        Arc::new(RwLock::new(vm))
-    };
 
     // Create async channel for UI updates
     let (tx, rx) = battlegrounds_tracker::ui::viewmodel::create_ui_channel();
@@ -281,7 +257,6 @@ fn main() -> glib::ExitCode {
     // Clone viewmodels for activate handler
     let activate_viewmodel = Arc::clone(&viewmodel);
     let activate_hero_vm = Arc::clone(&hero_picking_viewmodel);
-    let activate_session_vm = Arc::clone(&session_viewmodel);
     let activate_composition_vm = Arc::clone(&composition_viewmodel);
     let activate_database = database.clone();
 
@@ -299,7 +274,6 @@ fn main() -> glib::ExitCode {
 
         // Clone viewmodels for the child builder closure
         let builder_viewmodel = Arc::clone(&activate_viewmodel);
-        let builder_session_vm = Arc::clone(&activate_session_vm);
 
         // Set up the child builder that creates panel container on demand
         overlay_manager.set_child_builder(move || {
@@ -312,10 +286,6 @@ fn main() -> glib::ExitCode {
 
             // Note: Hero picking panel is now a separate interactive window,
             // not part of the click-through overlay panel container
-
-            // Create and register session stats panel (bottom-left corner)
-            let session_panel = SessionPanel::new(Arc::clone(&builder_session_vm));
-            panel_container.register(session_panel, PanelPosition::BottomLeft);
 
             // Note: Composition guides panel is a separate interactive window,
             // not part of the click-through overlay panel container
@@ -352,7 +322,6 @@ fn main() -> glib::ExitCode {
         // Clone for the message handler closure
         let handler_viewmodel = Arc::clone(&activate_viewmodel);
         let handler_hero_vm = Arc::clone(&activate_hero_vm);
-        let handler_session_vm = Arc::clone(&activate_session_vm);
         let handler_composition_vm = Arc::clone(&activate_composition_vm);
         let handler_database = activate_database.clone();
         let handler_overlay = std::rc::Rc::clone(&overlay_manager);
@@ -529,45 +498,6 @@ fn main() -> glib::ExitCode {
                             }
                             // Minimize the hero picking window (show restore button instead)
                             handler_hero_window.set_minimized(true);
-                        }
-                    },
-                    UiCommand::Session(session_cmd) => match session_cmd {
-                        SessionCommand::GameRecorded { placement, hero_card_id, duration_secs } => {
-                            info!(
-                                "UI: Game recorded - placement={}, hero={:?}, duration={:?}s",
-                                placement, hero_card_id, duration_secs
-                            );
-                            
-                            // Record to database if available
-                            if let (Some(db), Some(session_id)) = (&handler_database, handler_session_vm.read().ok().and_then(|vm| vm.current_session_id()))
-                                && let Ok(db_guard) = db.lock()
-                            {
-                                // Use "unknown" as fallback if hero_card_id is not available
-                                let hero = hero_card_id.as_deref().unwrap_or("unknown");
-                                match db_guard.record_game(
-                                    session_id,
-                                    hero,
-                                    *placement,
-                                    *duration_secs,
-                                ) {
-                                    Ok(game_record) => {
-                                        info!("Game {} recorded to database (session {})", game_record.id, session_id);
-                                    }
-                                    Err(e) => {
-                                        warn!("Failed to record game to database: {}", e);
-                                    }
-                                }
-                            }
-                            
-                            // Update viewmodel (in-memory stats)
-                            if let Ok(mut vm) = handler_session_vm.write() {
-                                vm.add_game(*placement);
-                                info!(
-                                    "Session stats updated: {} games, avg={:?}",
-                                    vm.games_played(),
-                                    vm.avg_placement()
-                                );
-                            }
                         }
                     },
                     UiCommand::Game(game_cmd) => match game_cmd {
@@ -785,6 +715,35 @@ fn main() -> glib::ExitCode {
                             }
                         }
                     },
+                    UiCommand::Session(session_cmd) => match session_cmd {
+                        SessionCommand::GameRecorded { placement, hero_card_id, duration_secs } => {
+                            info!(
+                                "UI: Game recorded - placement={}, hero={:?}, duration={:?}s",
+                                placement, hero_card_id, duration_secs
+                            );
+                            
+                            // Record to database if available
+                            if let (Some(db), Some(session_id)) = (&handler_database, current_session_id)
+                                && let Ok(db_guard) = db.lock()
+                            {
+                                // Use "unknown" as fallback if hero_card_id is not available
+                                let hero = hero_card_id.as_deref().unwrap_or("unknown");
+                                match db_guard.record_game(
+                                    session_id,
+                                    hero,
+                                    *placement,
+                                    *duration_secs,
+                                ) {
+                                    Ok(game_record) => {
+                                        info!("Game {} recorded to database (session {})", game_record.id, session_id);
+                                    }
+                                    Err(e) => {
+                                        warn!("Failed to record game to database: {}", e);
+                                    }
+                                }
+                            }
+                        }
+                    },
                 }
 
                 // Update viewmodel
@@ -813,7 +772,7 @@ fn load_panel_css() {
 
     let css = gtk4::CssProvider::new();
 
-    // Combine panel CSS with popup CSS, opponent list CSS, and session panel CSS
+    // Combine panel CSS with popup CSS and opponent list CSS
     let panel_css = r"
         .panel {
             background-color: rgba(0, 0, 0, 0.7);
@@ -836,10 +795,9 @@ fn load_panel_css() {
 
     let popup_css = OpponentBoardPopup::apply_css();
     let opponent_css = opponent_list_css();
-    let session_css = session_panel_css();
     let combined_css = format!(
-        "{}\n{}\n{}\n{}",
-        panel_css, popup_css, opponent_css, session_css
+        "{}\n{}\n{}",
+        panel_css, popup_css, opponent_css
     );
 
     css.load_from_string(&combined_css);

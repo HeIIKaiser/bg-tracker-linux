@@ -4,6 +4,30 @@
 
 ### Current Task: None - Phase 4 Complete
 
+### Recent Changes (Feb 21 2026)
+
+**Session Stats Feature Removal (openspec: remove-session-stats) - COMPLETE**
+- Removed session stats UI panel (`SessionPanel`) and viewmodel (`SessionViewModel`)
+- Removed `show_session_panel` config option
+- Removed `SessionStats` struct and `get_session_stats()` from database
+- Database game recording retained (games still recorded to SQLite, just not displayed)
+- Deleted `openspec/specs/session-stats/` and `openspec/specs/session-panel/` directories
+- Updated `config-persistence` spec to reflect removal of `show_session_panel`
+- All 297 tests passing, clippy clean
+
+**Files Deleted:**
+- `src/ui/panels/session.rs`
+- `src/ui/session_viewmodel.rs`
+
+**Files Modified:**
+- `src/main.rs` - Removed session panel/viewmodel imports and creation
+- `src/ui/mod.rs` - Removed session_viewmodel module, added SessionCommand re-export
+- `src/ui/panels/mod.rs` - Removed session module
+- `src/data/database.rs` - Removed SessionStats struct and get_session_stats()
+- `src/data/mod.rs` - Removed SessionStats export
+- `src/lib.rs` - Removed SessionStats export
+- `src/data/config.rs` - Removed show_session_panel field
+
 ### Recent Changes (Feb 20 2026)
 
 **Composition Guides Minimize/Restore (openspec: composition-guide-minimize) - COMPLETE**

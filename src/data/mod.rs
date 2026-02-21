@@ -6,4 +6,4 @@ pub mod database;
 
 pub use cards::{CardDatabase, CardInfo};
 pub use config::Config;
-pub use database::{Database, GameRecord, Session, SessionStats};
+pub use database::{Database, GameRecord, Session};

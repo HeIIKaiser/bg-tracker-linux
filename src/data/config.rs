@@ -12,10 +12,6 @@ use tracing::{debug, info, warn};
 /// Application configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
-    /// Whether to show the session stats panel.
-    #[serde(default = "default_true")]
-    pub show_session_panel: bool,
-
     /// Whether to automatically start a new session on tracker launch.
     #[serde(default = "default_true")]
     pub auto_start_session: bool,
@@ -28,7 +24,6 @@ fn default_true() -> bool {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            show_session_panel: true,
             auto_start_session: true,
         }
     }
@@ -118,7 +113,6 @@ mod tests {
     fn test_default_config() {
         let config = Config::default();
 
-        assert!(config.show_session_panel);
         assert!(config.auto_start_session);
     }
 
@@ -127,7 +121,6 @@ mod tests {
         // When file doesn't exist, should return defaults
         let config = Config::load();
 
-        assert!(config.show_session_panel);
         assert!(config.auto_start_session);
     }
 
@@ -136,8 +129,7 @@ mod tests {
         with_temp_config(|path| {
             // Create config with non-default values
             let config = Config {
-                show_session_panel: false,
-                ..Config::default()
+                auto_start_session: false,
             };
 
             // Save to temp file
@@ -150,24 +142,22 @@ mod tests {
             let loaded: Config =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
 
-            assert!(!loaded.show_session_panel);
-            assert!(loaded.auto_start_session);
+            assert!(!loaded.auto_start_session);
         });
     }
 
     #[test]
     fn test_load_partial_config() {
         with_temp_config(|path| {
-            // Create config with only one field
+            // Create empty config (all fields use defaults)
             let parent = path.parent().unwrap();
             std::fs::create_dir_all(parent).unwrap();
-            std::fs::write(&path, r#"{"show_session_panel": false}"#).unwrap();
+            std::fs::write(&path, r#"{}"#).unwrap();
 
             // Load and verify defaults are used for missing fields
             let loaded: Config =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
 
-            assert!(!loaded.show_session_panel);
             assert!(loaded.auto_start_session); // Default value
         });
     }
@@ -193,6 +183,7 @@ mod tests {
     fn test_load_with_unknown_fields() {
         with_temp_config(|path| {
             // Create config with unknown fields (forward compatibility)
+            // This tests that old configs with show_session_panel still load correctly
             let parent = path.parent().unwrap();
             std::fs::create_dir_all(parent).unwrap();
             std::fs::write(
@@ -209,21 +200,18 @@ mod tests {
             let loaded: Config =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
 
-            assert!(!loaded.show_session_panel);
-            assert!(loaded.auto_start_session);
+            assert!(loaded.auto_start_session); // Default value since not specified
         });
     }
 
     #[test]
     fn test_config_serialization() {
         let config = Config {
-            show_session_panel: false,
             auto_start_session: true,
         };
 
         let json = serde_json::to_string_pretty(&config).unwrap();
 
-        assert!(json.contains("show_session_panel"));
         assert!(json.contains("auto_start_session"));
     }
 }
