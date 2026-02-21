@@ -453,6 +453,13 @@ fn main() -> glib::ExitCode {
                                 geometry.width,
                                 geometry.height,
                             );
+                            // Update hero picking window position to match game window
+                            handler_hero_window.update_geometry(
+                                geometry.x,
+                                geometry.y,
+                                geometry.width,
+                                geometry.height,
+                            );
                         }
                         WindowCommand::GeometryLost => {
                             debug!("Hearthstone window geometry lost");

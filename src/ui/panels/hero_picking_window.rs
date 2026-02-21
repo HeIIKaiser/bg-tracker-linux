@@ -7,6 +7,7 @@
 //! so users can click to minimize/restore the panel.
 
 use crate::ui::hero_picking_viewmodel::{HeroPickingViewModel, LoadingState};
+use gdk4;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, CssProvider, Label, Orientation, Window};
@@ -364,6 +365,76 @@ impl HeroPickingWindow {
                 }
             }
         }
+    }
+
+    /// Update position based on Hearthstone window geometry.
+    ///
+    /// Positions the hero picking panel at the top-left of the game window.
+    ///
+    /// # Arguments
+    /// * `game_x` - X coordinate of the game window
+    /// * `game_y` - Y coordinate of the game window
+    /// * `game_width` - Width of the game window (unused, kept for consistency)
+    /// * `game_height` - Height of the game window (unused, kept for consistency)
+    pub fn update_geometry(&self, game_x: i32, game_y: i32, _game_width: u32, _game_height: u32) {
+        tracing::debug!(
+            "Updating hero picking position for game window at ({}, {})",
+            game_x,
+            game_y,
+        );
+
+        // Get display - use default display since window may not have a surface yet
+        let Some(display) = gdk4::Display::default() else {
+            tracing::debug!("No default display available");
+            return;
+        };
+        let monitors = display.monitors();
+
+        // Find the monitor that contains the game window's top-left corner
+        for i in 0..monitors.n_items() {
+            if let Some(item) = monitors.item(i)
+                && let Ok(monitor) = item.downcast::<gdk4::Monitor>()
+            {
+                let mon_geom = monitor.geometry();
+
+                // Check if game window's top-left is on this monitor
+                if game_x >= mon_geom.x()
+                    && game_x < mon_geom.x() + mon_geom.width()
+                    && game_y >= mon_geom.y()
+                    && game_y < mon_geom.y() + mon_geom.height()
+                {
+                    // Calculate margins relative to monitor edges
+                    // Position at top-left of the game window, slightly inward
+                    let margin_left = game_x - mon_geom.x() + 20; // 20px inside game window from left
+                    let margin_top = game_y - mon_geom.y() + 80; // 80px down from top (below hero portraits)
+
+                    tracing::debug!(
+                        "Setting hero picking to monitor {} with margins (top={}, left={})",
+                        i,
+                        margin_top,
+                        margin_left
+                    );
+
+                    // Update main panel window
+                    self.window.set_monitor(&monitor);
+                    self.window.set_margin(Edge::Top, margin_top);
+                    self.window.set_margin(Edge::Left, margin_left);
+
+                    // Update restore button window to same position
+                    self.restore_button_window.set_monitor(&monitor);
+                    self.restore_button_window.set_margin(Edge::Top, margin_top);
+                    self.restore_button_window.set_margin(Edge::Left, margin_left);
+                    return;
+                }
+            }
+        }
+
+        // Fallback: use absolute margins if we can't find the right monitor
+        tracing::debug!("Could not find monitor for game window, using absolute margins");
+        self.window.set_margin(Edge::Top, 80);
+        self.window.set_margin(Edge::Left, 20);
+        self.restore_button_window.set_margin(Edge::Top, 80);
+        self.restore_button_window.set_margin(Edge::Left, 20);
     }
 
     /// Compute a simple hash of the viewmodel state for change detection.
