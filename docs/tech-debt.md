@@ -209,40 +209,45 @@ pub enum GameTag {
 }
 ```
 
-### Concern: LogEvent Enum Still Flat
+### ~~Concern: LogEvent Enum Still Flat~~ **RESOLVED (Feb 21)**
 
-**Location:** `services/log_parser.rs:38-106`
+**Original Problem:** 11 variants in one flat enum that would become unwieldy as BG mechanics grow.
 
-**Current:** 11 variants in one flat enum
+**Resolution:** Refactored to nested domain-specific sub-enums:
 
 ```rust
 pub enum LogEvent {
+    Lifecycle(LifecycleEvent),  // CreateGame, GameEntity
+    Entity(EntityEvent),        // Full, Show, TagChange
+    Player(PlayerEvent),        // Player, HeroChoicesAvailable, HeroSelected
+    Block(BlockEvent),          // Start, End
+    Unknown(String),
+}
+
+pub enum LifecycleEvent {
     CreateGame { game_entity_id: EntityId },
-    FullEntity { entity_id, card_id, tags },
-    ShowEntity { entity_id, card_id, tags },
-    TagChange { entity_id, tag, value },
-    BlockStart { block_type, entity_id },
-    BlockEnd,
-    Player { entity_id, player_id, name, account_hi, account_lo },
-    GameEntity { entity_id, tags },
-    HeroChoicesAvailable { choices },
-    HeroSelected { entity_id, card_id },
-    Unknown(String),
+    GameEntity { entity_id: EntityId, tags: Vec<(GameTag, i32)> },
+}
+
+pub enum EntityEvent {
+    Full { entity_id: EntityId, card_id: Option<String>, tags: Vec<(GameTag, i32)> },
+    Show { entity_id: EntityId, card_id: String, tags: Vec<(GameTag, i32)> },
+    TagChange { entity_id: EntityId, tag: GameTag, value: i32 },
+}
+
+pub enum PlayerEvent {
+    Player { entity_id: EntityId, player_id: i32, name: String, account_hi: Option<u64>, account_lo: Option<u64> },
+    HeroChoicesAvailable { choices: Vec<HeroChoice> },
+    HeroSelected { entity_id: EntityId, card_id: String },
+}
+
+pub enum BlockEvent {
+    Start { block_type: String, entity_id: EntityId },
+    End,
 }
 ```
 
-**Problem:** As BG mechanics grow (Trinkets, Quests, Anomalies, Spells), this will become unwieldy.
-
-**Recommendation:** Group into nested enums when Phase 5+ adds more event types:
-```rust
-pub enum LogEvent {
-    Game(GameEvent),      // CreateGame, GameEntity
-    Entity(EntityEvent),  // FullEntity, ShowEntity, TagChange
-    Player(PlayerEvent),  // Player, HeroChoicesAvailable, HeroSelected
-    Block(BlockEvent),    // BlockStart, BlockEnd
-    Unknown(String),
-}
-```
+All 299 tests pass with this refactor. The architecture is now ready for Phase 6+ expansion.
 
 ---
 
@@ -519,7 +524,7 @@ pub enum PlayerEvent {
 | Extract UiMessageHandler | High | 4-6h | Phase 5 | **Done** (Feb 21) |
 | Audit expect/unwrap | High | 1-2h | Phase 5 | **Done** (Feb 21) |
 | API retry logic | Medium | 2-3h | Phase 5 | **Done** (Feb 21) |
-| Split LogEvent enum | Low | 2-3h | Phase 6+ | Pending |
+| Split LogEvent enum | Low | 2-3h | Phase 5 | **Done** (Feb 21) |
 | Move DB writes off main thread | Low | 3-4h | Phase 8 | Pending |
 
 ---
@@ -532,7 +537,7 @@ pub enum PlayerEvent {
 
 ### Before Phase 6 (Combat Simulator)
 - [x] Extract UiMessageHandler - combat sim will add many new UI events (Done Feb 21)
-- [ ] Split LogEvent enum - combat sim needs detailed entity tracking
+- [x] Split LogEvent enum - combat sim needs detailed entity tracking (Done Feb 21)
 
 ### Phase 8 (Polish & Distribution)
 - [ ] Move database writes off GTK main thread
@@ -552,7 +557,7 @@ The architecture is **fundamentally sound** for its current scope. The GameContr
 4. 297 tests with 91%+ coverage
 
 **Remaining debt prioritized by impact:**
-1. Split LogEvent enum - medium fix, improves future extensibility
+1. ~~Split LogEvent enum - medium fix, improves future extensibility~~ **Done** (Feb 21) - Refactored to nested `LifecycleEvent`, `EntityEvent`, `PlayerEvent`, `BlockEvent` sub-enums
 2. Move database writes off GTK main thread - low priority, improves responsiveness
 
 The codebase is well-positioned for Phase 5+ development with these fixes.

@@ -7,7 +7,9 @@
 
 use battlegrounds_tracker::core::game_state::{BgPhase, BgPlayer, GameState};
 use battlegrounds_tracker::core::game_tag::GameTag;
-use battlegrounds_tracker::services::log_parser::{LogEvent, LogParser};
+use battlegrounds_tracker::services::log_parser::{
+    BlockEvent, EntityEvent, LifecycleEvent, LogEvent, LogParser, PlayerEvent,
+};
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -59,21 +61,21 @@ fn reconstruct_game_state(path: &str) -> GameState {
 /// This mirrors the logic in main.rs handle_event().
 fn process_event(state: &mut GameState, event: LogEvent) {
     match event {
-        LogEvent::CreateGame { game_entity_id } => {
+        LogEvent::Lifecycle(LifecycleEvent::CreateGame { game_entity_id }) => {
             state.reset();
             state.set_game_entity_id(game_entity_id);
         }
-        LogEvent::GameEntity { entity_id, tags: _ } => {
+        LogEvent::Lifecycle(LifecycleEvent::GameEntity { entity_id, tags: _ }) => {
             // Create entity via entity manager
             let _ = state.entities_mut().get_or_create(entity_id);
         }
-        LogEvent::Player {
+        LogEvent::Player(PlayerEvent::Player {
             entity_id,
             player_id: _,
             name,
             account_hi: _,
             account_lo: _,
-        } => {
+        }) => {
             // Create entity via entity manager
             let _ = state.entities_mut().get_or_create(entity_id);
 
@@ -92,11 +94,11 @@ fn process_event(state: &mut GameState, event: LogEvent) {
                 state.set_local_player_id(entity_id);
             }
         }
-        LogEvent::TagChange {
+        LogEvent::Entity(EntityEvent::TagChange {
             entity_id,
             tag,
             value,
-        } => {
+        }) => {
             // Update entity tag
             let entity = state.entities_mut().get_or_create(entity_id);
             entity.set_tag(tag, value);
@@ -160,10 +162,10 @@ fn test_fixtures_have_create_game() {
 
     let mid_game_has_create = mid_game_events
         .iter()
-        .any(|e| matches!(e, LogEvent::CreateGame { .. }));
+        .any(|e| matches!(e, LogEvent::Lifecycle(LifecycleEvent::CreateGame { .. })));
     let turn5_has_create = turn5_events
         .iter()
-        .any(|e| matches!(e, LogEvent::CreateGame { .. }));
+        .any(|e| matches!(e, LogEvent::Lifecycle(LifecycleEvent::CreateGame { .. })));
 
     assert!(
         mid_game_has_create,
@@ -181,10 +183,10 @@ fn test_fixtures_have_turn_changes() {
         .filter(|e| {
             matches!(
                 e,
-                LogEvent::TagChange {
+                LogEvent::Entity(EntityEvent::TagChange {
                     tag: GameTag::Turn,
                     ..
-                }
+                })
             )
         })
         .collect();
@@ -379,11 +381,11 @@ fn test_can_continue_processing_after_catchup() {
     // Simulate a live turn change event
     process_event(
         &mut state,
-        LogEvent::TagChange {
+        LogEvent::Entity(EntityEvent::TagChange {
             entity_id: 1, // GameEntity
             tag: GameTag::Turn,
             value: initial_turn + 1,
-        },
+        }),
     );
 
     // Turn should have incremented
@@ -491,16 +493,16 @@ fn test_event_count_summary() {
     let mut counts = std::collections::HashMap::new();
     for event in &events {
         let name = match event {
-            LogEvent::CreateGame { .. } => "CreateGame",
-            LogEvent::GameEntity { .. } => "GameEntity",
-            LogEvent::Player { .. } => "Player",
-            LogEvent::FullEntity { .. } => "FullEntity",
-            LogEvent::ShowEntity { .. } => "ShowEntity",
-            LogEvent::TagChange { .. } => "TagChange",
-            LogEvent::BlockStart { .. } => "BlockStart",
-            LogEvent::BlockEnd => "BlockEnd",
-            LogEvent::HeroChoicesAvailable { .. } => "HeroChoicesAvailable",
-            LogEvent::HeroSelected { .. } => "HeroSelected",
+            LogEvent::Lifecycle(LifecycleEvent::CreateGame { .. }) => "CreateGame",
+            LogEvent::Lifecycle(LifecycleEvent::GameEntity { .. }) => "GameEntity",
+            LogEvent::Player(PlayerEvent::Player { .. }) => "Player",
+            LogEvent::Entity(EntityEvent::Full { .. }) => "FullEntity",
+            LogEvent::Entity(EntityEvent::Show { .. }) => "ShowEntity",
+            LogEvent::Entity(EntityEvent::TagChange { .. }) => "TagChange",
+            LogEvent::Block(BlockEvent::Start { .. }) => "BlockStart",
+            LogEvent::Block(BlockEvent::End) => "BlockEnd",
+            LogEvent::Player(PlayerEvent::HeroChoicesAvailable { .. }) => "HeroChoicesAvailable",
+            LogEvent::Player(PlayerEvent::HeroSelected { .. }) => "HeroSelected",
             LogEvent::Unknown(_) => "Unknown",
         };
         *counts.entry(name).or_insert(0) += 1;

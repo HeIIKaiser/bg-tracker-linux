@@ -754,9 +754,11 @@ fn process_and_dispatch(
     hsreplay_client: Arc<HSReplayClient>,
     pending_game_id: &mut Option<String>,
 ) {
+    use battlegrounds_tracker::services::log_parser::PlayerEvent;
+
     // Capture original event data we need before controller consumes it
     let hero_choices = match &event {
-        LogEvent::HeroChoicesAvailable { choices } => Some(choices.clone()),
+        LogEvent::Player(PlayerEvent::HeroChoicesAvailable { choices }) => Some(choices.clone()),
         _ => None,
     };
 

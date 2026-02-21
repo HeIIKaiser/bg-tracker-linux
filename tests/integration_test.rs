@@ -3,7 +3,9 @@
 //! Uses a sanitized Power.log sample from a real Battlegrounds game.
 
 use battlegrounds_tracker::core::game_tag::GameTag;
-use battlegrounds_tracker::services::log_parser::{LogEvent, LogParser};
+use battlegrounds_tracker::services::log_parser::{
+    BlockEvent, EntityEvent, LifecycleEvent, LogEvent, LogParser, PlayerEvent,
+};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 
@@ -42,7 +44,7 @@ fn test_create_game_detected() {
 
     let create_game_count = events
         .iter()
-        .filter(|e| matches!(e, LogEvent::CreateGame { .. }))
+        .filter(|e| matches!(e, LogEvent::Lifecycle(LifecycleEvent::CreateGame { .. })))
         .count();
 
     assert!(
@@ -58,7 +60,7 @@ fn test_game_entity_detected() {
 
     let game_entity_count = events
         .iter()
-        .filter(|e| matches!(e, LogEvent::GameEntity { .. }))
+        .filter(|e| matches!(e, LogEvent::Lifecycle(LifecycleEvent::GameEntity { .. })))
         .count();
 
     assert!(
@@ -74,7 +76,7 @@ fn test_player_entities_detected() {
 
     let player_count = events
         .iter()
-        .filter(|e| matches!(e, LogEvent::Player { .. }))
+        .filter(|e| matches!(e, LogEvent::Player(PlayerEvent::Player { .. })))
         .count();
 
     assert!(
@@ -90,7 +92,7 @@ fn test_full_entity_detected() {
 
     let full_entity_count = events
         .iter()
-        .filter(|e| matches!(e, LogEvent::FullEntity { .. }))
+        .filter(|e| matches!(e, LogEvent::Entity(EntityEvent::Full { .. })))
         .count();
 
     assert!(
@@ -106,7 +108,7 @@ fn test_tag_change_detected() {
 
     let tag_change_count = events
         .iter()
-        .filter(|e| matches!(e, LogEvent::TagChange { .. }))
+        .filter(|e| matches!(e, LogEvent::Entity(EntityEvent::TagChange { .. })))
         .count();
 
     assert!(
@@ -127,10 +129,10 @@ fn test_step_begin_mulligan_detected() {
         .filter(|e| {
             matches!(
                 e,
-                LogEvent::TagChange {
+                LogEvent::Entity(EntityEvent::TagChange {
                     tag: GameTag::Step,
                     ..
-                }
+                })
             )
         })
         .collect();
@@ -143,7 +145,12 @@ fn test_step_begin_mulligan_detected() {
     // Verify we see the step transitions (entity 1 is GameEntity)
     let game_entity_step_changes: Vec<_> = step_changes
         .iter()
-        .filter(|e| matches!(e, LogEvent::TagChange { entity_id: 1, .. }))
+        .filter(|e| {
+            matches!(
+                e,
+                LogEvent::Entity(EntityEvent::TagChange { entity_id: 1, .. })
+            )
+        })
         .collect();
 
     assert!(
@@ -159,12 +166,12 @@ fn test_block_start_and_end_detected() {
 
     let block_start_count = events
         .iter()
-        .filter(|e| matches!(e, LogEvent::BlockStart { .. }))
+        .filter(|e| matches!(e, LogEvent::Block(BlockEvent::Start { .. })))
         .count();
 
     let block_end_count = events
         .iter()
-        .filter(|e| matches!(e, LogEvent::BlockEnd))
+        .filter(|e| matches!(e, LogEvent::Block(BlockEvent::End)))
         .count();
 
     assert!(
@@ -197,10 +204,10 @@ fn test_player_tech_level_detected() {
         .filter(|e| {
             matches!(
                 e,
-                LogEvent::TagChange {
+                LogEvent::Entity(EntityEvent::TagChange {
                     tag: GameTag::PlayerTechLevel,
                     ..
-                }
+                })
             )
         })
         .collect();
@@ -218,9 +225,9 @@ fn test_battlegrounds_specific_content_detected() {
     // Check for BG-specific content that confirms this is a Battlegrounds game
     // Look for TB_BaconShop card IDs which are unique to BG mode
     let has_bg_full_entities = events.iter().any(|e| {
-        if let LogEvent::FullEntity {
+        if let LogEvent::Entity(EntityEvent::Full {
             card_id: Some(id), ..
-        } = e
+        }) = e
         {
             id.contains("Bacon") || id.starts_with("TB_BaconShop") || id.starts_with("BG")
         } else {
@@ -232,10 +239,10 @@ fn test_battlegrounds_specific_content_detected() {
     let has_bacon_dummy = events.iter().any(|e| {
         matches!(
             e,
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 tag: GameTag::BaconDummy,
                 ..
-            }
+            })
         )
     });
 
@@ -252,7 +259,7 @@ fn test_event_order_is_logical() {
     // CREATE_GAME should be one of the first events
     let create_game_idx = events
         .iter()
-        .position(|e| matches!(e, LogEvent::CreateGame { .. }));
+        .position(|e| matches!(e, LogEvent::Lifecycle(LifecycleEvent::CreateGame { .. })));
 
     assert!(create_game_idx.is_some(), "Should have CREATE_GAME event");
 
@@ -309,15 +316,16 @@ fn test_summary_of_parsed_events() {
 
     for event in &events {
         match event {
-            LogEvent::CreateGame { .. } => create_game += 1,
-            LogEvent::GameEntity { .. } => game_entity += 1,
-            LogEvent::Player { .. } => player += 1,
-            LogEvent::FullEntity { .. } => full_entity += 1,
-            LogEvent::ShowEntity { .. } => show_entity += 1,
-            LogEvent::TagChange { .. } => tag_change += 1,
-            LogEvent::BlockStart { .. } => block_start += 1,
-            LogEvent::BlockEnd => block_end += 1,
-            LogEvent::HeroChoicesAvailable { .. } | LogEvent::HeroSelected { .. } => {
+            LogEvent::Lifecycle(LifecycleEvent::CreateGame { .. }) => create_game += 1,
+            LogEvent::Lifecycle(LifecycleEvent::GameEntity { .. }) => game_entity += 1,
+            LogEvent::Player(PlayerEvent::Player { .. }) => player += 1,
+            LogEvent::Entity(EntityEvent::Full { .. }) => full_entity += 1,
+            LogEvent::Entity(EntityEvent::Show { .. }) => show_entity += 1,
+            LogEvent::Entity(EntityEvent::TagChange { .. }) => tag_change += 1,
+            LogEvent::Block(BlockEvent::Start { .. }) => block_start += 1,
+            LogEvent::Block(BlockEvent::End) => block_end += 1,
+            LogEvent::Player(PlayerEvent::HeroChoicesAvailable { .. })
+            | LogEvent::Player(PlayerEvent::HeroSelected { .. }) => {
                 // Hero events - counted separately in hero-specific tests
             }
             LogEvent::Unknown(_) => unknown += 1,
@@ -350,7 +358,7 @@ fn test_hero_choices_available_detected() {
     let hero_choices_events: Vec<_> = events
         .iter()
         .filter_map(|e| {
-            if let LogEvent::HeroChoicesAvailable { choices } = e {
+            if let LogEvent::Player(PlayerEvent::HeroChoicesAvailable { choices }) = e {
                 Some(choices)
             } else {
                 None
@@ -402,7 +410,7 @@ fn test_hero_selected_detected() {
     let hero_selected_events: Vec<_> = events
         .iter()
         .filter_map(|e| {
-            if let LogEvent::HeroSelected { entity_id, card_id } = e {
+            if let LogEvent::Player(PlayerEvent::HeroSelected { entity_id, card_id }) = e {
                 Some((entity_id, card_id))
             } else {
                 None
@@ -435,7 +443,7 @@ fn test_hero_selection_matches_offered_choice() {
 
     // Find the hero choices
     let choices = events.iter().find_map(|e| {
-        if let LogEvent::HeroChoicesAvailable { choices } = e {
+        if let LogEvent::Player(PlayerEvent::HeroChoicesAvailable { choices }) = e {
             Some(choices.clone())
         } else {
             None
@@ -444,7 +452,7 @@ fn test_hero_selection_matches_offered_choice() {
 
     // Find the selection
     let selection = events.iter().find_map(|e| {
-        if let LogEvent::HeroSelected { entity_id, card_id } = e {
+        if let LogEvent::Player(PlayerEvent::HeroSelected { entity_id, card_id }) = e {
             Some((*entity_id, card_id.clone()))
         } else {
             None

@@ -34,21 +34,31 @@ pub struct HeroChoice {
     pub name: String,
 }
 
-/// Events parsed from Power.log.
+/// Lifecycle events - game creation and initialization.
 #[derive(Debug, Clone, PartialEq)]
-pub enum LogEvent {
+pub enum LifecycleEvent {
     /// A new game has started.
     CreateGame { game_entity_id: EntityId },
 
+    /// Game entity tag (at game start).
+    GameEntity {
+        entity_id: EntityId,
+        tags: Vec<(GameTag, i32)>,
+    },
+}
+
+/// Entity events - creation, revelation, and tag changes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EntityEvent {
     /// A new entity has been created.
-    FullEntity {
+    Full {
         entity_id: EntityId,
         card_id: Option<String>,
         tags: Vec<(GameTag, i32)>,
     },
 
     /// An entity has been revealed/shown.
-    ShowEntity {
+    Show {
         entity_id: EntityId,
         card_id: String,
         tags: Vec<(GameTag, i32)>,
@@ -60,16 +70,11 @@ pub enum LogEvent {
         tag: GameTag,
         value: i32,
     },
+}
 
-    /// A block of actions has started.
-    BlockStart {
-        block_type: String,
-        entity_id: EntityId,
-    },
-
-    /// A block of actions has ended.
-    BlockEnd,
-
+/// Player events - player creation and hero selection.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlayerEvent {
     /// A player entity has been created.
     Player {
         entity_id: EntityId,
@@ -79,12 +84,6 @@ pub enum LogEvent {
         account_hi: Option<u64>,
         /// Blizzard account lo part (for HSReplay API)
         account_lo: Option<u64>,
-    },
-
-    /// Game entity tag (at game start).
-    GameEntity {
-        entity_id: EntityId,
-        tags: Vec<(GameTag, i32)>,
     },
 
     /// Hero choices are available (hero selection phase started).
@@ -100,6 +99,35 @@ pub enum LogEvent {
         /// Card ID of the selected hero
         card_id: String,
     },
+}
+
+/// Block events - action block boundaries.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BlockEvent {
+    /// A block of actions has started.
+    Start {
+        block_type: String,
+        entity_id: EntityId,
+    },
+
+    /// A block of actions has ended.
+    End,
+}
+
+/// Events parsed from Power.log.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LogEvent {
+    /// Lifecycle events (game creation, initialization).
+    Lifecycle(LifecycleEvent),
+
+    /// Entity events (creation, revelation, tag changes).
+    Entity(EntityEvent),
+
+    /// Player events (player creation, hero selection).
+    Player(PlayerEvent),
+
+    /// Block events (action boundaries).
+    Block(BlockEvent),
 
     /// Line couldn't be parsed (stored for debugging).
     Unknown(String),
@@ -244,17 +272,17 @@ impl LogParser {
                 // so take() will always return Some
                 let entity = self.current_entity.take().expect("current_entity was Some");
                 let event = if entity.is_show_entity {
-                    LogEvent::ShowEntity {
+                    LogEvent::Entity(EntityEvent::Show {
                         entity_id: entity.entity_id,
                         card_id: entity.card_id.unwrap_or_default(),
                         tags: entity.tags,
-                    }
+                    })
                 } else {
-                    LogEvent::FullEntity {
+                    LogEvent::Entity(EntityEvent::Full {
                         entity_id: entity.entity_id,
                         card_id: entity.card_id,
                         tags: entity.tags,
-                    }
+                    })
                 };
 
                 // Also parse the current line
@@ -321,11 +349,11 @@ impl LogParser {
             let value = Self::parse_value(value_str);
             let tag = GameTag::from_name(tag_name);
 
-            return Some(LogEvent::TagChange {
+            return Some(LogEvent::Entity(EntityEvent::TagChange {
                 entity_id,
                 tag,
                 value,
-            });
+            }));
         }
 
         // FULL_ENTITY
@@ -366,29 +394,29 @@ impl LogParser {
                 .and_then(|m| m.as_str().parse().ok())
                 .unwrap_or(0);
 
-            return Some(LogEvent::BlockStart {
+            return Some(LogEvent::Block(BlockEvent::Start {
                 block_type,
                 entity_id,
-            });
+            }));
         }
 
         // BLOCK_END
         if BLOCK_END_RE.is_match(content) {
-            return Some(LogEvent::BlockEnd);
+            return Some(LogEvent::Block(BlockEvent::End));
         }
 
         // CREATE_GAME
         if CREATE_GAME_RE.is_match(content) {
-            return Some(LogEvent::CreateGame { game_entity_id: 1 });
+            return Some(LogEvent::Lifecycle(LifecycleEvent::CreateGame { game_entity_id: 1 }));
         }
 
         // GameEntity
         if let Some(caps) = GAME_ENTITY_RE.captures(content) {
             let entity_id: EntityId = caps.get(1)?.as_str().parse().ok()?;
-            return Some(LogEvent::GameEntity {
+            return Some(LogEvent::Lifecycle(LifecycleEvent::GameEntity {
                 entity_id,
                 tags: Vec::new(),
-            });
+            }));
         }
 
         // Player
@@ -397,13 +425,13 @@ impl LogParser {
             let player_id: i32 = caps.get(2)?.as_str().parse().ok()?;
             let account_hi: Option<u64> = caps.get(3).and_then(|m| m.as_str().parse().ok());
             let account_lo: Option<u64> = caps.get(4).and_then(|m| m.as_str().parse().ok());
-            return Some(LogEvent::Player {
+            return Some(LogEvent::Player(PlayerEvent::Player {
                 entity_id,
                 player_id,
                 name: String::new(), // Name is usually in a separate field
                 account_hi,
                 account_lo,
-            });
+            }));
         }
 
         None
@@ -464,7 +492,7 @@ impl LogParser {
             if let Some(choices) = self.pending_hero_choices.take()
                 && !choices.is_empty()
             {
-                return Some(LogEvent::HeroChoicesAvailable { choices });
+                return Some(LogEvent::Player(PlayerEvent::HeroChoicesAvailable { choices }));
             }
             return None;
         }
@@ -530,7 +558,7 @@ impl LogParser {
             let entity_id: EntityId = caps.get(2)?.as_str().parse().ok()?;
             let card_id = caps.get(3)?.as_str().to_string();
 
-            return Some(LogEvent::HeroSelected { entity_id, card_id });
+            return Some(LogEvent::Player(PlayerEvent::HeroSelected { entity_id, card_id }));
         }
 
         None
@@ -549,11 +577,11 @@ mod tests {
         let event = parser.parse_line(line);
         assert!(matches!(
             event,
-            Some(LogEvent::TagChange {
+            Some(LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 2,
                 tag: GameTag::Zone,
                 value: 2, // HAND = 2
-            })
+            }))
         ));
     }
 
@@ -565,11 +593,11 @@ mod tests {
         let event = parser.parse_line(line);
         assert!(matches!(
             event,
-            Some(LogEvent::TagChange {
+            Some(LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 1,
                 tag: GameTag::Step,
                 value: 5,
-            })
+            }))
         ));
     }
 
@@ -579,7 +607,7 @@ mod tests {
         let line = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() - CREATE_GAME";
 
         let event = parser.parse_line(line);
-        assert!(matches!(event, Some(LogEvent::CreateGame { .. })));
+        assert!(matches!(event, Some(LogEvent::Lifecycle(LifecycleEvent::CreateGame { .. }))));
     }
 
     #[test]
@@ -590,10 +618,10 @@ mod tests {
         let event = parser.parse_line(line);
         assert!(matches!(
             event,
-            Some(LogEvent::BlockStart {
+            Some(LogEvent::Block(BlockEvent::Start {
                 block_type,
                 entity_id: 3,
-            }) if block_type == "TRIGGER"
+            })) if block_type == "TRIGGER"
         ));
     }
 
@@ -603,7 +631,7 @@ mod tests {
         let line = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() -     BLOCK_END";
 
         let event = parser.parse_line(line);
-        assert!(matches!(event, Some(LogEvent::BlockEnd)));
+        assert!(matches!(event, Some(LogEvent::Block(BlockEvent::End))));
     }
 
     #[test]
@@ -642,11 +670,11 @@ mod game_entity_tests {
         let event = parser.parse_line(line);
 
         match event {
-            Some(LogEvent::TagChange {
+            Some(LogEvent::Entity(EntityEvent::TagChange {
                 entity_id,
                 tag,
                 value: _,
-            }) => {
+            })) => {
                 assert_eq!(entity_id, 1, "GameEntity should map to entity_id 1");
                 assert_eq!(tag, GameTag::Step);
             }
@@ -662,11 +690,11 @@ mod game_entity_tests {
         let event = parser.parse_line(line);
 
         match event {
-            Some(LogEvent::TagChange {
+            Some(LogEvent::Entity(EntityEvent::TagChange {
                 entity_id,
                 tag,
                 value,
-            }) => {
+            })) => {
                 assert_eq!(entity_id, 1, "GameEntity should map to entity_id 1");
                 assert_eq!(tag, GameTag::BoardVisualState);
                 assert_eq!(value, 2);
@@ -709,11 +737,11 @@ mod multi_line_entity_tests {
 
         // Should emit the FULL_ENTITY event
         match result4 {
-            Some(LogEvent::FullEntity {
+            Some(LogEvent::Entity(EntityEvent::Full {
                 entity_id,
                 card_id,
                 tags,
-            }) => {
+            })) => {
                 assert_eq!(entity_id, 42);
                 assert_eq!(card_id, Some("TB_BaconShop_HERO_01".to_string()));
                 assert_eq!(tags.len(), 2);
@@ -739,11 +767,11 @@ mod multi_line_entity_tests {
         let result2 = parser.parse_line(line_end);
 
         match result2 {
-            Some(LogEvent::FullEntity {
+            Some(LogEvent::Entity(EntityEvent::Full {
                 entity_id,
                 card_id,
                 tags,
-            }) => {
+            })) => {
                 assert_eq!(entity_id, 99);
                 assert!(card_id.is_none());
                 assert!(tags.is_empty());
@@ -776,11 +804,11 @@ mod multi_line_entity_tests {
         let result4 = parser.parse_line(line_end);
 
         match result4 {
-            Some(LogEvent::ShowEntity {
+            Some(LogEvent::Entity(EntityEvent::Show {
                 entity_id,
                 card_id,
                 tags,
-            }) => {
+            })) => {
                 assert_eq!(entity_id, 123);
                 assert_eq!(card_id, "CS2_092");
                 assert_eq!(tags.len(), 2);
@@ -891,7 +919,7 @@ mod game_entity_block_tests {
 
         let event = parser.parse_line(line);
         match event {
-            Some(LogEvent::GameEntity { entity_id, tags }) => {
+            Some(LogEvent::Lifecycle(LifecycleEvent::GameEntity { entity_id, tags })) => {
                 assert_eq!(entity_id, 1);
                 assert!(tags.is_empty());
             }
@@ -906,13 +934,13 @@ mod game_entity_block_tests {
 
         let event = parser.parse_line(line);
         match event {
-            Some(LogEvent::Player {
+            Some(LogEvent::Player(PlayerEvent::Player {
                 entity_id,
                 player_id,
                 name,
                 account_hi,
                 account_lo,
-            }) => {
+            })) => {
                 assert_eq!(entity_id, 2);
                 assert_eq!(player_id, 1);
                 assert!(name.is_empty()); // Name is not in the log line
@@ -932,13 +960,13 @@ mod game_entity_block_tests {
 
         let event = parser.parse_line(line);
         match event {
-            Some(LogEvent::Player {
+            Some(LogEvent::Player(PlayerEvent::Player {
                 entity_id,
                 player_id,
                 name,
                 account_hi,
                 account_lo,
-            }) => {
+            })) => {
                 assert_eq!(entity_id, 3);
                 assert_eq!(player_id, 2);
                 assert!(name.is_empty());
@@ -961,10 +989,10 @@ mod block_start_tests {
 
         let event = parser.parse_line(line);
         match event {
-            Some(LogEvent::BlockStart {
+            Some(LogEvent::Block(BlockEvent::Start {
                 block_type,
                 entity_id,
-            }) => {
+            })) => {
                 assert_eq!(block_type, "ATTACK");
                 assert_eq!(entity_id, 42);
             }
@@ -1044,7 +1072,7 @@ mod hero_choice_tests {
         let event = parser.parse_line(flush_line);
 
         match event {
-            Some(LogEvent::HeroChoicesAvailable { choices }) => {
+            Some(LogEvent::Player(PlayerEvent::HeroChoicesAvailable { choices })) => {
                 assert_eq!(choices.len(), 4);
                 assert_eq!(choices[0].name, "Captain Hooktusk");
                 assert_eq!(choices[1].name, "Sindragosa");
@@ -1063,7 +1091,7 @@ mod hero_choice_tests {
         let event = parser.parse_line(line);
 
         match event {
-            Some(LogEvent::HeroSelected { entity_id, card_id }) => {
+            Some(LogEvent::Player(PlayerEvent::HeroSelected { entity_id, card_id })) => {
                 assert_eq!(entity_id, 83);
                 assert_eq!(card_id, "BG24_HERO_204_SKIN_C");
             }

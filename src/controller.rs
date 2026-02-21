@@ -26,7 +26,9 @@ use tracing::{debug, info, warn};
 use crate::core::entity::EntityId;
 use crate::core::game_state::{BgPhase, BgPlayer, GameState};
 use crate::core::game_tag::GameTag;
-use crate::services::log_parser::{HeroChoice, LogEvent};
+use crate::services::log_parser::{
+    BlockEvent, EntityEvent, HeroChoice, LifecycleEvent, LogEvent, PlayerEvent,
+};
 
 /// UI-neutral state changes emitted by the game controller.
 ///
@@ -192,46 +194,52 @@ impl GameController {
         F: Fn(&str) -> Option<String>,
     {
         match event {
-            LogEvent::CreateGame { game_entity_id } => self.handle_create_game(game_entity_id),
+            // Lifecycle events
+            LogEvent::Lifecycle(LifecycleEvent::CreateGame { game_entity_id }) => {
+                self.handle_create_game(game_entity_id)
+            }
+            LogEvent::Lifecycle(LifecycleEvent::GameEntity { entity_id, tags }) => {
+                self.handle_game_entity(entity_id, tags)
+            }
 
-            LogEvent::TagChange {
+            // Entity events
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id,
                 tag,
                 value,
-            } => self.handle_tag_change(entity_id, tag, value, hero_name_resolver),
+            }) => self.handle_tag_change(entity_id, tag, value, hero_name_resolver),
 
-            LogEvent::FullEntity {
+            LogEvent::Entity(EntityEvent::Full {
                 entity_id,
                 card_id,
                 tags,
-            } => self.handle_full_entity(entity_id, card_id, tags, hero_name_resolver),
+            }) => self.handle_full_entity(entity_id, card_id, tags, hero_name_resolver),
 
-            LogEvent::ShowEntity {
+            LogEvent::Entity(EntityEvent::Show {
                 entity_id,
                 card_id,
                 tags,
-            } => self.handle_show_entity(entity_id, card_id, tags),
+            }) => self.handle_show_entity(entity_id, card_id, tags),
 
-            LogEvent::Player {
+            // Player events
+            LogEvent::Player(PlayerEvent::Player {
                 entity_id,
                 player_id,
                 name,
                 account_hi,
                 account_lo,
-            } => self.handle_player(entity_id, player_id, name, account_hi, account_lo),
+            }) => self.handle_player(entity_id, player_id, name, account_hi, account_lo),
 
-            LogEvent::GameEntity { entity_id, tags } => self.handle_game_entity(entity_id, tags),
-
-            LogEvent::HeroChoicesAvailable { choices } => {
+            LogEvent::Player(PlayerEvent::HeroChoicesAvailable { choices }) => {
                 self.handle_hero_choices_available(choices)
             }
 
-            LogEvent::HeroSelected { entity_id, card_id } => {
+            LogEvent::Player(PlayerEvent::HeroSelected { entity_id, card_id }) => {
                 self.handle_hero_selected(entity_id, card_id)
             }
 
-            LogEvent::BlockStart { .. } | LogEvent::BlockEnd => {
-                // Block events are reserved for future use
+            // Block events (reserved for future use)
+            LogEvent::Block(BlockEvent::Start { .. }) | LogEvent::Block(BlockEvent::End) => {
                 vec![]
             }
 
@@ -1018,7 +1026,7 @@ mod tests {
         let mut controller = GameController::new(false);
 
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::CreateGame { game_entity_id: 1 },
+            LogEvent::Lifecycle(LifecycleEvent::CreateGame { game_entity_id: 1 }),
             None,
         );
 
@@ -1032,7 +1040,7 @@ mod tests {
         let mut controller = GameController::new(true);
 
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::CreateGame { game_entity_id: 1 },
+            LogEvent::Lifecycle(LifecycleEvent::CreateGame { game_entity_id: 1 }),
             None,
         );
 
@@ -1046,11 +1054,11 @@ mod tests {
 
         // Step=1 (BEGIN_MULLIGAN) triggers hero selection
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 1,
                 tag: GameTag::Step,
                 value: 1,
-            },
+            }),
             None,
         );
 
@@ -1071,11 +1079,11 @@ mod tests {
 
         // BoardVisualState=1 transitions to recruit
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 1,
                 tag: GameTag::BoardVisualState,
                 value: 1,
-            },
+            }),
             None,
         );
 
@@ -1093,11 +1101,11 @@ mod tests {
         controller.state_mut().set_next_opponent_id(5);
 
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 1,
                 tag: GameTag::BoardVisualState,
                 value: 2,
-            },
+            }),
             None,
         );
 
@@ -1118,11 +1126,11 @@ mod tests {
         controller.state_mut().set_bg_turn(1);
 
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 1,
                 tag: GameTag::BoardVisualState,
                 value: 1,
-            },
+            }),
             None,
         );
 
@@ -1153,22 +1161,22 @@ mod tests {
 
         // First give them a leaderboard position (so we can report placement)
         controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 100,
                 tag: GameTag::PlayerLeaderboardPlace,
                 value: 6,
-            },
+            }),
             None,
         );
 
         // Eliminate local player by dealing lethal damage (DAMAGE tag >= health)
         // In BG, starting health is typically 40, so damage of 40+ kills them
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 100, // hero entity
                 tag: GameTag::Damage,
                 value: 45, // More than starting health
-            },
+            }),
             None,
         );
 
@@ -1222,11 +1230,11 @@ mod tests {
 
         // Set leaderboard position to 1 (winner) - should trigger game end now
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 100,
                 tag: GameTag::PlayerLeaderboardPlace,
                 value: 1,
-            },
+            }),
             None,
         );
 
@@ -1257,11 +1265,11 @@ mod tests {
         controller.state_mut().add_player(player);
 
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 100,
                 tag: GameTag::PlayerLeaderboardPlace,
                 value: 5,
-            },
+            }),
             None,
         );
 
@@ -1328,11 +1336,11 @@ mod tests {
 
         // Set local player to 1st place - should NOT trigger game end
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 100,
                 tag: GameTag::PlayerLeaderboardPlace,
                 value: 1,
-            },
+            }),
             None,
         );
 
@@ -1353,11 +1361,11 @@ mod tests {
 
         // BoardVisualState=1 during GameOver should recover
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 1,
                 tag: GameTag::BoardVisualState,
                 value: 1,
-            },
+            }),
             None,
         );
 
@@ -1379,13 +1387,13 @@ mod tests {
         let mut controller = GameController::new(false);
 
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::Player {
+            LogEvent::Player(PlayerEvent::Player {
                 entity_id: 2,
                 player_id: 1,
                 name: "TestPlayer".to_string(),
                 account_hi: Some(12345),
                 account_lo: Some(67890),
-            },
+            }),
             None,
         );
 
@@ -1415,9 +1423,9 @@ mod tests {
         }];
 
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::HeroChoicesAvailable {
+            LogEvent::Player(PlayerEvent::HeroChoicesAvailable {
                 choices: choices.clone(),
-            },
+            }),
             None,
         );
 
@@ -1444,10 +1452,10 @@ mod tests {
         controller.state_mut().set_local_player_id(2);
 
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::HeroSelected {
+            LogEvent::Player(PlayerEvent::HeroSelected {
                 entity_id: 100,
                 card_id: "TB_BaconShop_HERO_01".to_string(),
-            },
+            }),
             None,
         );
 
@@ -1468,10 +1476,10 @@ mod tests {
         controller.state_mut().set_phase(BgPhase::Recruit);
 
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::HeroSelected {
+            LogEvent::Player(PlayerEvent::HeroSelected {
                 entity_id: 100,
                 card_id: "TB_BaconShop_HERO_01".to_string(),
-            },
+            }),
             None,
         );
 
@@ -1497,11 +1505,11 @@ mod tests {
 
         // Process leaderboard event which creates opponent
         let _changes = controller.process_event(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 100,
                 tag: GameTag::PlayerLeaderboardPlace,
                 value: 2,
-            },
+            }),
             Some(&resolver),
         );
 
@@ -1533,11 +1541,11 @@ mod tests {
 
         // PLAYSTATE=5 (LOST) on entity_id=2 (the Player entity)
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 2, // Player entity, not hero entity
                 tag: GameTag::PlayState,
                 value: 5, // LOST
-            },
+            }),
             None,
         );
 
@@ -1574,11 +1582,11 @@ mod tests {
 
         // PLAYSTATE=4 (WON)
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 2,
                 tag: GameTag::PlayState,
                 value: 4, // WON
-            },
+            }),
             None,
         );
 
@@ -1610,11 +1618,11 @@ mod tests {
 
         // PLAYSTATE=1 (PLAYING) should not end game
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 2,
                 tag: GameTag::PlayState,
                 value: 1, // PLAYING
-            },
+            }),
             None,
         );
 
@@ -1655,11 +1663,11 @@ mod tests {
 
         // Opponent's PLAYSTATE=5 (LOST) should NOT end OUR game
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 3, // Opponent's entity
                 tag: GameTag::PlayState,
                 value: 5, // LOST
-            },
+            }),
             None,
         );
 
@@ -1690,11 +1698,11 @@ mod tests {
 
         // Even LOST during catchup should not emit GameEnded
         let changes = controller.process_event::<fn(&str) -> Option<String>>(
-            LogEvent::TagChange {
+            LogEvent::Entity(EntityEvent::TagChange {
                 entity_id: 2,
                 tag: GameTag::PlayState,
                 value: 5, // LOST
-            },
+            }),
             None,
         );
 
