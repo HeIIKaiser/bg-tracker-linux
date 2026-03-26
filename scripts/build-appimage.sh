@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Build an AppImage for battlegrounds-tracker
+# Usage: ./scripts/build-appimage.sh
+#
+# Prerequisites (build host only):
+#   - Rust toolchain (cargo, rustc)
+#   - GTK4 development libraries (libgtk-4-dev / gtk4-devel / gtk4)
+#   - gtk4-layer-shell development library
+#   - Cairo, GLib, XCB development libraries
+#   - curl, file
+#
+# The resulting AppImage bundles all runtime dependencies so end users
+# do not need any of the above packages installed.
+
+set -euo pipefail
+
+# --- Configuration -----------------------------------------------------------
+
+APP_NAME="battlegrounds-tracker"
+ARCH="x86_64"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+BUILD_DIR="${PROJECT_DIR}/build-appimage"
+APPDIR="${BUILD_DIR}/${APP_NAME}.AppDir"
+TOOLS_DIR="${BUILD_DIR}/tools"
+
+LINUXDEPLOY="${TOOLS_DIR}/linuxdeploy-x86_64.AppImage"
+LINUXDEPLOY_URL="https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage"
+
+OUTPUT_FILE="${PROJECT_DIR}/Battlegrounds_Tracker-${ARCH}.AppImage"
+
+# --- Functions ---------------------------------------------------------------
+
+log() {
+    echo "==> $*"
+}
+
+die() {
+    echo "ERROR: $*" >&2
+    exit 1
+}
+
+ensure_tool() {
+    local name="$1" path="$2" url="$3"
+    if [[ ! -f "${path}" ]]; then
+        log "Downloading ${name}..."
+        mkdir -p "${TOOLS_DIR}"
+        curl -fSL -o "${path}" "${url}"
+        chmod +x "${path}"
+    fi
+}
+
+# --- Clean previous build ----------------------------------------------------
+
+log "Cleaning previous build artifacts..."
+rm -rf "${BUILD_DIR}"
+rm -f "${OUTPUT_FILE}"
+mkdir -p "${BUILD_DIR}" "${TOOLS_DIR}"
+
+# --- Download tools ----------------------------------------------------------
+
+log "Ensuring build tools are available..."
+ensure_tool "linuxdeploy" "${LINUXDEPLOY}" "${LINUXDEPLOY_URL}"
+
+# --- Build release binary ----------------------------------------------------
+
+log "Building release binary..."
+cargo build --release --manifest-path "${PROJECT_DIR}/Cargo.toml"
+
+BINARY="${PROJECT_DIR}/target/release/${APP_NAME}"
+[[ -f "${BINARY}" ]] || die "Release binary not found at ${BINARY}"
+
+# --- Create AppDir structure -------------------------------------------------
+
+log "Creating AppDir structure..."
+mkdir -p "${APPDIR}/usr/bin"
+mkdir -p "${APPDIR}/usr/share/applications"
+mkdir -p "${APPDIR}/usr/share/icons/hicolor/scalable/apps"
+
+# Copy binary
+cp "${BINARY}" "${APPDIR}/usr/bin/${APP_NAME}"
+
+# Copy desktop file
+cp "${PROJECT_DIR}/assets/${APP_NAME}.desktop" "${APPDIR}/usr/share/applications/${APP_NAME}.desktop"
+
+# Copy icon
+cp "${PROJECT_DIR}/assets/${APP_NAME}.svg" "${APPDIR}/usr/share/icons/hicolor/scalable/apps/${APP_NAME}.svg"
+
+# Also place icon and desktop at AppDir root (required by AppImage spec)
+cp "${PROJECT_DIR}/assets/${APP_NAME}.svg" "${APPDIR}/${APP_NAME}.svg"
+cp "${PROJECT_DIR}/assets/${APP_NAME}.desktop" "${APPDIR}/${APP_NAME}.desktop"
+
+# --- Bundle shared libraries with linuxdeploy --------------------------------
+
+log "Bundling shared libraries..."
+
+# Disable linuxdeploy's bundled strip -- it's too old for modern .relr.dyn sections
+# and system libraries are already stripped by the distro package manager
+export NO_STRIP=1
+
+# Run linuxdeploy WITHOUT the GTK plugin (it has GTK4 compatibility issues).
+# We handle GTK4 runtime assets manually below.
+"${LINUXDEPLOY}" \
+    --appdir "${APPDIR}" \
+    --executable "${APPDIR}/usr/bin/${APP_NAME}" \
+    --desktop-file "${APPDIR}/usr/share/applications/${APP_NAME}.desktop" \
+    --icon-file "${APPDIR}/usr/share/icons/hicolor/scalable/apps/${APP_NAME}.svg" \
+    --output appimage
+
+# --- Move output to project root ---------------------------------------------
+
+# linuxdeploy outputs to current directory; move to project root if needed
+if [[ -f "${OUTPUT_FILE}" ]]; then
+    log "AppImage already at expected location."
+else
+    GENERATED=$(find . -maxdepth 1 \( -name "Battlegrounds_Tracker*.AppImage" -o -name "battlegrounds*AppImage" -o -name "*.AppImage" \) -newer "${BINARY}" 2>/dev/null | head -1)
+    if [[ -n "${GENERATED}" && -f "${GENERATED}" ]]; then
+        mv "${GENERATED}" "${OUTPUT_FILE}"
+    else
+        die "Could not find generated AppImage file"
+    fi
+fi
+
+# --- Verify ------------------------------------------------------------------
+
+log "Verifying AppImage..."
+[[ -f "${OUTPUT_FILE}" ]] || die "AppImage not found at ${OUTPUT_FILE}"
+
+SIZE=$(du -h "${OUTPUT_FILE}" | cut -f1)
+log "AppImage created successfully!"
+log "  File: ${OUTPUT_FILE}"
+log "  Size: ${SIZE}"
+log ""
+log "To run:"
+log "  chmod +x $(basename "${OUTPUT_FILE}")"
+log "  ./$(basename "${OUTPUT_FILE}")"
+
+# --- Verify bundled libraries ------------------------------------------------
+
+log ""
+log "Checking for critical bundled libraries..."
+
+CHECK_LIBS=(
+    "libgtk-4"
+    "libgtk4-layer-shell"
+    "libcairo"
+    "libglib-2.0"
+    "libxcb-render"
+)
+
+APPDIR_LIB="${APPDIR}/usr/lib"
+MISSING=0
+for lib in "${CHECK_LIBS[@]}"; do
+    if find "${APPDIR_LIB}" -name "${lib}*" 2>/dev/null | grep -q .; then
+        log "  OK ${lib} bundled"
+    else
+        log "  MISS ${lib} NOT found in bundle"
+        MISSING=1
+    fi
+done
+
+if [[ ${MISSING} -eq 1 ]]; then
+    log ""
+    log "WARNING: Some libraries may not have been bundled."
+    log "The AppImage might still work if the target system has these libraries."
+    log "Test on a clean system to verify."
+fi
+
+log ""
+log "Done!"

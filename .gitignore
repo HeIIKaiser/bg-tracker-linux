@@ -8,3 +8,7 @@ hsreplay_oauth.json
 **/hsreplay_oauth.json
 tier7_trial.json
 **/tier7_trial.json
+
+# AppImage build artifacts
+/build-appimage/
+*.AppImage
