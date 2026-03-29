@@ -49,12 +49,15 @@ use std::sync::RwLock;
 
 fn main() -> glib::ExitCode {
     // Initialize logging to both stdout and file
-    let logs_dir = std::path::Path::new("logs");
+    // Use ~/bglnx-tracker/logs/ so the log path is predictable regardless of CWD (e.g. AppImage)
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home".into());
+    let logs_dir = PathBuf::from(home).join("bglnx-tracker").join("logs");
     if !logs_dir.exists() {
-        let _ = std::fs::create_dir_all(logs_dir);
+        let _ = std::fs::create_dir_all(&logs_dir);
     }
 
-    let log_file = File::create("logs/tracker.log").expect("Failed to create log file");
+    let log_file =
+        File::create(logs_dir.join("tracker.log")).expect("Failed to create log file");
 
     // Create a layer for stdout
     let stdout_layer = tracing_subscriber::fmt::layer()

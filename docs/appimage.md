@@ -72,6 +72,19 @@ If FUSE is not available:
 - The linuxdeploy GTK plugin is NOT used because it has GTK4 compatibility issues on some distros (expects a `gtk-4.0/modules/` directory that doesn't exist on Arch Linux). Libraries are bundled via linuxdeploy's standard dependency resolution instead.
 - GTK4 runtime assets (GSettings schemas, pixbuf loaders, icon themes) are loaded from the host system. This means the target system needs basic GNOME/GTK runtime packages (not development packages).
 
+## File Locations
+
+When running (either as AppImage or native binary), the tracker uses these paths:
+
+| What | Location |
+|------|----------|
+| Tracker logs | `~/bglnx-tracker/logs/tracker.log` |
+| Config | `$XDG_CONFIG_HOME/battlegrounds-tracker/config.json` (default: `~/.config/battlegrounds-tracker/config.json`) |
+| Screenshots | `$TMPDIR/battlegrounds-tracker/` (system temp directory) |
+| Hearthstone Power.log | Auto-discovered from Bottles or Steam/Proton install paths |
+
+All paths resolve via `$HOME` or XDG variables, so the AppImage works correctly regardless of launch directory.
+
 ## Known Limitations
 
 - The AppImage relies on a few host-provided libraries that linuxdeploy blacklists (glibc, libX11, libxcb, libwayland-client, EGL/GL). These are too ABI-sensitive to bundle safely.
