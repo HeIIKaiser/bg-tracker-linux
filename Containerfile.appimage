@@ -65,13 +65,29 @@ RUN curl -fSL -o /usr/local/bin/linuxdeploy \
     https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage \
     && chmod +x /usr/local/bin/linuxdeploy
 
-# Copy project source
+# --- Dependency caching layer ---
+# Copy only Cargo manifests first, build a dummy project to cache all dependencies.
+# This layer is only invalidated when Cargo.toml or Cargo.lock change (new deps),
+# NOT when source code changes -- saving ~90s on incremental builds.
 WORKDIR /build
-COPY . .
+COPY Cargo.toml Cargo.lock ./
 
 # Build release binary with explicit generic x86-64 target
 # This overrides any host-specific RUSTFLAGS
 ENV RUSTFLAGS="-C target-cpu=x86-64"
+
+# Create a dummy src/main.rs so cargo can resolve and compile all dependencies.
+# The build.rs (if any) needs Cargo.toml to exist but the dummy main is enough
+# to pull and compile the entire dependency tree.
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && \
+    cargo build --release 2>&1 || true && \
+    rm -rf src target/release/deps/battlegrounds_tracker* \
+           target/release/battlegrounds-tracker \
+           target/release/.fingerprint/battlegrounds-tracker-*
+
+# --- Source build layer ---
+# Now copy the real source. Only our crate recompiles; deps are cached above.
+COPY . .
 RUN cargo build --release
 
 # Create AppDir structure
