@@ -86,61 +86,178 @@ impl LogWatcher {
         }
     }
 
+    /// Environment variable name for overriding the Hearthstone log path.
+    ///
+    /// Set `HEARTHSTONE_LOG` to the full path of a `Power.log` file or a
+    /// Hearthstone `Logs` directory to bypass auto-discovery entirely.
+    ///
+    /// Examples:
+    /// ```bash
+    /// export HEARTHSTONE_LOG="$HOME/.local/share/Steam/steamapps/compatdata/12345/pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs"
+    /// export HEARTHSTONE_LOG="/path/to/Power.log"
+    /// ```
+    const ENV_HEARTHSTONE_LOG: &'static str = "HEARTHSTONE_LOG";
+
+    /// Suffix appended inside each Steam compatdata prefix to reach the Hearthstone Logs dir.
+    const STEAM_HS_LOGS_SUFFIX: &'static str =
+        "pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs";
+
+    /// Suffix appended inside each Bottles bottle to reach the Hearthstone Logs dir.
+    const BOTTLES_HS_LOGS_SUFFIX: &'static str =
+        "drive_c/Program Files (x86)/Hearthstone/Logs";
+
     /// Returns the default Hearthstone log path for Linux.
     ///
-    /// Searches known installation paths (Bottles, Steam/Proton) for Hearthstone
-    /// log directories and returns the `Power.log` file from the newest session folder.
+    /// Resolution order:
+    /// 1. `HEARTHSTONE_LOG` environment variable (if set)
+    /// 2. Auto-discovery across Bottles and Steam/Proton prefixes
+    /// 3. Fallback to a well-known Steam path
     ///
-    /// Falls back to a static path if no installation is found.
+    /// The auto-discovery scans all Bottles bottles and all Steam compatdata
+    /// directories for Hearthstone log folders, picking the one with the
+    /// most recently modified session folder.
     #[must_use]
     pub fn default_log_path() -> PathBuf {
-        // Try each known base path
-        for base_path in Self::get_logs_base_paths() {
-            if base_path.exists() {
-                debug!("Found Hearthstone Logs directory: {:?}", base_path);
+        // 1. Environment variable override
+        if let Ok(env_path) = std::env::var(Self::ENV_HEARTHSTONE_LOG) {
+            let path = PathBuf::from(&env_path);
+            info!("Using HEARTHSTONE_LOG override: {:?}", path);
 
-                // Look for the newest session folder
-                if let Some(session_folder) = Self::find_newest_log_folder(&base_path) {
-                    let power_log = session_folder.join("Power.log");
-                    info!("Using log file: {:?}", power_log);
+            // If the user pointed at a directory, resolve to Power.log inside it
+            if path.is_dir() {
+                // Check for a session subfolder first
+                if let Some(session) = Self::find_newest_log_folder(&path) {
+                    let power_log = session.join("Power.log");
+                    info!("Resolved to newest session: {:?}", power_log);
                     return power_log;
                 }
-
-                // No session folders found, return base path with Power.log
-                // (file may be created later when game starts)
-                let power_log = base_path.join("Power.log");
-                info!("No session folders found, using base path: {:?}", power_log);
+                let power_log = path.join("Power.log");
+                info!("Resolved to: {:?}", power_log);
                 return power_log;
+            }
+            return path;
+        }
+
+        // 2. Auto-discovery
+        let candidates = Self::discover_logs_directories();
+
+        if candidates.is_empty() {
+            info!("No Hearthstone Logs directories discovered");
+        } else {
+            info!("Discovered {} Hearthstone Logs candidate(s):", candidates.len());
+            for c in &candidates {
+                info!("  - {:?}", c);
             }
         }
 
-        // Fallback to legacy static path
+        // Pick the candidate with the newest session folder
+        let best = candidates
+            .iter()
+            .filter_map(|dir| {
+                Self::find_newest_log_folder(dir).and_then(|session| {
+                    let mtime = fs::metadata(&session).ok()?.modified().ok()?;
+                    Some((dir.clone(), session, mtime))
+                })
+            })
+            .max_by_key(|(_, _, mtime)| *mtime);
+
+        if let Some((base, session, _)) = best {
+            let power_log = session.join("Power.log");
+            info!("Selected best match from {:?}: {:?}", base, power_log);
+            return power_log;
+        }
+
+        // If we found directories but none had session folders yet, use the first one
+        if let Some(first) = candidates.first() {
+            let power_log = first.join("Power.log");
+            info!(
+                "No session folders found yet, using first candidate: {:?}",
+                power_log
+            );
+            return power_log;
+        }
+
+        // 3. Fallback
         let home = std::env::var("HOME").unwrap_or_else(|_| "/home".into());
-        let fallback = PathBuf::from(home)
-            .join(".local/share/Steam/steamapps/compatdata/477160/pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs/Power.log");
+        let fallback = PathBuf::from(home).join(format!(
+            ".local/share/Steam/steamapps/compatdata/477160/{}",
+            Self::STEAM_HS_LOGS_SUFFIX
+        ));
         warn!(
-            "No Hearthstone installation found, using fallback: {:?}",
+            "No Hearthstone installation found. Set {} to override. Fallback: {:?}",
+            Self::ENV_HEARTHSTONE_LOG,
             fallback
         );
         fallback
     }
 
-    /// Returns a list of known Hearthstone Logs directory paths for Linux.
+    /// Discovers all Hearthstone Logs directories across known install methods.
     ///
-    /// Checks in order:
-    /// 1. Bottles (Flatpak) installation
-    /// 2. Steam/Proton installation
+    /// Scans:
+    /// - All Bottles bottles (Flatpak) for Hearthstone installs
+    /// - All Steam/Proton compatdata prefixes for Hearthstone installs
+    ///
+    /// Returns only directories that actually exist on disk.
     #[must_use]
-    pub fn get_logs_base_paths() -> Vec<PathBuf> {
+    pub fn discover_logs_directories() -> Vec<PathBuf> {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/home".into());
         let home_path = PathBuf::from(&home);
+        let mut found = Vec::new();
 
-        vec![
-            // Bottles (Flatpak) - check first as it's the user's current setup
-            home_path.join(".var/app/com.usebottles.bottles/data/bottles/bottles/Blizz/drive_c/Program Files (x86)/Hearthstone/Logs"),
-            // Steam/Proton
-            home_path.join(".local/share/Steam/steamapps/compatdata/477160/pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs"),
-        ]
+        // --- Bottles (Flatpak) ---
+        // Scan all bottles: ~/.var/app/com.usebottles.bottles/data/bottles/bottles/*/
+        let bottles_base =
+            home_path.join(".var/app/com.usebottles.bottles/data/bottles/bottles");
+        if bottles_base.is_dir() {
+            debug!("Scanning Bottles base: {:?}", bottles_base);
+            if let Ok(entries) = fs::read_dir(&bottles_base) {
+                for entry in entries.filter_map(std::result::Result::ok) {
+                    if entry.path().is_dir() {
+                        let candidate =
+                            entry.path().join(Self::BOTTLES_HS_LOGS_SUFFIX);
+                        if candidate.is_dir() {
+                            debug!("Found Bottles Hearthstone Logs: {:?}", candidate);
+                            found.push(candidate);
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Steam/Proton ---
+        // Scan all compatdata: ~/.local/share/Steam/steamapps/compatdata/*/
+        let compatdata_base =
+            home_path.join(".local/share/Steam/steamapps/compatdata");
+        if compatdata_base.is_dir() {
+            debug!("Scanning Steam compatdata: {:?}", compatdata_base);
+            if let Ok(entries) = fs::read_dir(&compatdata_base) {
+                for entry in entries.filter_map(std::result::Result::ok) {
+                    if entry.path().is_dir() {
+                        let candidate =
+                            entry.path().join(Self::STEAM_HS_LOGS_SUFFIX);
+                        if candidate.is_dir() {
+                            debug!(
+                                "Found Steam/Proton Hearthstone Logs in {:?}: {:?}",
+                                entry.file_name(),
+                                candidate
+                            );
+                            found.push(candidate);
+                        }
+                    }
+                }
+            }
+        }
+
+        found
+    }
+
+    /// Returns a list of known Hearthstone Logs directory paths for Linux.
+    ///
+    /// This is a convenience method that returns discovered paths for external use.
+    /// Internally, `default_log_path()` uses `discover_logs_directories()` directly.
+    #[must_use]
+    pub fn get_logs_base_paths() -> Vec<PathBuf> {
+        Self::discover_logs_directories()
     }
 
     /// Finds the byte position of the most recent CREATE_GAME marker in the log file.
@@ -651,17 +768,61 @@ mod tests {
     }
 
     #[test]
-    fn test_get_logs_base_paths_returns_known_paths() {
-        let paths = LogWatcher::get_logs_base_paths();
-        assert!(!paths.is_empty());
-        // Should include Bottles path
-        assert!(
-            paths
-                .iter()
-                .any(|p| p.to_string_lossy().contains("bottles"))
-        );
-        // Should include Steam path
-        assert!(paths.iter().any(|p| p.to_string_lossy().contains("Steam")));
+    fn test_discover_logs_directories_returns_only_existing() {
+        // discover_logs_directories only returns paths that exist on disk,
+        // so we just verify it doesn't panic and returns a Vec
+        let paths = LogWatcher::discover_logs_directories();
+        // Every returned path must actually exist
+        for p in &paths {
+            assert!(p.is_dir(), "Discovered path should be a directory: {:?}", p);
+            assert!(
+                p.to_string_lossy().ends_with("Logs"),
+                "Discovered path should end with Logs: {:?}",
+                p,
+            );
+        }
+    }
+
+    #[test]
+    fn test_env_override_with_directory() {
+        let temp_dir = TempDir::new().unwrap();
+        let logs_dir = temp_dir.path();
+
+        // Create a session folder with a Power.log
+        let session = logs_dir.join("Hearthstone_2026_04_16_20_00_00");
+        fs::create_dir(&session).unwrap();
+        std::fs::write(session.join("Power.log"), "test").unwrap();
+
+        // SAFETY: test runs single-threaded via cargo test -- --test-threads=1
+        // or is isolated enough that this env mutation is acceptable.
+        unsafe {
+            std::env::set_var(LogWatcher::ENV_HEARTHSTONE_LOG, logs_dir);
+        }
+        let path = LogWatcher::default_log_path();
+        unsafe {
+            std::env::remove_var(LogWatcher::ENV_HEARTHSTONE_LOG);
+        }
+
+        assert!(path.to_string_lossy().contains("Power.log"));
+        assert!(path.to_string_lossy().contains("Hearthstone_2026_04_16"));
+    }
+
+    #[test]
+    fn test_env_override_with_file_path() {
+        let temp_dir = TempDir::new().unwrap();
+        let log_file = temp_dir.path().join("Power.log");
+        std::fs::write(&log_file, "test").unwrap();
+
+        // SAFETY: test runs single-threaded via cargo test -- --test-threads=1
+        unsafe {
+            std::env::set_var(LogWatcher::ENV_HEARTHSTONE_LOG, &log_file);
+        }
+        let path = LogWatcher::default_log_path();
+        unsafe {
+            std::env::remove_var(LogWatcher::ENV_HEARTHSTONE_LOG);
+        }
+
+        assert_eq!(path, log_file);
     }
 
     #[test]

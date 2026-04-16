@@ -89,9 +89,38 @@ When running (either as AppImage or native binary), the tracker uses these paths
 | Tracker logs | `~/bglnx-tracker/logs/tracker.log` |
 | Config | `$XDG_CONFIG_HOME/battlegrounds-tracker/config.json` (default: `~/.config/battlegrounds-tracker/config.json`) |
 | Screenshots | `$TMPDIR/battlegrounds-tracker/` (system temp directory) |
-| Hearthstone Power.log | Auto-discovered from Bottles or Steam/Proton install paths |
+| Hearthstone Power.log | Auto-discovered (see below) or override with `HEARTHSTONE_LOG` |
 
 All paths resolve via `$HOME` or XDG variables, so the AppImage works correctly regardless of launch directory.
+
+## Hearthstone Log Discovery
+
+The tracker automatically finds the Hearthstone `Power.log` file. Resolution order:
+
+1. **`HEARTHSTONE_LOG` environment variable** -- if set, used directly (supports both a `Power.log` file path or a `Logs/` directory)
+2. **Auto-discovery** -- scans all Bottles bottles and all Steam/Proton compatdata prefixes for Hearthstone log directories, picks the one with the newest session folder
+3. **CLI argument** -- pass a path as the first argument: `./Battlegrounds_Tracker-x86_64.AppImage /path/to/Power.log`
+4. **Fallback** -- `~/.local/share/Steam/steamapps/compatdata/477160/.../Logs`
+
+### Scanned paths
+
+**Bottles (Flatpak):** all directories under
+`~/.var/app/com.usebottles.bottles/data/bottles/bottles/*/drive_c/Program Files (x86)/Hearthstone/Logs`
+
+**Steam/Proton:** all directories under
+`~/.local/share/Steam/steamapps/compatdata/*/pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs`
+
+### Override example
+
+```bash
+# Point to a specific Steam prefix
+export HEARTHSTONE_LOG="$HOME/.local/share/Steam/steamapps/compatdata/12345/pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs"
+./Battlegrounds_Tracker-x86_64.AppImage
+
+# Or point directly at a Power.log file
+export HEARTHSTONE_LOG="/path/to/Power.log"
+./Battlegrounds_Tracker-x86_64.AppImage
+```
 
 ## Known Limitations
 
