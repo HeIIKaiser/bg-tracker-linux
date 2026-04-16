@@ -110,6 +110,12 @@ The tracker automatically finds the Hearthstone `Power.log` file. Resolution ord
 **Steam/Proton:** all directories under
 `~/.local/share/Steam/steamapps/compatdata/*/pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs`
 
+### Automatic log.config creation
+
+Hearthstone only writes `Power.log` if a `log.config` file exists in the Hearthstone install directory (sibling of the `Logs/` folder). On Windows, deck trackers like HDT create this file automatically. The tracker does the same on Linux -- if `log.config` is missing when the tracker starts, it creates one with the required `[Power]` section.
+
+**Note:** Hearthstone must be restarted after `log.config` is created for logging to take effect. If the tracker was started before Hearthstone, this happens automatically. If Hearthstone was already running, restart it.
+
 ### Override example
 
 ```bash

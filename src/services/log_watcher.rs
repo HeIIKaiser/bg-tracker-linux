@@ -106,6 +106,20 @@ impl LogWatcher {
     const BOTTLES_HS_LOGS_SUFFIX: &'static str =
         "drive_c/Program Files (x86)/Hearthstone/Logs";
 
+    /// Hearthstone log.config content required for Power.log output.
+    ///
+    /// Without this file, Hearthstone does not write Power.log at all.
+    /// On Windows, deck trackers like HDT create this automatically.
+    /// We do the same on Linux.
+    const LOG_CONFIG_CONTENT: &'static str = "\
+[Power]
+LogLevel=1
+FilePrinting=True
+ConsolePrinting=False
+ScreenPrinting=False
+Verbose=True
+";
+
     /// Returns the default Hearthstone log path for Linux.
     ///
     /// Resolution order:
@@ -116,6 +130,10 @@ impl LogWatcher {
     /// The auto-discovery scans all Bottles bottles and all Steam compatdata
     /// directories for Hearthstone log folders, picking the one with the
     /// most recently modified session folder.
+    ///
+    /// After resolving the Logs directory, ensures `log.config` exists in the
+    /// Hearthstone install directory. Without it, Hearthstone won't write
+    /// `Power.log` at all.
     #[must_use]
     pub fn default_log_path() -> PathBuf {
         // 1. Environment variable override
@@ -125,6 +143,7 @@ impl LogWatcher {
 
             // If the user pointed at a directory, resolve to Power.log inside it
             if path.is_dir() {
+                Self::ensure_log_config(&path);
                 // Check for a session subfolder first
                 if let Some(session) = Self::find_newest_log_folder(&path) {
                     let power_log = session.join("Power.log");
@@ -134,6 +153,21 @@ impl LogWatcher {
                 let power_log = path.join("Power.log");
                 info!("Resolved to: {:?}", power_log);
                 return power_log;
+            }
+            // User pointed at a file -- try to ensure log.config from the parent chain
+            if let Some(logs_dir) = path.parent() {
+                // Power.log might be directly in Logs/ or in Logs/Hearthstone_*/
+                if logs_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("Hearthstone_"))
+                {
+                    if let Some(base_logs) = logs_dir.parent() {
+                        Self::ensure_log_config(base_logs);
+                    }
+                } else {
+                    Self::ensure_log_config(logs_dir);
+                }
             }
             return path;
         }
@@ -148,6 +182,11 @@ impl LogWatcher {
             for c in &candidates {
                 info!("  - {:?}", c);
             }
+        }
+
+        // Ensure log.config for all discovered candidates
+        for candidate in &candidates {
+            Self::ensure_log_config(candidate);
         }
 
         // Pick the candidate with the newest session folder
@@ -189,6 +228,63 @@ impl LogWatcher {
             fallback
         );
         fallback
+    }
+
+    /// Ensures the Hearthstone `log.config` file exists in the install directory.
+    ///
+    /// Given a `Logs` directory path (e.g., `.../Hearthstone/Logs`), checks for
+    /// `log.config` in the parent directory (`.../Hearthstone/log.config`).
+    /// Creates it with the required `[Power]` section if missing.
+    ///
+    /// This file is required for Hearthstone to write `Power.log`. Without it,
+    /// the log file is empty and the tracker cannot function.
+    ///
+    /// Does NOT overwrite an existing `log.config` -- if the user or another
+    /// tool has customized it, we respect that.
+    pub fn ensure_log_config(logs_dir: &Path) {
+        // Logs dir is .../Hearthstone/Logs, so parent is the install dir
+        let install_dir = match logs_dir.parent() {
+            Some(dir) => dir,
+            None => {
+                debug!("Cannot determine Hearthstone install dir from {:?}", logs_dir);
+                return;
+            }
+        };
+
+        let log_config_path = install_dir.join("log.config");
+
+        if log_config_path.exists() {
+            debug!("log.config already exists: {:?}", log_config_path);
+            return;
+        }
+
+        // Only create if the install dir looks like a Hearthstone directory
+        // (has a Logs subdirectory -- which it does since we got here)
+        if !logs_dir.is_dir() {
+            debug!(
+                "Logs directory does not exist, skipping log.config creation: {:?}",
+                logs_dir
+            );
+            return;
+        }
+
+        info!(
+            "Creating log.config for Hearthstone logging: {:?}",
+            log_config_path
+        );
+        info!("Hearthstone must be restarted for log.config to take effect");
+
+        match fs::write(&log_config_path, Self::LOG_CONFIG_CONTENT) {
+            Ok(()) => {
+                info!("Created {:?} successfully", log_config_path);
+            }
+            Err(e) => {
+                warn!(
+                    "Failed to create log.config at {:?}: {}",
+                    log_config_path, e
+                );
+            }
+        }
     }
 
     /// Discovers all Hearthstone Logs directories across known install methods.
@@ -823,6 +919,58 @@ mod tests {
         }
 
         assert_eq!(path, log_file);
+    }
+
+    #[test]
+    fn test_ensure_log_config_creates_when_missing() {
+        let temp_dir = TempDir::new().unwrap();
+        // Simulate: .../Hearthstone/Logs  (logs_dir = Logs, install_dir = Hearthstone)
+        let install_dir = temp_dir.path().join("Hearthstone");
+        let logs_dir = install_dir.join("Logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+
+        let log_config = install_dir.join("log.config");
+        assert!(!log_config.exists());
+
+        LogWatcher::ensure_log_config(&logs_dir);
+
+        assert!(log_config.exists());
+        let content = std::fs::read_to_string(&log_config).unwrap();
+        assert!(content.contains("[Power]"));
+        assert!(content.contains("FilePrinting=True"));
+        assert!(content.contains("Verbose=True"));
+    }
+
+    #[test]
+    fn test_ensure_log_config_does_not_overwrite_existing() {
+        let temp_dir = TempDir::new().unwrap();
+        let install_dir = temp_dir.path().join("Hearthstone");
+        let logs_dir = install_dir.join("Logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+
+        let log_config = install_dir.join("log.config");
+        let custom_content = "[Power]\nLogLevel=1\nFilePrinting=True\n[Arena]\nLogLevel=1\n";
+        std::fs::write(&log_config, custom_content).unwrap();
+
+        LogWatcher::ensure_log_config(&logs_dir);
+
+        // Should not have been overwritten
+        let content = std::fs::read_to_string(&log_config).unwrap();
+        assert_eq!(content, custom_content);
+    }
+
+    #[test]
+    fn test_ensure_log_config_skips_nonexistent_logs_dir() {
+        let temp_dir = TempDir::new().unwrap();
+        let install_dir = temp_dir.path().join("Hearthstone");
+        let logs_dir = install_dir.join("Logs");
+        // Don't create logs_dir -- it doesn't exist
+
+        LogWatcher::ensure_log_config(&logs_dir);
+
+        // log.config should not have been created
+        let log_config = install_dir.join("log.config");
+        assert!(!log_config.exists());
     }
 
     #[test]
