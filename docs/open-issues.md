@@ -6,40 +6,29 @@ Tracking bugs and issues requiring investigation for the Battlegrounds Tracker L
 
 ## Active Bugs
 
-### 3. Available Races Detection
-**Status:** Needs Design Decision  
-**Priority:** MEDIUM  
-**Description:** `BattlegroundsUtils.GetAvailableRaces()` in HDT requires memory reading which is not portable to Linux.  
-**Impact:** Affects combat simulation accuracy and race-specific features.  
-**Proposed Solutions:**
-1. Manual user selection at game start
-2. Infer from shop offerings during first few turns
-3. Default to all races (less accurate simulations)
-
-**Decision:** TBD - discuss with user before implementation
-
----
-
-### 4. Overlay Appears on Wrong Monitor (Multi-Monitor)
-**Status:** Observed, Low Priority  
-**Priority:** LOW  
-**Description:** On multi-monitor setups, the overlay sometimes appears on the secondary monitor instead of the primary/game monitor.
-
-**Observation (Feb 09 2026):**
-- During testing, overlay occasionally appeared on the 2nd screen
-- Root cause not yet identified
-- gtk4-layer-shell anchors to all edges but doesn't specify which monitor
-
-**Potential Solutions:**
-1. Use `set_monitor()` from gtk4-layer-shell to target specific monitor
-2. Detect which monitor Hearthstone is running on and target that
-3. Add user configuration for preferred monitor
-
-**Decision:** Defer until core functionality is complete. May need user testing to understand the pattern.
+*No active bugs at this time.*
 
 ---
 
 ## Resolved Bugs
+
+### ~~3. Available Races Detection~~ (CLOSED)
+**Status:** Closed - No longer reproducible  
+**Priority:** MEDIUM  
+**Closed:** Feb 21 2026  
+**Description:** `BattlegroundsUtils.GetAvailableRaces()` in HDT requires memory reading which is not portable to Linux.  
+**Resolution:** User reports issue is no longer observed. Will revisit if needed during Phase 5 (Combat Simulator).
+
+---
+
+### ~~4. Overlay Appears on Wrong Monitor (Multi-Monitor)~~ (CLOSED)
+**Status:** Closed - No longer reproducible  
+**Priority:** LOW  
+**Closed:** Feb 21 2026  
+**Description:** On multi-monitor setups, the overlay sometimes appeared on the secondary monitor instead of the primary/game monitor.  
+**Resolution:** User reports issue is no longer observed. Will revisit if reported again.
+
+---
 
 ### ~~1. Overlay Show/Hide Bug with gtk4-layer-shell~~ (RESOLVED)
 **Status:** FIXED  

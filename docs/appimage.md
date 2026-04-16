@@ -5,15 +5,31 @@
 The battlegrounds-tracker can be packaged as an AppImage -- a single portable file that runs on most Linux distributions without installation.
 
 The AppImage bundles:
-- The release binary (compiled with LTO)
+- The release binary (compiled with LTO, generic x86-64 target)
 - All shared libraries (GTK4, gtk4-layer-shell, Cairo, GLib, Pango, etc.)
-- ~94 shared libraries in total, ~44MB compressed
+- ~55 shared libraries, ~18MB compressed (container build)
 
 ## Building the AppImage
 
-### Prerequisites (build host only)
+### Recommended: Container Build (portable)
 
-You need the full development environment:
+The recommended way to build a distributable AppImage is using the container-based build script. This builds inside a Fedora 40 container where system libraries are compiled for generic x86-64, ensuring the AppImage runs on any x86-64 Linux machine.
+
+**Prerequisites:** Docker or Podman
+
+```bash
+./scripts/build-appimage-container.sh
+```
+
+Output: `Battlegrounds_Tracker-x86_64.AppImage` (~18MB)
+
+> **Why a container?** Distros like CachyOS and Gentoo compile system packages with `-march=native`, producing libraries with CPU-specific instructions (e.g., AVX-512 on Zen 5). Bundling those into an AppImage causes SIGILL crashes on machines without those CPU features. The container build avoids this entirely.
+
+### Alternative: Host Build (local testing only)
+
+For local testing on your own machine, you can build directly on the host:
+
+**Prerequisites:**
 
 **Arch Linux:**
 ```bash
@@ -26,19 +42,11 @@ sudo apt install libgtk-4-dev libgtk4-layer-shell-dev libcairo2-dev \
                  libglib2.0-dev libxcb1-dev curl file
 ```
 
-### Build
-
 ```bash
 ./scripts/build-appimage.sh
 ```
 
-This will:
-1. Download `linuxdeploy` (if not cached) 
-2. Compile `cargo build --release`
-3. Create an AppDir with the binary, desktop file, and icon
-4. Bundle all shared library dependencies via linuxdeploy
-5. Set correct rpaths for all bundled libraries
-6. Package everything into a squashfs-compressed AppImage
+> **Warning:** On distros with `-march=native` (CachyOS, Gentoo), the host build produces an AppImage that only works on CPUs with the same instruction set. Use the container build for distribution.
 
 Output: `Battlegrounds_Tracker-x86_64.AppImage` (~44MB)
 

@@ -14,6 +14,32 @@
 
 set -euo pipefail
 
+# --- Portability warning -----------------------------------------------------
+#
+# WARNING: This script builds the AppImage using libraries from the HOST system.
+# If your distro compiles packages with -march=native (e.g., CachyOS, Gentoo),
+# the bundled .so files will contain CPU-specific instructions (AVX-512, etc.)
+# that cause SIGILL crashes on other machines.
+#
+# For distributable AppImages, use the container-based build instead:
+#   ./scripts/build-appimage-container.sh
+#
+# This host-based script is suitable for local testing only.
+# -----------------------------------------------------------------------------
+
+if grep -q 'march=native' /etc/makepkg.conf 2>/dev/null || \
+   grep -rq 'march=native' /etc/makepkg.conf.d/ 2>/dev/null; then
+    echo ""
+    echo "WARNING: Your system uses -march=native for package compilation."
+    echo "The resulting AppImage will only work on CPUs with the same"
+    echo "instruction set as this machine."
+    echo ""
+    echo "For a portable AppImage, use: ./scripts/build-appimage-container.sh"
+    echo ""
+    echo "Continuing in 5 seconds (Ctrl+C to abort)..."
+    sleep 5
+fi
+
 # --- Configuration -----------------------------------------------------------
 
 APP_NAME="battlegrounds-tracker"

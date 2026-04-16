@@ -1,0 +1,106 @@
+# Containerfile for building a portable AppImage
+#
+# Fedora 40 is used because:
+#   - GTK4 >= 4.12 available (we need v4_12 feature)
+#   - gtk4-layer-shell packaged
+#   - System libraries compiled with generic x86-64 (NOT -march=native)
+#   - Good Rust toolchain support
+#
+# Usage:
+#   docker build -f Containerfile.appimage -t bt-appimage-builder .
+#   docker run --rm -v ./output:/output bt-appimage-builder
+
+FROM fedora:40 AS builder
+
+# Avoid interactive prompts
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install build dependencies
+RUN dnf install -y \
+    # Rust toolchain
+    rustup \
+    # GTK4 + layer-shell development
+    gtk4-devel \
+    gtk4-layer-shell-devel \
+    # Cairo, GLib, GDK
+    cairo-devel \
+    glib2-devel \
+    gdk-pixbuf2-devel \
+    # XCB / X11 for XWayland detection
+    libxcb-devel \
+    xcb-util-devel \
+    libX11-devel \
+    libXrandr-devel \
+    libXcomposite-devel \
+    libXext-devel \
+    # EGL + GBM (required by khronos-egl / screen capture)
+    mesa-libEGL-devel \
+    mesa-libgbm-devel \
+    # PipeWire / screen capture deps
+    pipewire-devel \
+    # Build tools
+    gcc \
+    gcc-c++ \
+    pkg-config \
+    file \
+    curl \
+    pango-devel \
+    graphene-devel \
+    gdk-pixbuf2-devel \
+    libadwaita-devel \
+    # clang/llvm for bindgen (PipeWire bindings)
+    clang-devel \
+    clang-libs \
+    # FUSE for AppImage
+    fuse-libs \
+    fuse \
+    && dnf clean all
+
+# Install Rust stable toolchain
+RUN rustup-init -y --default-toolchain stable --profile minimal
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+# Download linuxdeploy
+RUN curl -fSL -o /usr/local/bin/linuxdeploy \
+    https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage \
+    && chmod +x /usr/local/bin/linuxdeploy
+
+# Copy project source
+WORKDIR /build
+COPY . .
+
+# Build release binary with explicit generic x86-64 target
+# This overrides any host-specific RUSTFLAGS
+ENV RUSTFLAGS="-C target-cpu=x86-64"
+RUN cargo build --release
+
+# Create AppDir structure
+RUN mkdir -p /appdir/usr/bin \
+             /appdir/usr/share/applications \
+             /appdir/usr/share/icons/hicolor/scalable/apps \
+    && cp target/release/battlegrounds-tracker /appdir/usr/bin/ \
+    && cp assets/battlegrounds-tracker.desktop /appdir/usr/share/applications/ \
+    && cp assets/battlegrounds-tracker.svg /appdir/usr/share/icons/hicolor/scalable/apps/ \
+    && cp assets/battlegrounds-tracker.svg /appdir/ \
+    && cp assets/battlegrounds-tracker.desktop /appdir/
+
+# Bundle shared libraries with linuxdeploy
+# NO_STRIP=1 avoids issues with old strip vs modern .relr.dyn sections
+# --appimage-extract-and-run is needed because FUSE is not available in container builds
+ENV NO_STRIP=1
+RUN linuxdeploy \
+    --appimage-extract-and-run \
+    --appdir /appdir \
+    --executable /appdir/usr/bin/battlegrounds-tracker \
+    --desktop-file /appdir/usr/share/applications/battlegrounds-tracker.desktop \
+    --icon-file /appdir/usr/share/icons/hicolor/scalable/apps/battlegrounds-tracker.svg \
+    --output appimage
+
+# Move AppImage to a known location
+RUN mv Battlegrounds_Tracker*.AppImage /Battlegrounds_Tracker-x86_64.AppImage 2>/dev/null \
+    || mv battlegrounds*.AppImage /Battlegrounds_Tracker-x86_64.AppImage 2>/dev/null \
+    || mv *.AppImage /Battlegrounds_Tracker-x86_64.AppImage
+
+# Final stage: just copy the AppImage out
+FROM scratch AS export
+COPY --from=builder /Battlegrounds_Tracker-x86_64.AppImage /

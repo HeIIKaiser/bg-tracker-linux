@@ -516,15 +516,13 @@ pub enum PlayerEvent {
 
 ## When to Address
 
-### Before Phase 5 (Quest/Trinket Stats)
+### Before Phase 5 (Combat Simulator)
 - [x] Audit expect/unwrap calls - prevents production panics (Done Feb 21)
-- [x] Add API retry logic - quest/trinket stats will use same API (Done Feb 21)
-
-### Before Phase 6 (Combat Simulator)
+- [x] Add API retry logic (Done Feb 21)
 - [x] Extract UiMessageHandler - combat sim will add many new UI events (Done Feb 21)
 - [x] Split LogEvent enum - combat sim needs detailed entity tracking (Done Feb 21)
 
-### Phase 8 (Polish & Distribution)
+### Phase 7 (Polish & Distribution)
 - [ ] Add structured logging with log levels
 - [ ] Profile and optimize hot paths
 
@@ -544,4 +542,4 @@ The architecture is **fundamentally sound** for its current scope. The GameContr
 1. ~~Split LogEvent enum~~ **Done** (Feb 21) - Refactored to nested `LifecycleEvent`, `EntityEvent`, `PlayerEvent`, `BlockEvent` sub-enums
 2. ~~SQLite database~~ **Removed** (Feb 21) - Database complexity eliminated, session tracking removed
 
-The codebase is well-positioned for Phase 5+ development.
+The codebase is well-positioned for Phase 5 (Combat Simulator) development.
