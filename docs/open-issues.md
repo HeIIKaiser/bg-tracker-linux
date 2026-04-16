@@ -6,7 +6,13 @@ Tracking bugs and issues requiring investigation for the Battlegrounds Tracker L
 
 ## Active Bugs
 
-*No active bugs at this time.*
+### 19. Auto-discover native Bottles install paths
+**Status:** Open  
+**Priority:** LOW  
+**Discovered:** Apr 16 2026  
+**Description:** The auto-discovery scans Flatpak Bottles (`~/.var/app/com.usebottles.bottles/data/bottles/bottles/*/`) and Steam/Proton (`~/.local/share/Steam/steamapps/compatdata/*/`), but not native Bottles installed via system packages (`~/.local/share/bottles/bottles/*/`).  
+**Workaround:** Set `HEARTHSTONE_LOG` env var to the Hearthstone Logs directory.  
+**Fix:** Add `~/.local/share/bottles/bottles/*/drive_c/Program Files (x86)/Hearthstone/Logs` to `discover_logs_directories()`.
 
 ---
 
