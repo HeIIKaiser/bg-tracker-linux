@@ -635,23 +635,29 @@ This provides immediate value while more complex features are developed.
 
 ## Risk Mitigation
 
-### High Risk: Available Races Detection
+### High Risk: Available Races Detection (RE-EVALUATED Sep 2026)
 
 **Problem:** Cannot detect which races are in the current lobby without memory reading.
 
+**Status after re-evaluation (see docs/analysis/memory-reading-linux.md):** Still not in the
+logs (competitor hearthlinux confirms `validTribes` is absent), but it only degrades
+simulation *accuracy*, not correctness. Shipping without it is viable.
+
 **Mitigation:**
 1. Phase 3: Default to all races for API calls (less accurate but functional)
-2. Phase 7: Add manual race selection UI as workaround
-3. Future: Investigate if races appear in logs during mulligan
+2. Phase 5+: Ship simulator without races (log-only path, proven by hearthlinux)
+3. Phase 7: Add manual race selection UI as workaround
+4. Post-Phase 7: In-prefix Wine helper (HDT-style memory reader) — proven feasible:
+   HDT incl. Bob's Buddy runs under Steam Proton
 
-### Medium Risk: Opponent Board Detection
+### Medium Risk: Opponent Board Detection (RESOLVED)
 
 **Problem:** Full opponent board state may not be available from logs.
 
-**Mitigation:**
-1. Detect what's visible in logs (revealed cards)
-2. Accept simulation inaccuracy for hidden info
-3. Document limitation clearly
+**Resolution:** The opponent board IS revealed in the log via SHOW_ENTITY at combat start
+(both boards snapshot at the BOARD_VISUAL_STATE shop→combat transition). We already track
+this in our own GameState — persist per-opponent snapshots in SQLite (see
+docs/analysis/memory-reading-linux.md).
 
 ### Low Risk: gtk4-layer-shell Compatibility
 
