@@ -11,6 +11,8 @@ docs/analysis/memory-reading-linux.md (Sep 2026) — win chances are feasible lo
 Firestone's open simulator (`@firestone-hs/simulate-bgs-battle`) as a Node sidecar.
 Tickets: 01/02/04 RESOLVED (research ×2 + sidecar spike: 8000 sims ≈0.75s incl. cold start,
 2 workers; unknown cardId returns silent garbage — mapper must validate cardIds).
+03 RESOLVED (odds UI spec: dedicated panel, W/T/L % + color bar, dimmed during shop,
+composition-guides minimize pattern).
 
 ### Recent Changes (Feb 21 2026)
 
