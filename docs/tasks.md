@@ -9,9 +9,8 @@ Planning for Phase 5's win-odds feature is tracked in a wayfinder map:
 Openspec is waived for this effort by user decision. Research baseline:
 docs/analysis/memory-reading-linux.md (Sep 2026) — win chances are feasible log-only via
 Firestone's open simulator (`@firestone-hs/simulate-bgs-battle`) as a Node sidecar.
-Tickets: 01/02 research (AFK), 03/06 grilling, 04 sidecar spike, 05 architecture,
-07 validation. NOTE: pi subagent dispatch is currently broken (ambiguous model config in
-~/.pi/agent) — research tickets must be resolved inline or after config fix.
+Tickets: 01/02 research (AFK) — RESOLVED Sep 19 2026; 03/06 grilling, 04 sidecar spike,
+05 architecture, 07 validation open. Frontier now: 03, 04, 05, 06.
 
 ### Recent Changes (Feb 21 2026)
 
