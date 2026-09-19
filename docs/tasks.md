@@ -2,7 +2,16 @@
 
 ## Current Phase: Phase 4 - Session Tracking (COMPLETE)
 
-### Current Task: None - Phase 4 Complete
+### Current Task: Phase 5 Planning - In-Game Win Chances (wayfinder)
+
+Planning for Phase 5's win-odds feature is tracked in a wayfinder map:
+`.scratch/win-chances/map.md` (local markdown tracker, outside the tracker repo).
+Openspec is waived for this effort by user decision. Research baseline:
+docs/analysis/memory-reading-linux.md (Sep 2026) — win chances are feasible log-only via
+Firestone's open simulator (`@firestone-hs/simulate-bgs-battle`) as a Node sidecar.
+Tickets: 01/02 research (AFK), 03/06 grilling, 04 sidecar spike, 05 architecture,
+07 validation. NOTE: pi subagent dispatch is currently broken (ambiguous model config in
+~/.pi/agent) — research tickets must be resolved inline or after config fix.
 
 ### Recent Changes (Feb 21 2026)
 
