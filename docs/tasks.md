@@ -13,6 +13,9 @@ Tickets: 01/02/04 RESOLVED (research ×2 + sidecar spike: 8000 sims ≈0.75s inc
 2 workers; unknown cardId returns silent garbage — mapper must validate cardIds).
 03 RESOLVED (odds UI spec: dedicated panel, W/T/L % + color bar, dimmed during shop,
 composition-guides minimize pattern).
+05 RESOLVED (architecture: snapshot in main.rs CombatStarted arm, persistent lazy sidecar
+owned by simulator.rs service, own JSON-lines sidecar, UiMessage→OddsViewModel,
+once-per-combat, 80% timeout budget).
 
 ### Recent Changes (Feb 21 2026)
 
