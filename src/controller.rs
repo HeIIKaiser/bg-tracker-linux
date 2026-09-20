@@ -294,7 +294,7 @@ impl GameController {
         F: Fn(&str) -> Option<String>,
     {
         // Debug logging for important tags
-        match tag {
+        match &tag {
             GameTag::Turn
             | GameTag::Step
             | GameTag::CurrentPlayer
@@ -307,20 +307,16 @@ impl GameController {
             | GameTag::PlayState => {
                 info!("[TAG] entity={} {:?}={}", entity_id, tag, value);
             }
-            GameTag::Unknown(id) => {
-                if matches!(id, 89 | 478 | 20 | 23 | 44 | 292 | 2062 | 2128) {
-                    info!("[TAG] entity={} Unknown({})={}", entity_id, id, value);
-                }
+            GameTag::Unknown(name) => {
+                // Unknown tag names are preserved (distinct per name) and now
+                // logged so newly appearing tags can be identified in logs.
+                debug!("[TAG] entity={} Unknown({})={}", entity_id, name, value);
             }
             _ => {}
         }
 
-        // Update entity tag
-        let entity = self.state.entities_mut().get_or_create(entity_id);
-        entity.set_tag(tag, value);
-
         // Handle specific tags
-        match tag {
+        let changes = match &tag {
             GameTag::Turn => self.handle_turn_tag(value),
             GameTag::Step => self.handle_step_tag(value),
             GameTag::CurrentPlayer => {
@@ -342,8 +338,34 @@ impl GameController {
             GameTag::Damage => self.handle_damage_tag(entity_id, value),
             GameTag::Armor => self.handle_armor_tag(entity_id, value),
             GameTag::PlayState => self.handle_playstate_tag(entity_id, value),
+            GameTag::PlayerTechLevel => self.handle_tech_level_tag(entity_id, value),
             _ => vec![],
+        };
+
+        // Update entity tag (after handlers, which mutably borrow self.state)
+        let entity = self.state.entities_mut().get_or_create(entity_id);
+        entity.set_tag(tag, value);
+
+        changes
+    }
+
+    /// Handle PLAYER_TECH_LEVEL tag changes by populating `BgPlayer.tavern_tier`.
+    ///
+    /// The tag arrives on the Player entity (entity_id 2 or 3), keyed by that
+    /// entity's id on `BgPlayer`.
+    fn handle_tech_level_tag(&mut self, entity_id: EntityId, value: i32) -> Vec<StateChange> {
+        if let Some(player) = self.state.player_by_entity_mut(entity_id) {
+            if player.tavern_tier != value {
+                player.tavern_tier = value;
+                info!("{} tavern tier set to {}", player.name, player.tavern_tier);
+            }
+        } else {
+            debug!(
+                "PLAYER_TECH_LEVEL={} for unknown player entity {} (kept on entity tag map)",
+                value, entity_id
+            );
         }
+        vec![]
     }
 
     fn handle_turn_tag(&mut self, value: i32) -> Vec<StateChange> {
@@ -809,7 +831,7 @@ impl GameController {
             entity.set_card_id(cid);
         }
         for (tag, value) in &tags {
-            entity.set_tag(*tag, *value);
+            entity.set_tag(tag.clone(), *value);
         }
 
         // Link hero entity to player
@@ -1708,5 +1730,80 @@ mod tests {
 
         // State updated but no event emitted
         assert!(changes.is_empty());
+    }
+
+    #[test]
+    fn test_player_tech_level_populates_tavern_tier() {
+        let mut controller = GameController::new(false);
+
+        // Player entity 2 registers a player
+        controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Player(PlayerEvent::Player {
+                entity_id: 2,
+                player_id: 1,
+                name: "TestPlayer".into(),
+                account_hi: None,
+                account_lo: None,
+            }),
+            None,
+        );
+
+        // PLAYER_TECH_LEVEL on the player entity sets tavern tier
+        controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::TagChange {
+                entity_id: 2,
+                tag: GameTag::PlayerTechLevel,
+                value: 4,
+            }),
+            None,
+        );
+
+        assert_eq!(controller.state().players()[0].tavern_tier, 4);
+
+        // Tier upgrades update the value
+        controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::TagChange {
+                entity_id: 2,
+                tag: GameTag::PlayerTechLevel,
+                value: 5,
+            }),
+            None,
+        );
+
+        assert_eq!(controller.state().players()[0].tavern_tier, 5);
+    }
+
+    #[test]
+    fn test_unknown_tag_change_is_kept_on_entity() {
+        let mut controller = GameController::new(false);
+
+        controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::TagChange {
+                entity_id: 10,
+                tag: GameTag::from_name("SOME_FUTURE_TAG"),
+                value: 7,
+            }),
+            None,
+        );
+
+        // Distinct unknown names stay distinguishable on the entity
+        controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::TagChange {
+                entity_id: 10,
+                tag: GameTag::from_name("ANOTHER_FUTURE_TAG"),
+                value: 9,
+            }),
+            None,
+        );
+
+        let entity = controller.state().entities().get(10).expect("entity");
+        assert_eq!(
+            entity.get_tag(GameTag::from_name("SOME_FUTURE_TAG")),
+            Some(7)
+        );
+        assert_eq!(
+            entity.get_tag(GameTag::from_name("ANOTHER_FUTURE_TAG")),
+            Some(9)
+        );
     }
 }

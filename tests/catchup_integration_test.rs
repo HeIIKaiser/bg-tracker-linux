@@ -101,7 +101,7 @@ fn process_event(state: &mut GameState, event: LogEvent) {
         }) => {
             // Update entity tag
             let entity = state.entities_mut().get_or_create(entity_id);
-            entity.set_tag(tag, value);
+            entity.set_tag(tag.clone(), value);
 
             match tag {
                 GameTag::Step if value == 1 && state.phase() == BgPhase::None => {

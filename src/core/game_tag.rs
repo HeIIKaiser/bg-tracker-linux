@@ -9,7 +9,7 @@ use std::fmt;
 ///
 /// These tags are parsed from Power.log and used to track
 /// entity state changes during gameplay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum GameTag {
     /// Entity ID
@@ -72,8 +72,17 @@ pub enum GameTag {
     NextOpponentPlayerId,
     /// Player's play state (PLAYING=1, LOSING=2, WON=4, LOST=5, TIED=6, DISCONNECTED=7, CONCEDED=8)
     PlayState,
-    /// Unknown tag (stores the raw tag ID)
-    Unknown(i32),
+    /// Whether entity has cleave
+    Cleave,
+    /// Whether entity has stealth
+    Stealth,
+    /// Whether entity has venomous
+    Venomous,
+    /// Enchantment attachment (links enchantment entity to its parent)
+    Attachment,
+    /// Unrecognized tag, carrying the raw tag name (or numeric ID as string)
+    /// so distinct unknown tags don't collide in entity tag maps.
+    Unknown(Box<str>),
 }
 
 impl GameTag {
@@ -111,7 +120,18 @@ impl GameTag {
             "BOARD_VISUAL_STATE" => Self::BoardVisualState,
             "NEXT_OPPONENT_PLAYER_ID" => Self::NextOpponentPlayerId,
             "PLAYSTATE" => Self::PlayState,
-            _ => Self::Unknown(0), // Will be overwritten if numeric
+            "CLEAVE" => Self::Cleave,
+            "STEALTH" => Self::Stealth,
+            "VENOMOUS" => Self::Venomous,
+            "ATTACHMENT" => Self::Attachment,
+            _ => {
+                // Numeric tag names are parsed by ID (logs sometimes emit raw ids)
+                if let Ok(id) = name.parse::<i32>() {
+                    Self::from_id(id)
+                } else {
+                    Self::Unknown(name.into())
+                }
+            }
         }
     }
 
@@ -144,7 +164,11 @@ impl GameTag {
             478 => Self::BoardVisualState,
             1360 => Self::NextOpponentPlayerId,
             17 => Self::PlayState,
-            _ => Self::Unknown(id),
+            334 => Self::Cleave,
+            191 => Self::Stealth,
+            397 => Self::Venomous,
+            324 => Self::Attachment,
+            _ => Self::Unknown(id.to_string().into()),
         }
     }
 }
@@ -152,7 +176,7 @@ impl GameTag {
 impl fmt::Display for GameTag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unknown(id) => write!(f, "Unknown({id})"),
+            Self::Unknown(name) => write!(f, "Unknown({name})"),
             _ => write!(f, "{self:?}"),
         }
     }
@@ -182,7 +206,38 @@ mod tests {
             GameTag::from_name("NONEXISTENT"),
             GameTag::Unknown(_)
         ));
-        assert!(matches!(GameTag::from_id(99999), GameTag::Unknown(99999)));
+        assert!(matches!(
+            GameTag::from_id(99999),
+            GameTag::Unknown(name) if &*name == "99999"
+        ));
+    }
+
+    #[test]
+    fn test_unknown_tags_are_distinguishable() {
+        // Distinct unknown tag names must not collide (last-write-wins bug)
+        let a = GameTag::from_name("SOME_UNKNOWN_TAG_A");
+        let b = GameTag::from_name("SOME_UNKNOWN_TAG_B");
+        assert_ne!(a, b);
+        assert_eq!(a, GameTag::from_name("SOME_UNKNOWN_TAG_A"));
+    }
+
+    #[test]
+    fn test_numeric_tag_names_parse_by_id() {
+        assert_eq!(GameTag::from_name("190"), GameTag::Taunt);
+        assert_eq!(GameTag::from_name("2128"), GameTag::PlayerTechLevel);
+        assert_eq!(GameTag::from_name("99999"), GameTag::from_id(99999));
+    }
+
+    #[test]
+    fn test_combat_simulator_keywords_parse() {
+        assert_eq!(GameTag::from_name("CLEAVE"), GameTag::Cleave);
+        assert_eq!(GameTag::from_name("STEALTH"), GameTag::Stealth);
+        assert_eq!(GameTag::from_name("VENOMOUS"), GameTag::Venomous);
+        assert_eq!(GameTag::from_name("ATTACHMENT"), GameTag::Attachment);
+        assert_eq!(GameTag::from_id(334), GameTag::Cleave);
+        assert_eq!(GameTag::from_id(191), GameTag::Stealth);
+        assert_eq!(GameTag::from_id(397), GameTag::Venomous);
+        assert_eq!(GameTag::from_id(324), GameTag::Attachment);
     }
 }
 
@@ -277,7 +332,7 @@ mod from_id_tests {
     fn test_unknown_id_preserves_value() {
         let tag = GameTag::from_id(12345);
         match tag {
-            GameTag::Unknown(id) => assert_eq!(id, 12345),
+            GameTag::Unknown(id) => assert_eq!(&*id, "12345"),
             other => panic!("Expected Unknown(12345), got {:?}", other),
         }
     }
@@ -297,7 +352,10 @@ mod display_tests {
 
     #[test]
     fn test_display_unknown_tag() {
-        assert_eq!(format!("{}", GameTag::Unknown(999)), "Unknown(999)");
-        assert_eq!(format!("{}", GameTag::Unknown(0)), "Unknown(0)");
+        assert_eq!(
+            format!("{}", GameTag::Unknown("999".into())),
+            "Unknown(999)"
+        );
+        assert_eq!(format!("{}", GameTag::Unknown("x".into())), "Unknown(x)");
     }
 }

@@ -26,6 +26,25 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (Sep 20 2026)
+
+**Win-Chances Step 1: GameTag collision fix + tavern_tier population - COMPLETE**
+- Fixed `GameTag::from_name` unknown-tag collapse: distinct unrecognized tag names now map
+  to distinct `Unknown(Box<str>)` keys (was `Unknown(0)` for all, last-write-wins destroyed
+  them in entity tag maps); numeric tag names now parse via `from_id`
+- Added `Cleave`, `Stealth`, `Venomous`, `Attachment` variants (names CLEAVE/STEALTH/
+  VENOMOUS/ATTACHMENT, ids 334/191/397/324) needed by the future combat simulator
+- `BgPlayer.tavern_tier` is now populated from `PLAYER_TECH_LEVEL` tag changes via new
+  `Controller::handle_tech_level_tag` (was dropped in the catch-all match arm)
+- Removed `Copy` from `GameTag` (required for the data-carrying `Unknown` variant)
+- Unit tests added: unknown-tag distinguishability, numeric tag-name parsing, combat
+  keyword parsing, tech-level → tavern_tier, unknown tag persistence on entity
+
+**Files Modified:**
+- `src/core/game_tag.rs` - Unknown(Box<str>) variant, new keyword variants, from_name numeric fallback, tests
+- `src/controller.rs` - handle_tech_level_tag, by-reference tag matches (no Copy), tests
+- `tests/catchup_integration_test.rs` - clone tag for set_tag (no Copy)
+
 ### Recent Changes (Feb 21 2026)
 
 **Opponents Panel Button Move to Control Bar - COMPLETE**
