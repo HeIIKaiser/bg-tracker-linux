@@ -456,6 +456,19 @@ impl LogParser {
 
         // Handle known string values
         match s {
+            // CardType values (real Power.log writes these as names, e.g.
+            // `tag=CARDTYPE value=MINION`, which must not collapse to 0 —
+            // board-minion detection depends on MINION = 4). Values we
+            // cannot pin down stay 0; consumers filter on exact known ids.
+            // CardType values
+            "GAME" => 1,
+            "PLAYER" => 2,
+            "HERO" => 3,
+            "MINION" => 4,
+            "SPELL" => 5,
+            "ENCHANTMENT" => 6,
+            "WEAPON" => 7,
+            "HERO_POWER" => 10,
             // Zone values
             "PLAY" => 1,
             "HAND" => 2,

@@ -110,7 +110,6 @@ pub enum StateChange {
 /// Owns the `GameState` and processes `LogEvent`s, returning UI-neutral
 /// `StateChange` events. This decouples game logic from the UI layer.
 pub struct GameController {
-    /// The game state owned by this controller.
     state: GameState,
 
     /// Whether we're in catchup mode (processing historical events).
@@ -120,6 +119,9 @@ pub struct GameController {
     /// When the current game started (for calculating game duration).
     game_started_at: Option<Instant>,
 }
+
+/// Hearthstone `CARDTYPE` value for hero entities.
+const CARDTYPE_HERO: i32 = 3;
 
 impl GameController {
     /// Creates a new game controller.
@@ -789,13 +791,22 @@ impl GameController {
         F: Fn(&str) -> Option<String>,
     {
         // Check for Battlegrounds indicator
-        let is_bg_hero = card_id
-            .as_ref()
-            .map(|cid| {
-                (cid.starts_with("TB_BaconShop_HERO") || cid.starts_with("BG"))
-                    && cid.contains("HERO")
-            })
-            .unwrap_or(false);
+        let card_type = tags
+            .iter()
+            .find(|(tag, _)| *tag == GameTag::CardId)
+            .map(|(_, v)| *v);
+        // is_bg_hero: a Battlegrounds HERO entity — the CARDTYPE tag must
+        // actually say HERO (3). Hero powers (e.g. `BG22_HERO_007p`, a
+        // `BG…HERO…` name containing "HERO") used to pass the old string
+        // heuristic and got linked as the player's hero entity.
+        let is_bg_hero = card_type == Some(CARDTYPE_HERO)
+            && card_id
+                .as_ref()
+                .map(|cid| {
+                    (cid.starts_with("TB_BaconShop_HERO") || cid.starts_with("BG"))
+                        && cid.contains("HERO")
+                })
+                .unwrap_or(false);
 
         let is_bg_card = card_id
             .as_ref()

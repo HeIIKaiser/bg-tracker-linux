@@ -26,6 +26,51 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (Sep 20 2026, bug fix — Fix 2)
+
+**Win-Chances Fix 2: combat odds always "Tie 100%" — CARDTYPE values parsed as 0,
+boards mapped empty - COMPLETE**
+
+- Symptom (real game log): every combat logged `Combat odds vs ...: W 0.0% / T 100.0% /
+  L 0.0% (8000 sims)` — every trial resolved as a tie because the mapper fed the
+  sidecar two EMPTY boards.
+- Root cause (replay evidence from the real session Power.log): `LogParser::parse_value`
+  parsed enum tag values by name but fell back to `_ => 0`, so
+  `tag=CARDTYPE value=MINION` (real logs write CardType as a NAME, verified:
+  1574× MINION, 2586× ENCHANTMENT, 86× HERO, 72× HERO_POWER in the session log) stored
+  CARDTYPE=0 on every entity. `sim_mapper::is_board_minion` requires
+  `CARDTYPE == 4 (MINION)` → zero board minions on both sides → all ties. Zone/step
+  values were already mapped correctly; the CARDTYPE names were not.
+- Secondary root cause hit during the replay: `handle_full_entity`'s `is_bg_hero`
+  string heuristic (`(BG… || TB_BaconShop_…) && contains("HERO")`) matched the hero
+  POWER card (`BG22_HERO_007p`, CARDTYPE HERO_POWER) and linked it as the local
+  player's hero entity/card — the sim would then validate an impossible hero card.
+- Fix 1: `parse_value` now maps CardType enum names to their real ids
+  (GAME=1, PLAYER=2, HERO=3, MINION=4, SPELL=5, ENCHANTMENT=6, WEAPON=7,
+  HERO_POWER=10). BG-only type names seen in logs (BATTLEGROUND_SPELL/TRINKET,
+  MOVE_MINION_HOVER_TARGET, GAME_MODE_BUTTON) stay unmapped (0) — no consumer needs
+  them and they are never mistaken for minions/heroes (untracked-input policy).
+- Fix 2 (controller.rs): `is_bg_hero` now requires the entity's CARDTYPE tag to say
+  HERO (3); string match alone is insufficient. Hero powers can no longer be linked
+  as heroes.
+- Replay repro: new `tests/fixtures/power_log_battle_slice.log` (real-log slice,
+  lines 1–20200 of the session, ~2.5 MB — same committed-fixture pattern as the
+  Phase-1 fixtures) + `tests/replay_combat_test.rs`: feeds the slice through the
+  production LogParser → GameController pipeline, emulates the pending-opponent
+  retry cadence, and asserts (a) combat 1 maps a non-empty local board with exact
+  on-board stats (BG36_345 3/3), (b) combat 3 (turn 3) maps BOTH boards non-empty
+  with plausible stats (buff-aware: on-board numbers exceed buy-time base, e.g.
+  BG35_814 9/9 grown from 6/6, BG26_817 10/4), correct hero cardIds and hpLeft for
+  both sides, and the exact `BgsBattleInfo` schema shape the sidecar consumes.
+- Diagnostic replay kept as `examples/diag_replay.rs` (feeds any Power.log through
+  the pipeline and dumps every mapped combat snapshot — used to root-cause this).
+- ATK/HEALTH buffs merge correctly from the parsed entity store: BG buffing writes
+  ATK/HEALTH tag changes directly on the minion entity in real logs, so no
+  enchantment-entity merge was needed (verified against the replay at turns 1–5).
+- Verified: `cargo test` 342 total green (305 lib + 3 bin + 15 catchup + 16
+  integration + 2 replay + 1 doc), `cargo fmt` clean, clippy 0 warnings. Openspec
+  waived (win-chances wayfinder effort).
+
 ### Recent Changes (Sep 20 2026, bug fix)
 
 **Win-Chances Fix 1: combat odds skipped — opponent player number resolves ~200ms too late - COMPLETE**
