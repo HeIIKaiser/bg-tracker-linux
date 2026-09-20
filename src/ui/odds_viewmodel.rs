@@ -47,6 +47,12 @@ pub struct OddsViewModel {
     loss_pct: Option<f64>,
     sims: Option<u32>,
     minimized: bool,
+    /// Overlay gate (single source of truth): the global visibility rule
+    /// "Hearthstone running AND BG game active", tracked by the UI message
+    /// handler in the same places `hs_running`/`bg_active` are updated.
+    /// When false, content state (including a pending setup error) is kept
+    /// but not rendered; the panel reappears when the gate reopens.
+    overlay_visible: bool,
 }
 
 impl OddsViewModel {
@@ -121,6 +127,12 @@ impl OddsViewModel {
         self.minimized = false;
     }
 
+    /// Whether content is currently showable in the panel/restore button
+    /// (ignoring the overlay gate).
+    fn content_showable(&self) -> bool {
+        self.display_state != OddsDisplayState::Hidden && self.phase.is_in_game()
+    }
+
     /// Whether the panel currently shows the color bar + numbers.
     pub fn has_result(&self) -> bool {
         self.display_state == OddsDisplayState::Result
@@ -131,9 +143,19 @@ impl OddsViewModel {
         self.display_state == OddsDisplayState::Result && self.phase == OddsPhase::Recruit
     }
 
+    /// Update the overlay gate (Hearthstone running AND BG game active).
+    pub fn set_overlay_visible(&mut self, visible: bool) {
+        self.overlay_visible = visible;
+    }
+
+    /// Whether the overlay gate is open.
+    pub fn is_overlay_visible(&self) -> bool {
+        self.overlay_visible
+    }
+
     /// Whether the panel should be shown (main or restore button).
     pub fn should_show(&self) -> bool {
-        !self.minimized && self.display_state != OddsDisplayState::Hidden && self.phase.is_in_game()
+        self.overlay_visible && !self.minimized && self.content_showable()
     }
 
     /// Whether the main (full) panel should be shown.
@@ -143,7 +165,10 @@ impl OddsViewModel {
 
     /// Whether the small restore button should be shown instead of the panel.
     pub fn should_show_restore_button(&self) -> bool {
-        self.minimized && self.display_state != OddsDisplayState::Hidden && self.phase.is_in_game()
+        self.overlay_visible
+            && self.minimized
+            && self.display_state != OddsDisplayState::Hidden
+            && self.phase.is_in_game()
     }
 
     /// Full state hash for the panel's change detection timer.
@@ -173,6 +198,9 @@ impl OddsViewModel {
         hash = hash
             .wrapping_mul(31)
             .wrapping_add(if self.minimized { 1 } else { 0 });
+        hash = hash
+            .wrapping_mul(31)
+            .wrapping_add(if self.overlay_visible { 1 } else { 0 });
         hash
     }
 
@@ -254,6 +282,7 @@ mod tests {
     #[test]
     fn combat_start_sets_pending_with_full_opacity() {
         let mut vm = OddsViewModel::new();
+        vm.set_overlay_visible(true);
         vm.on_combat_started();
         assert_eq!(vm.display_state(), &OddsDisplayState::Pending);
         assert_eq!(vm.phase(), &OddsPhase::Combat);
@@ -264,6 +293,7 @@ mod tests {
     #[test]
     fn result_during_combat_is_live() {
         let mut vm = OddsViewModel::new();
+        vm.set_overlay_visible(true);
         vm.on_combat_started();
         vm.set_result("Rhokk", 45.0, 5.0, 50.0, 8000);
         assert!(vm.has_result());
@@ -278,6 +308,7 @@ mod tests {
     #[test]
     fn recruit_phase_dims_last_result() {
         let mut vm = OddsViewModel::new();
+        vm.set_overlay_visible(true);
         vm.on_combat_started();
         vm.set_result("Rhokk", 45.0, 5.0, 50.0, 8000);
         vm.on_recruit_started();
@@ -290,6 +321,7 @@ mod tests {
     #[test]
     fn transient_failure_hides_panel_silently() {
         let mut vm = OddsViewModel::new();
+        vm.set_overlay_visible(true);
         vm.on_combat_started();
         vm.set_result("Rhokk", 45.0, 5.0, 50.0, 8000);
         vm.set_transient_failed();
@@ -302,6 +334,7 @@ mod tests {
     #[test]
     fn setup_error_shows_visible_message() {
         let mut vm = OddsViewModel::new();
+        vm.set_overlay_visible(true);
         vm.on_combat_started();
         vm.set_setup_error("Install Node.js for combat odds");
         assert!(vm.is_setup_error());
@@ -326,6 +359,7 @@ mod tests {
     #[test]
     fn minimize_and_restore() {
         let mut vm = OddsViewModel::new();
+        vm.set_overlay_visible(true);
         vm.on_combat_started();
         vm.set_result("Rhokk", 45.0, 5.0, 50.0, 8000);
 
@@ -343,6 +377,7 @@ mod tests {
     #[test]
     fn minimize_survives_combat_reset() {
         let mut vm = OddsViewModel::new();
+        vm.set_overlay_visible(true);
         vm.on_combat_started();
         vm.toggle_minimized();
         vm.on_recruit_started();
@@ -353,6 +388,7 @@ mod tests {
     #[test]
     fn game_start_and_end_clear_content() {
         let mut vm = OddsViewModel::new();
+        vm.set_overlay_visible(true);
         vm.on_combat_started();
         vm.set_result("Rhokk", 45.0, 5.0, 50.0, 8000);
         vm.on_game_ended();
@@ -367,6 +403,7 @@ mod tests {
     #[test]
     fn no_combat_yet_rejects_showing() {
         let mut vm = OddsViewModel::new();
+        vm.set_overlay_visible(true);
         vm.set_result("Rhokk", 45.0, 5.0, 50.0, 8000);
         // phase is None => not in game => don't show
         assert!(!vm.should_show());
@@ -394,5 +431,87 @@ mod tests {
         vm.set_result("Rhokk", 45.0, 5.0, 50.0, 8000);
         vm.on_recruit_started();
         assert_eq!(again, vm.state_hash());
+    }
+
+    // --- Overlay gate (Fix 5) ---
+
+    #[test]
+    fn gate_off_hides_panel_even_with_result() {
+        let mut vm = OddsViewModel::new();
+        vm.set_overlay_visible(false);
+        vm.on_combat_started();
+        vm.set_result("Rhokk", 45.0, 5.0, 50.0, 8000);
+        assert!(!vm.should_show_panel());
+        assert!(!vm.should_show_restore_button());
+    }
+
+    #[test]
+    fn gate_off_keeps_setup_error_pending_but_hidden() {
+        let mut vm = OddsViewModel::new();
+        vm.set_overlay_visible(false);
+        vm.on_combat_started();
+        vm.set_setup_error("Install Node.js for combat odds");
+        assert!(!vm.should_show_panel());
+        // State is preserved, only rendering is suppressed.
+        assert!(vm.is_setup_error());
+        assert_eq!(
+            vm.setup_error_message(),
+            Some("Install Node.js for combat odds")
+        );
+    }
+
+    #[test]
+    fn gate_reopen_shows_panel_again() {
+        let mut vm = OddsViewModel::new();
+        vm.on_combat_started();
+        vm.set_result("Rhokk", 45.0, 5.0, 50.0, 8000);
+        vm.set_overlay_visible(false);
+        assert!(!vm.should_show_panel());
+        vm.set_overlay_visible(true);
+        assert!(vm.should_show_panel());
+    }
+
+    #[test]
+    fn gate_reopen_shows_pending_setup_error_again() {
+        let mut vm = OddsViewModel::new();
+        vm.on_combat_started();
+        vm.set_setup_error("Install Node.js");
+        vm.set_overlay_visible(false);
+        assert!(!vm.should_show_panel());
+        vm.set_overlay_visible(true);
+        assert!(vm.should_show_panel());
+        assert!(vm.is_setup_error());
+    }
+
+    #[test]
+    fn minimize_state_preserved_across_gate_toggles() {
+        let mut vm = OddsViewModel::new();
+        vm.on_combat_started();
+        vm.set_result("Rhokk", 45.0, 5.0, 50.0, 8000);
+        vm.toggle_minimized();
+        vm.set_overlay_visible(false);
+        assert!(vm.is_minimized());
+        vm.set_overlay_visible(true);
+        assert!(vm.is_minimized());
+        assert!(!vm.should_show_panel());
+        assert!(vm.should_show_restore_button());
+    }
+
+    #[test]
+    fn gate_flip_detected_by_state_hash() {
+        let mut vm = OddsViewModel::new();
+        vm.set_overlay_visible(true);
+        vm.on_combat_started();
+        vm.set_result("Rhokk", 45.0, 5.0, 50.0, 8000);
+        let open_hash = vm.state_hash();
+        vm.set_overlay_visible(false);
+        assert_ne!(open_hash, vm.state_hash());
+    }
+
+    #[test]
+    fn default_gate_is_closed() {
+        let vm = OddsViewModel::new();
+        assert!(!vm.is_overlay_visible());
+        assert!(!vm.should_show());
     }
 }

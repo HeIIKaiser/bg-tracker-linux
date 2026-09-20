@@ -333,6 +333,11 @@ fn main() -> glib::ExitCode {
     let window_tx = tx.clone();
     let composition_tx = tx.clone();
 
+    // Shared "Hearthstone running" flag: set by the window detector thread
+    // (HearthstoneRunning/Stopped), checked by the combat-sim retry loop so
+    // pending retries can never dispatch without the game running (Fix 5).
+    let hs_running_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
     // Spawn tokio runtime on a background thread
     let _bg_thread = thread::spawn(move || {
         // Create a new tokio runtime for this thread
@@ -348,13 +353,17 @@ fn main() -> glib::ExitCode {
 
             // Forward window detector events to UI channel (runs independently)
             let window_tx_clone = window_tx.clone();
+            let hs_running_flag = Arc::clone(&hs_running_flag);
+            let hs_running_for_log = Arc::clone(&hs_running_flag);
             let window_forwarder = tokio::spawn(async move {
                 while let Ok(event) = window_rx.recv().await {
                     let ui_message = match event {
                         WindowDetectorEvent::HearthstoneRunning => {
+                            hs_running_flag.store(true, std::sync::atomic::Ordering::SeqCst);
                             UiCommand::Window(WindowCommand::HearthstoneRunning)
                         }
                         WindowDetectorEvent::HearthstoneStopped => {
+                            hs_running_flag.store(false, std::sync::atomic::Ordering::SeqCst);
                             UiCommand::Window(WindowCommand::HearthstoneStopped)
                         }
                         WindowDetectorEvent::GeometryChanged(geometry) => {
@@ -397,7 +406,7 @@ fn main() -> glib::ExitCode {
 
             // Run log watcher as independent task
             let log_watcher = tokio::spawn(async move {
-                if let Err(e) = run_log_watcher(log_path, tx).await {
+                if let Err(e) = run_log_watcher(log_path, tx, hs_running_for_log).await {
                     warn!("Log watcher error: {}", e);
                 }
             });
@@ -807,7 +816,11 @@ async fn fetch_hero_stats(
 }
 
 /// Run the log watcher on the tokio runtime.
-async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>) -> Result<()> {
+async fn run_log_watcher(
+    log_path: PathBuf,
+    tx: async_channel::Sender<UiMessage>,
+    hs_running: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<()> {
     info!("Starting log watcher for: {:?}", log_path);
 
     // Create components
@@ -870,6 +883,18 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
                 .next_retry_at
                 .saturating_duration_since(Instant::now());
             if timeout.is_zero() {
+                // Gate (Fix 5): never dispatch a simulation without
+                // Hearthstone running (e.g. the game closed mid-retry
+                // schedule, or a stale Power.log replay). Drop the pending
+                // entry — combat is over from the tracker's perspective.
+                if !hs_running.load(std::sync::atomic::Ordering::SeqCst) {
+                    info!(
+                        "Dropping pending combat simulation (turn {}) — Hearthstone not running",
+                        pending.turn
+                    );
+                    sim_wiring.pending = None;
+                    continue;
+                }
                 service_pending_combat_sim(&mut sim_wiring, controller.state(), &tx);
                 continue;
             }

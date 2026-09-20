@@ -26,6 +26,46 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (Sep 20 2026, bug fix — Fix 5: odds panel gated by global overlay visibility)
+
+**Win-Chances Fix 5: odds panel/restore button never shows when Hearthstone is
+not running (single source of truth) — COMPLETE**
+
+- **Bug:** the odds panel's 250 ms polling timer decided visibility purely
+  from the viewmodel (`should_show_panel()` / `should_show_restore_button()`),
+  with no knowledge of `hs_running`/`bg_active`, so a stale Power.log catch-up
+  result or a startup-time simulator setup error (Node.js missing) could pop
+  the panel up without any game running.
+- **OddsViewModel gate.** Added `overlay_visible` state with
+  `set_overlay_visible(bool)` / `is_overlay_visible()` (HS running AND BG
+  active). `should_show_panel()`, `should_show_restore_button()`,
+  `should_show()` now all require the gate; the gate is folded into
+  `state_hash()` so the poller re-syncs on gate flips. Content state
+  (including a pending setup error) is kept while the gate is closed — only
+  rendering is suppressed — and minimize state is preserved across gate
+  toggles so the restore button reappears correctly.
+- **UiMessageHandler mirror.** New `update_odds_gate()` sets
+  `vm.set_overlay_visible(hs_running && bg_active)` from the same places the
+  handler tracks those flags: `WindowCommand::HearthstoneRunning/Stopped`,
+  `GameCommand::Started`, `GameCommand::Ended`,
+  `GameCommand::CatchupComplete` (mid-game detection). Duplicate
+  `odds_window.hide()` call in HearthstoneStopped cleaned up.
+- **Sim dispatch gated (audit result).** The catch-up skip in the controller
+  (`is_catchup`) and the `!controller.is_catchup()` check around the
+  CombatStarted snapshot dispatch are both correct — but the pending-retry
+  loop (`service_pending_combat_sim` retries at 300/900/2000 ms) could still
+  fire without Hearthstone running (game closed mid-retry). Added a shared
+  `Arc<AtomicBool>` hs-running flag set by the window-detector forwarder
+  (`HearthstoneRunning/Stopped`); `run_log_watcher` drops any pending combat
+  simulation as soon as a retry deadline fires while HS is not running.
+- **Tests.** 7 new OddsViewModel gate tests (gate off hides with result,
+  setup error kept pending but hidden, gate reopen shows again, minimize
+  preserved across toggles, gate flip detected by `state_hash`, default
+  closed); existing content tests updated for the gate. No message-handler
+  test module exists for the odds pattern; HearthstoneStopped clearing is
+  unchanged.
+- cargo test --all-targets 358 green; clippy --all-targets 0 warnings; rust-skills review applied.
+
 ### Recent Changes (Sep 20 2026, bug fix — Fix 4: panel opacity/bar polish + odds honesty + accuracy diagnosis)
 
 **Win-Chances Fix 4: steady-dim panel opacity, deterministic proportional color

@@ -157,6 +157,7 @@ impl UiMessageHandler {
                 self.bg_active.set(false);
                 self.overlay.hide();
                 self.control_bar.hide();
+                self.update_odds_gate();
                 self.odds_window.hide();
 
                 // Hide all UI elements
@@ -634,6 +635,16 @@ impl UiMessageHandler {
     /// Get whether Hearthstone is currently running.
     pub fn is_hs_running(&self) -> bool {
         self.hs_running.get()
+    }
+
+    /// Update the odds viewmodel's overlay gate (Hearthstone running AND BG
+    /// game active). Called from every place that sets `hs_running`/`bg_active`
+    /// so the panel's visibility polling uses one consistent gate (Fix 5).
+    fn update_odds_gate(&self) {
+        let overlay_visible = self.hs_running.get() && self.bg_active.get();
+        if let Ok(mut vm) = self.odds_viewmodel.write() {
+            vm.set_overlay_visible(overlay_visible);
+        }
     }
 
     /// Get whether a BG game is currently active.
