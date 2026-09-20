@@ -26,6 +26,54 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (Sep 21 2026)
+
+**Win-Chances Step 2a: Simulator sidecar + SimulatorService (no UI/mapper wiring) - COMPLETE**
+- New `sidecar/` (JavaScript, our own code — hearthlinux's unlicensed sidecar used as
+  pattern reference only): `server.mjs` (JSON-lines over stdio: `ping`→`pong`,
+  `simulate`→throttled partials + final aggregate result; worker pool via
+  `node:worker_threads` — default 2, `BG_SIM_WORKERS` env, hard cap cores/2; trials
+  sharded by parent, counts/damage sums pooled at the end; per-job watchdog at
+  maxDuration+2s replies with partial shards and retires stuck workers; worker
+  stdout/stderr captured so library logs can't corrupt the JSON channel) and
+  `sim-worker.mjs` (per-shard driver over the library's `simulateBattle` generator,
+  ~350 MB card DB per worker, tribes/anomalies re-init per request)
+- Card-id validation in the sidecar BEFORE any trial runs: every hero/minion/
+  enchantment cardId checked against the card DB (`~/.cache/battlegrounds-tracker/
+  firestone-cards.json`, 7-day staleness warn) — unknown id → `error:` never a silent
+  100%-loss garbage result (spike gotcha verified). Sidecar exits with explicit error
+  line if the card DB file is missing.
+- Defensive request mapping: `includeOutcomeSamples: false` (full-replay Spectator
+  costs ~1/3 throughput), heroPowers forced-safe, `maxAcceptableDuration` passed
+  through from request (default 4000 ms = 80% of the 5 s client readline budget)
+- New `src/services/simulator.rs` (`SimulatorService`): lazily spawns
+  `node sidecar/server.mjs` (`BG_SIM_NODE_PATH` override, typed `SimError::NodeNotFound`),
+  5 s readline timeout per response line, restart-on-crash = one respawn+retry per
+  request attempt, `kill_on_drop` so no node orphan survives the service, public
+  surface: `ensure_running` / `ping` / `simulate(input, sims)` / `shutdown` (+ `pid()`
+  for diagnostics) — NOT yet wired into main.rs/controller (steps 2b/3)
+- Deviation from the brief (documented): the brief named the library's per-trial API
+  as `simulateSingleCombat` — that function does not exist in pinned 1.1.724. We use
+  the actually-exported `simulateBattle` generator (per-trial internally, yields
+  partials for free)
+- Spike gotcha re-confirmed in our validation loop: `BG_CS2_182` (the spike fixture's
+  minion id!) is NOT in the current card DB — the spike's own results for that minion
+  were silently-garbage; our sidecar now rejects such ids up front. Mapper (step 2b)
+  must resolve current-season ids exclusively
+- Tests: 11 unit tests — mock /bin/sh sidecars (ping, outcome, 200 ms readline timeout,
+  crash→respawn verified via pidfile, drop→/proc reaped, missing node, missing script)
+  + 4 contract tests against the REAL node sidecar (ping, 2000-sim result with
+  percentages summing to 100, unknown-card error, drop→no orphan) that skip at runtime
+  when node or the cached card DB is absent. Total: 280 lib + 31 integration tests
+  green; cargo fmt; clippy 0 warnings
+
+**Files Added/Modified:**
+- `sidecar/package.json`, `sidecar/package-lock.json` — pin @firestone-hs/simulate-bgs-battle 1.1.724
+- `sidecar/server.mjs`, `sidecar/sim-worker.mjs`, `sidecar/.gitignore` (node_modules)
+- `src/services/simulator.rs` — new SimulatorService + SimError/SimOutcome + tests
+- `src/services/mod.rs` — register `simulator` module
+- `docs/tasks.md` — this entry
+
 ### Recent Changes (Sep 20 2026)
 
 **Win-Chances Step 1: GameTag collision fix + tavern_tier population - COMPLETE**
