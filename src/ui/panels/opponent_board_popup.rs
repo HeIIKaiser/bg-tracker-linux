@@ -40,6 +40,9 @@ const TILE_ART_SIZE: i32 = 64;
 const TILE_WIDTH: i32 = 86;
 /// Minions per row before wrapping.
 const TILES_PER_ROW: usize = 7;
+/// Natural content width of the tile grid (tiles + inter-tile spacing):
+/// drives the popup width so the header labels sit adjacent to the name.
+const GRID_MIN_WIDTH: i32 = (TILE_WIDTH * TILES_PER_ROW as i32) + (6 * (TILES_PER_ROW as i32 - 1));
 /// Size of the hero orb in the header.
 const HERO_SIZE: i32 = 48;
 
@@ -412,7 +415,6 @@ impl OpponentBoardPopup {
             .decorated(false)
             .resizable(false)
             .modal(false)
-            .default_width(640)
             .build();
 
         // Initialize layer shell for Wayland overlay support
@@ -432,14 +434,19 @@ impl OpponentBoardPopup {
         window.set_anchor(Edge::Bottom, false);
         window.set_anchor(Edge::Right, false);
 
-        window.add_css_class("opponent-board-popup");
+        // Window surface itself is transparent — the themed background lives
+        // on the content container (same pattern as the opponents list
+        // panel, whose window class only clears the default background).
+        window.add_css_class("opponent-board-popup-window");
 
-        // Main container
+        // Main container: carries the themed dark rounded background for
+        // the whole popup (header row + tile grid).
         let container = GtkBox::new(Orientation::Vertical, 6);
-        container.set_margin_top(10);
-        container.set_margin_bottom(10);
-        container.set_margin_start(10);
-        container.set_margin_end(10);
+        container.add_css_class("opponent-board-popup");
+        // Width driven by the tile grid, not stretched: this keeps the
+        // hp / staleness labels adjacent to the hero name instead of
+        // pushed to the far edge of a monitor-wide box.
+        container.set_width_request(GRID_MIN_WIDTH);
 
         // Header: hero orb + name + hpLeft + staleness label
         let header = GtkBox::new(Orientation::Horizontal, 8);
@@ -449,9 +456,9 @@ impl OpponentBoardPopup {
 
         let name_label = Label::new(Some("Opponent"));
         name_label.add_css_class("opponent-name");
-        name_label.set_hexpand(true);
         name_label.set_halign(gtk4::Align::Start);
         name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        name_label.set_max_width_chars(14);
 
         let hp_label = Label::new(None::<&str>);
         hp_label.add_css_class("opponent-turn");
@@ -611,8 +618,9 @@ impl OpponentBoardPopup {
 
     /// Position the popup at the top-center of the game window.
     fn position_at_top_center(&self) {
-        // Popup width: tiles define the width; approximate for centering.
-        let popup_width: i32 = 640;
+        // Popup width: the grid-driven content box plus its padding and
+        // border (mirrors the `.opponent-board-popup` CSS).
+        let popup_width: i32 = GRID_MIN_WIDTH + 24 + 2;
         let margin_from_top: i32 = 15;
 
         let Some(display) = gdk4::Display::default() else {
@@ -702,12 +710,19 @@ impl Default for OpponentBoardPopup {
 }
 
 /// CSS stylesheet fragment for the popup, tiles and captions (applied from
-/// main alongside the rest of the overlay CSS).
+/// main alongside the rest of the overlay CSS). Background/border values
+/// mirror the shared theme (`theme::colors::BG_PRIMARY` / `BORDER_PANEL`),
+/// matching the opponents list panel.
 pub const BOARD_POPUP_CSS: &str = r#"
+.opponent-board-popup-window {
+    background-color: transparent;
+}
+
 .opponent-board-popup {
-    background-color: rgba(30, 30, 40, 0.95);
+    background-color: rgba(20, 20, 30, 0.95);
     border-radius: 8px;
-    border: 2px solid rgba(100, 100, 120, 0.8);
+    border: 2px solid rgba(100, 100, 120, 0.6);
+    padding: 10px 12px;
 }
 
 .opponent-name {
@@ -861,7 +876,9 @@ mod tests {
     #[test]
     fn css_contains_grid_and_tile_classes() {
         let css = OpponentBoardPopup::apply_css();
+        assert!(css.contains(".opponent-board-popup-window"));
         assert!(css.contains(".opponent-board-popup"));
+        assert!(css.contains("background-color: rgba(20, 20, 30, 0.95)"));
         assert!(css.contains(".opponent-name"));
         assert!(css.contains(".tile-stat"));
         assert!(css.contains(".tile-pips"));

@@ -26,6 +26,25 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (UI fix — opponent board popup background + width)
+
+**Visual bug fix: popup rendered its tiles/text over the game frame with no panel
+background, and stretched much wider than its content (hp/turn label pushed far right).**
+- `src/ui/panels/opponent_board_popup.rs` (container/background fix only — grid, gems,
+  pips, staleness label, async art loading and fallback tiles untouched):
+  - Themed background moved off the layer-shell window onto the content container,
+    mirroring the opponents-list pattern: window gets `opponent-board-popup-window`
+    (transparent), the content `GtkBox` gets `opponent-board-popup` — dark rounded
+    background `rgba(20, 20, 30, 0.95)` + `BORDER_PANEL`-style border + 10/12px padding,
+    same values as the shared theme / opponents list panel.
+  - Width now driven by the tile grid (new `GRID_MIN_WIDTH` width request = 7 tiles),
+    `default_width(640)` removed from the window, hero-name label no longer expands
+    (max 14 chars, ellipsized) — hp / "Turn N (last seen)" labels sit adjacent to the name.
+  - Top-center positioning estimate updated to match the grid-driven width.
+- Tests: popup CSS test extended (window transparent class + container bg).
+  `cargo test --all-targets` green (364 tests incl. the flaky-waived count),
+  `cargo clippy --all-targets` 0 warnings, `cargo fmt` clean.
+
 ### Recent Changes (STEP-BOARD3, Session C — popup UI rebuild + screenshot removal)
 
 **Feature: log-based opponent board — final step.**
