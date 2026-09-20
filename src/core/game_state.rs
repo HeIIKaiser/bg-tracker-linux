@@ -5,6 +5,19 @@
 
 use crate::core::entity::{EntityId, EntityManager};
 
+/// Hearthstone card id of the Battlegrounds ghost hero (the Kel'Thuzad
+/// "ghost" that takes over a dead opponent's board after elimination).
+/// Confirmed via the HearthDb entity cache (`TB_BaconShop_HERO_KelThuzad`,
+/// card db id 59194).
+pub const GHOST_HERO_CARD_ID: &str = "TB_BaconShop_HERO_KelThuzad";
+
+/// Returns true when `card_id` is the Battlegrounds ghost hero. Case-insensitive:
+/// the log's card id casing has drifted between patches.
+#[must_use]
+pub fn is_ghost_hero(card_id: &str) -> bool {
+    card_id.eq_ignore_ascii_case(GHOST_HERO_CARD_ID)
+}
+
 /// Phases of a Battlegrounds game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BgPhase {
@@ -450,8 +463,19 @@ impl GameState {
             best_by_number
                 .entry(player.player_number)
                 .and_modify(|existing| {
-                    // Replace if new has hero_entity_id and existing doesn't
-                    if player.hero_entity_id.is_some() && existing.hero_entity_id.is_none() {
+                    // Replace if new has hero_entity_id and existing doesn't,
+                    // or if the new row carries a real (non-ghost) hero while
+                    // the existing row is the post-elimination ghost.
+                    let existing_is_ghost =
+                        existing.hero_card_id.as_deref().is_some_and(is_ghost_hero);
+                    let new_is_real_hero = player
+                        .hero_card_id
+                        .as_deref()
+                        .is_some_and(|id| !is_ghost_hero(id));
+                    let prefer_new = (player.hero_entity_id.is_some()
+                        && existing.hero_entity_id.is_none())
+                        || (existing_is_ghost && new_is_real_hero);
+                    if prefer_new {
                         *existing = player;
                     }
                 })
@@ -462,6 +486,31 @@ impl GameState {
             .into_iter()
             .map(|(num, p)| (num, p.name.clone()))
             .collect()
+    }
+
+    /// Display name for one opponent number with ghost correction: prefers
+    /// a player row for the number whose hero is NOT the Kel'Thuzad ghost
+    /// (the dead opponent's original row survives in `players` next to the
+    /// post-elimination ghost row). Falls back to the first non-empty name,
+    /// mirroring `player_by_number`.
+    #[must_use]
+    pub fn display_name_for(&self, player_number: i32) -> Option<String> {
+        let non_ghost = self
+            .players
+            .iter()
+            .filter(|p| p.player_number == player_number && !p.is_local && !p.name.is_empty())
+            .find(|p| {
+                p.hero_card_id
+                    .as_deref()
+                    .is_some_and(|id| !is_ghost_hero(id))
+            })
+            .or_else(|| {
+                self.players
+                    .iter()
+                    .find(|p| p.player_number == player_number && !p.is_local && !p.name.is_empty())
+            })
+            .map(|p| p.name.clone());
+        non_ghost.filter(|name| !name.trim().is_empty())
     }
 
     /// Resets the game state for a new game.
@@ -1279,6 +1328,45 @@ mod tests {
         assert_eq!(names.len(), 1);
         assert!(!names.contains_key(&1)); // Local player excluded
         assert_eq!(names.get(&5), Some(&"Opponent".to_string()));
+    }
+
+    #[test]
+    fn test_ghost_hero_detection() {
+        assert!(is_ghost_hero("TB_BaconShop_HERO_KelThuzad"));
+        assert!(is_ghost_hero("TB_BaconShop_HERO_KelThuzad")); // log casing drift
+        assert!(!is_ghost_hero("TB_BaconShop_HERO_22"));
+        assert!(!is_ghost_hero(""));
+    }
+
+    #[test]
+    fn test_opponent_names_prefers_real_hero_over_ghost() {
+        let mut state = GameState::new();
+
+        // Mirrors the ghost scenario: the dead player's original row and the
+        // post-elimination Kel'Thuzad ghost row (a NEW hero entity linked to
+        // the same player number via its PLAYER_ID tag) coexist in state.
+        state.players.push(BgPlayer {
+            entity_id: 3,
+            player_number: 5,
+            name: "Canary".to_string(),
+            hero_entity_id: Some(3),
+            hero_card_id: Some("TB_BaconShop_HERO_CANARY".to_string()),
+            ..Default::default()
+        });
+        state.players.push(BgPlayer {
+            entity_id: 20,
+            player_number: 5,
+            name: "Kel'Thuzad".to_string(),
+            hero_entity_id: Some(20),
+            hero_card_id: Some("TB_BaconShop_HERO_KelThuzad".to_string()),
+            ..Default::default()
+        });
+
+        let names = state.opponent_names();
+        assert_eq!(names.get(&5), Some(&"Canary".to_string()));
+
+        // Single-opponent display name also resolves to the real hero.
+        assert_eq!(state.display_name_for(5).as_deref(), Some("Canary"));
     }
 
     #[test]

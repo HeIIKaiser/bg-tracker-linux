@@ -21,8 +21,51 @@ use std::sync::{Arc, Mutex};
 
 use tracing::{debug, warn};
 
-pub use snapshot::{BoardSnapshot, MinionSnapshot};
+pub use snapshot::{BoardSnapshot, MinionSnapshot, is_ghost_hero};
 pub use store::OpponentBoardStore;
+
+/// Resolved display hero for a player number: the snapshot's hero unless the
+/// snapshot was captured after elimination (the Kel'Thuzad "ghost" that the
+/// game stages on a dead player's board), in which case the hero from the
+/// last snapshot seen while the player was still alive. `is_ghost` keeps the
+/// ghost fact explicit so the header can badge it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeroDisplay {
+    /// Hero card id to render (real hero when a pre-elimination snapshot
+    /// exists, the ghost card id otherwise).
+    pub hero_card_id: String,
+    /// True when the player is currently playing as the ghost.
+    pub is_ghost: bool,
+}
+
+/// Resolve the display hero for a snapshot, using the per-game history
+/// (oldest first) to step back past the post-elimination captures.
+///
+/// Returns the snapshot's own hero untouched when it is not the ghost.
+#[must_use]
+pub fn resolve_hero_display(current: &BoardSnapshot, history: &[BoardSnapshot]) -> HeroDisplay {
+    if !is_ghost_hero(&current.hero_card_id) {
+        return HeroDisplay {
+            hero_card_id: current.hero_card_id.clone(),
+            is_ghost: false,
+        };
+    }
+
+    // Dead player: the last history entry whose hero is NOT the ghost is the
+    // last board seen while alive. History includes the current snapshot
+    // (SQLite write-through), so simply scan backwards.
+    let alive_hero = history
+        .iter()
+        .rev()
+        .find(|snap| !is_ghost_hero(&snap.hero_card_id))
+        .map(|snap| snap.hero_card_id.clone())
+        .unwrap_or_else(|| current.hero_card_id.clone());
+
+    HeroDisplay {
+        hero_card_id: alive_hero,
+        is_ghost: true,
+    }
+}
 
 /// Record the opponent side of a successful battle input into memory.
 ///
@@ -207,6 +250,44 @@ mod tests {
         assert!(m.taunt && m.reborn);
         assert!(!m.divine_shield && !m.poisonous);
         assert_eq!(m.board_position, 0);
+    }
+
+    #[test]
+    fn resolve_hero_display_passthrough_for_real_hero() {
+        let state = fixture();
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        let snapshot = BoardSnapshot::from_battle_input(&input, "game-1", 5, 7).expect("snapshot");
+
+        let display = resolve_hero_display(&snapshot, &[]);
+        assert_eq!(display.hero_card_id, "TB_BaconShop_HERO_22");
+        assert!(!display.is_ghost);
+    }
+
+    #[test]
+    fn resolve_hero_display_steps_past_ghost() {
+        let state = fixture();
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        let alive = BoardSnapshot::from_battle_input(&input, "game-1", 5, 7).expect("snapshot");
+        let mut ghost = alive.clone();
+        ghost.hero_card_id = "TB_BaconShop_HERO_KelThuzad".to_owned();
+        ghost.turn = 11;
+
+        let history = vec![alive, ghost];
+        let display = resolve_hero_display(&history[1], &history);
+        assert_eq!(display.hero_card_id, "TB_BaconShop_HERO_22");
+        assert!(display.is_ghost, "dead player still badges as ghost");
+    }
+
+    #[test]
+    fn resolve_hero_display_falls_back_to_ghost_when_no_history() {
+        let state = fixture();
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        let mut ghost = BoardSnapshot::from_battle_input(&input, "game-1", 5, 7).expect("snapshot");
+        ghost.hero_card_id = "TB_BaconShop_HERO_KelThuzad".to_owned();
+
+        let display = resolve_hero_display(&ghost, &[]);
+        assert_eq!(display.hero_card_id, "TB_BaconShop_HERO_KelThuzad");
+        assert!(display.is_ghost);
     }
 
     #[test]

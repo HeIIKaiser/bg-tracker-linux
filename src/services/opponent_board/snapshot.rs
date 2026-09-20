@@ -7,6 +7,12 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+/// The Battlegrounds ghost hero card id (Kel'Thuzad; see
+/// [`crate::core::game_state::GHOST_HERO_CARD_ID`]) and the matching
+/// [`is_ghost_hero`] checker, re-exported for callers of the
+/// opponent-board API.
+pub use crate::core::game_state::{GHOST_HERO_CARD_ID, is_ghost_hero};
+
 /// One minion as seen at combat start, in board order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

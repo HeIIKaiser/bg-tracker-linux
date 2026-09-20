@@ -33,7 +33,9 @@ use battlegrounds_tracker::services::log_watcher::LogWatcher;
 use battlegrounds_tracker::services::game_id::{
     generate_game_id, get_current_date, parse_game_id_from_log_timestamp,
 };
-use battlegrounds_tracker::services::opponent_board::{OpponentBoards, record_opponent_board};
+use battlegrounds_tracker::services::opponent_board::{
+    OpponentBoards, record_opponent_board, resolve_hero_display,
+};
 use battlegrounds_tracker::services::sim_mapper::{
     DEFAULT_SIMS, build_battle_input, is_dispatch_ready, sim_input_summary,
 };
@@ -183,10 +185,11 @@ struct CombatSimWiring {
 /// services.
 fn attempt_pending_combat_sim(pending: &PendingCombatSim, state: &GameState) -> CombatSimAttempt {
     let opponent_name = |state: &GameState| {
+        // Ghost-aware: a dead opponent's row carries the Kel'Thuzad
+        // ghost hero; prefer the original player row's real name so the
+        // combat-odds panel reads "vs <real hero>".
         state
-            .player_by_number(pending.opponent_id)
-            .map(|p| p.name.clone())
-            .filter(|n| !n.is_empty())
+            .display_name_for(pending.opponent_id)
             .unwrap_or_else(|| format!("player {}", pending.opponent_id))
     };
     let tomorrow = || {
@@ -592,7 +595,14 @@ fn main() -> glib::ExitCode {
                         opp.display_name, x, y
                     );
                     let snapshot = boards_clone.current_snapshot(opp.player_number);
-                    popup_clone.show(&opp.display_name, snapshot.as_ref(), x, y);
+                    // Ghost correction: when the opponent is dead the latest
+                    // snapshot carries the Kel'Thuzad ghost hero; resolve the
+                    // last non-ghost hero from the per-game history instead.
+                    let hero = snapshot.as_ref().map(|s| {
+                        let history = boards_clone.history(&s.game_id, opp.player_number);
+                        resolve_hero_display(s, &history)
+                    });
+                    popup_clone.show(&opp.display_name, snapshot.as_ref(), hero.as_ref(), x, y);
                 }
                 None => {
                     popup_clone.hide();
@@ -1144,9 +1154,7 @@ fn process_and_dispatch(
                         Ok(battle_input) => {
                             let opponent_name = controller
                                 .state()
-                                .player_by_number(opponent_id)
-                                .map(|p| p.name.clone())
-                                .filter(|n| !n.is_empty())
+                                .display_name_for(opponent_id)
                                 .unwrap_or_else(|| format!("player {opponent_id}"));
                             info!(
                                 "Dispatching combat simulation vs {} (turn {})",

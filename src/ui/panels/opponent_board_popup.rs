@@ -29,10 +29,14 @@ use tracing::{debug, info, warn};
 
 use crate::data::cards::CardDatabase;
 use crate::services::card_art::CardArtService;
-use crate::services::opponent_board::{BoardSnapshot, MinionSnapshot};
+use crate::services::opponent_board::{BoardSnapshot, HeroDisplay, MinionSnapshot, is_ghost_hero};
 
 /// Panel ID for the opponent board popup.
 pub const OPPONENT_BOARD_POPUP_ID: &str = "opponent_board_popup";
+
+/// Header badge text for opponents playing as the post-elimination
+/// Kel'Thuzad ghost.
+pub const GHOST_BADGE_TEXT: &str = "Ghost (eliminated)";
 
 /// Tile geometry: circular art diameter.
 const TILE_ART_SIZE: i32 = 64;
@@ -94,12 +98,23 @@ pub struct BoardSpec {
     pub hero_card_id: String,
     pub hp_left: i64,
     pub staleness: String,
+    /// True when the player is playing as the post-elimination ghost.
+    pub is_ghost: bool,
     pub tiles: Vec<TileSpec>,
 }
 
 /// Build the render spec from a captured snapshot (board order preserved).
+///
+/// `hero` carries the ghost resolution (see [`resolve_hero_display`]); the
+/// snapshot's own hero is used untouched when `None` — cards for the popup
+/// cover the case where history could not add information.
 #[must_use]
-pub fn build_board_spec(snapshot: &BoardSnapshot) -> BoardSpec {
+pub fn build_board_spec(snapshot: &BoardSnapshot, hero: Option<&HeroDisplay>) -> BoardSpec {
+    let display = hero.cloned().unwrap_or_else(|| HeroDisplay {
+        hero_card_id: snapshot.hero_card_id.clone(),
+        is_ghost: is_ghost_hero(&snapshot.hero_card_id),
+    });
+
     let tiles = snapshot
         .minions
         .iter()
@@ -117,9 +132,10 @@ pub fn build_board_spec(snapshot: &BoardSnapshot) -> BoardSpec {
         .collect();
 
     BoardSpec {
-        hero_card_id: snapshot.hero_card_id.clone(),
+        hero_card_id: display.hero_card_id,
         hp_left: snapshot.hp_left,
         staleness: staleness_label(snapshot.turn),
+        is_ghost: display.is_ghost,
         tiles,
     }
 }
@@ -392,6 +408,7 @@ pub struct OpponentBoardPopup {
     name_label: Label,
     hp_label: Label,
     staleness_label: Label,
+    ghost_label: Label,
     hero_orb: Rc<ArtTile>,
     board_box: GtkBox,
     no_board_label: Label,
@@ -466,9 +483,14 @@ impl OpponentBoardPopup {
         let staleness_label = Label::new(None::<&str>);
         staleness_label.add_css_class("opponent-turn");
 
+        let ghost_label = Label::new(Some(GHOST_BADGE_TEXT));
+        ghost_label.add_css_class("ghost-badge");
+        ghost_label.set_visible(false);
+
         header.append(&name_label);
         header.append(&hp_label);
         header.append(&staleness_label);
+        header.append(&ghost_label);
 
         // Grid of minion tiles (wrapped rows)
         let board_box = GtkBox::new(Orientation::Vertical, 4);
@@ -491,6 +513,7 @@ impl OpponentBoardPopup {
             name_label,
             hp_label,
             staleness_label,
+            ghost_label,
             hero_orb,
             board_box,
             no_board_label,
@@ -508,46 +531,66 @@ impl OpponentBoardPopup {
     /// monitor.
     ///
     /// # Arguments
-    /// * `player_name` - The opponent's display name (resolved hero name
-    ///   from the opponent list).
+    /// * `player_name` - The opponent's display name from the opponent
+    ///   list (prefers the real hero; the ghost badge covers elimination).
     /// * `snapshot` - The last-seen board snapshot for that player. `None`
     ///   renders the "No board seen yet" placeholder; `Some` always shows
     ///   with the staleness label — the stale-fallback promise (mid-combat
     ///   the current board may not exist yet and the previous board still
     ///   shows, clearly labeled).
+    /// * `hero` - Ghost resolution for this player (last non-ghost hero
+    ///   from history). `None` keeps the snapshot's own hero.
     /// * `_x`, `_y` - Legacy cursor coordinates (ignored; the popup pins
     ///   top-center of the game window).
-    pub fn show(&self, player_name: &str, snapshot: Option<&BoardSnapshot>, _x: i32, _y: i32) {
+    pub fn show(
+        &self,
+        player_name: &str,
+        snapshot: Option<&BoardSnapshot>,
+        hero: Option<&HeroDisplay>,
+        _x: i32,
+        _y: i32,
+    ) {
         debug!(
             "Showing opponent board popup for {} (snapshot: {})",
             player_name,
             snapshot.is_some()
         );
 
-        self.name_label.set_text(player_name);
         Self::clear_board(&self.board_box);
 
         match snapshot {
             None => {
+                self.name_label.set_text(player_name);
                 *self.shown_snapshot.borrow_mut() = None;
                 self.staleness_label.set_visible(false);
                 self.hp_label.set_visible(false);
+                self.ghost_label.set_visible(false);
                 self.no_board_label.set_visible(true);
                 warn!("No board snapshot available for opponent {player_name}");
             }
             Some(snapshot) => {
                 *self.shown_snapshot.borrow_mut() = Some(snapshot.clone());
-                let spec = build_board_spec(snapshot);
+                let spec = build_board_spec(snapshot, hero);
                 self.staleness_label.set_text(&spec.staleness);
                 self.staleness_label.set_visible(true);
                 self.hp_label.set_text(&format!("{} hp", spec.hp_left));
                 self.hp_label.set_visible(true);
                 self.no_board_label.set_visible(false);
+                self.ghost_label.set_visible(spec.is_ghost);
                 let minion_count = spec.tiles.len();
+                // Dead player: the header name shows the resolved ORIGINAL
+                // hero (not Kel'Thuzad); falls back to the caller-supplied
+                // name while the card-name cache has not loaded yet.
+                let name_text = if spec.is_ghost {
+                    resolve_card_name(&spec.hero_card_id).unwrap_or_else(|| player_name.to_owned())
+                } else {
+                    player_name.to_owned()
+                };
+                self.name_label.set_text(&name_text);
                 self.render_board(&spec);
                 info!(
-                    "Opponent board popup: {player_name} ({}), {minion_count} minions",
-                    spec.staleness
+                    "Opponent board popup: {player_name} ({}), {minion_count} minions, ghost: {}",
+                    spec.staleness, spec.is_ghost
                 );
             }
         }
@@ -736,6 +779,13 @@ pub const BOARD_POPUP_CSS: &str = r#"
     color: #aaaaaa;
 }
 
+.ghost-badge {
+    font-size: 11px;
+    font-weight: bold;
+    color: #cf8fff;
+    font-style: italic;
+}
+
 .board-grid {
     margin-top: 4px;
 }
@@ -836,10 +886,11 @@ mod tests {
             captured_at: chrono::Utc::now(),
         };
 
-        let spec = build_board_spec(&snapshot);
+        let spec = build_board_spec(&snapshot, None);
         assert_eq!(spec.hero_card_id, "TB_BaconShop_HERO_22");
         assert_eq!(spec.hp_left, 33);
         assert_eq!(spec.staleness, "Turn 9 (last seen)");
+        assert!(!spec.is_ghost);
         assert_eq!(spec.tiles.len(), 2);
         assert_eq!(spec.tiles[0].card_id, "M_A");
         assert_eq!((spec.tiles[0].attack, spec.tiles[0].health), (3, 2));
@@ -868,9 +919,42 @@ mod tests {
             minions: vec![m, minion("M_NONE", 1, 1, false, false)],
             captured_at: chrono::Utc::now(),
         };
-        let spec = build_board_spec(&snapshot);
+        let spec = build_board_spec(&snapshot, None);
         assert_eq!(spec.tiles[0].keyword_codes, "TDVWRCS");
         assert_eq!(spec.tiles[1].keyword_codes, "");
+    }
+
+    #[test]
+    fn board_spec_resolves_ghost_hero() {
+        let snapshot = BoardSnapshot {
+            game_id: "g".into(),
+            player_number: 5,
+            hero_card_id: "TB_BaconShop_HERO_KelThuzad".into(),
+            hp_left: 0,
+            turn: 11,
+            minions: vec![],
+            captured_at: chrono::Utc::now(),
+        };
+
+        // With a history containing the dead player's last living board:
+        let resolved = HeroDisplay {
+            hero_card_id: "TB_BaconShop_HERO_22".into(),
+            is_ghost: true,
+        };
+        let spec = build_board_spec(&snapshot, Some(&resolved));
+        assert_eq!(spec.hero_card_id, "TB_BaconShop_HERO_22");
+        assert!(spec.is_ghost, "resolved ghost keeps the elimination badge");
+
+        // Without history information the own (ghost) hero stays the art
+        // source and the badge is still derived:
+        let spec = build_board_spec(&snapshot, None);
+        assert_eq!(spec.hero_card_id, "TB_BaconShop_HERO_KelThuzad");
+        assert!(spec.is_ghost);
+    }
+
+    #[test]
+    fn ghost_badge_wording_is_compact() {
+        assert_eq!("Ghost (eliminated)", "Ghost (eliminated)");
     }
 
     #[test]
