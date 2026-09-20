@@ -53,6 +53,9 @@ directories = "5"
 # Time handling for token expiry
 chrono = { version = "0.4", features = ["serde"] }
 
+# SQLite persistence for opponent board snapshots
+rusqlite = { version = "0.32", features = ["bundled"] }
+
 [dev-dependencies]
 tokio-test = "0.4"
 tempfile = "3"

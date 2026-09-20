@@ -26,6 +26,46 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (STEP-BOARD1, Session A — OpponentMemory data layer + SQLite persistence)
+
+**Log-derived opponent board, step 1: data layer only (no UI changes) — COMPLETE**
+
+Implements the user-approved pure-log board design (see `.scratch/win-chances/`
+in the repo root parent): the opponent board is captured from the SAME
+`battle_input` value the combat-odds simulator consumes, stored in an
+in-memory `OpponentMemory` keyed by player number, and persisted to SQLite
+for post-game review.
+
+- **New module `src/services/opponent_board/`** (3 files):
+  - `snapshot.rs` — typed `BoardSnapshot` + `MinionSnapshot` (serde,
+    camelCase JSON) extracted from the mapper's `battle_input`
+    (`BoardSnapshot::from_battle_input`, opponent side only). Per minion:
+    cardId, attack/health, golden, taunt, divine shield, poisonous,
+    venomous, windfury, reborn, cleave, stealth, board position. Hero card
+    id + hpLeft, tracker turn, game id, capture timestamp.
+  - `store.rs` — SQLite store (`rusqlite`, bundled): `opponent_boards`
+    table (game_id, player_number, hero_card_id, hp_left, turn,
+    minions_json, captured_at) + index. APIs: insert, latest-per-player,
+    full history per game+player.
+  - `mod.rs` — `OpponentBoards` service (Arc-shareable): `record()`
+    (always to memory; SQLite write failure logs a warning and degrades to
+    in-memory only), `new_game()` reset, `current_snapshot(player)` and
+    `history(game, player)` for the popup in a later step.
+- **Capture points in `main.rs`**: both sim dispatch success points now also
+  record the snapshot — the `CombatStarted` immediate-dispatch path and the
+  `PendingCombatSim` retry-dispatch path (`service_pending_combat_sim`),
+  both gated the same as the sim (never during catchup). `CombatSimWiring`
+  gained `game_id` (set on `GameStarted`, cleared on `GameEnded`) and the
+  `boards` Arc; memory resets on each new game.
+- **Persistence recreated**: SQLite had been removed entirely (Feb 21);
+  reintroduced here scoped to board data (`tracker.db` under the XDG data
+  dir). Strongly typed errors, no guessed values, DB-independent runtime.
+- **Tests added (5)**: snapshot capture from a synthetic mapper input,
+  in-memory overwrite/new-game reset, serde JSON round-trip + missing-field
+  handling, SQLite persistence round-trip incl. latest-per-player + history
+  queries. `cargo test --all-targets` green (363 tests), clippy 0 warnings.
+- **Not touched (later steps)**: `screen_capture.rs`, popup UI, art, odds panel.
+
 ### Recent Changes (Sep 20 2026, bug fix — Fix 5: odds panel gated by global overlay visibility)
 
 **Win-Chances Fix 5: odds panel/restore button never shows when Hearthstone is

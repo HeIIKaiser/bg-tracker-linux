@@ -29,6 +29,7 @@ use battlegrounds_tracker::services::api::hsreplay::HSReplayClient;
 use battlegrounds_tracker::services::log_parser::{HeroChoice, LogParser};
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
 
+use battlegrounds_tracker::services::opponent_board::{OpponentBoards, record_opponent_board};
 use battlegrounds_tracker::services::screen_capture::ScreenshotStorage;
 use battlegrounds_tracker::services::sim_mapper::{
     DEFAULT_SIMS, build_battle_input, is_dispatch_ready, sim_input_summary,
@@ -142,6 +143,18 @@ enum CombatSimAttempt {
     GiveUp,
 }
 
+/// Resolve the tracker's data directory (XDG data dir, falling back to
+/// `~/.local/share/battlegrounds-tracker`), where the opponent-board
+/// SQLite store lives.
+fn tracker_data_dir() -> PathBuf {
+    directories::ProjectDirs::from("net", "hsreplay", "battlegrounds-tracker")
+        .map(|dirs| dirs.data_dir().to_path_buf())
+        .unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/home".into());
+            PathBuf::from(home).join(".local/share/battlegrounds-tracker")
+        })
+}
+
 /// Wiring for combat-odds dispatch: the persistent simulator sidecar plus
 /// any simulation currently awaiting a snapshot retry (see
 /// [`PendingCombatSim`]). Passed through `process_and_dispatch` and serviced
@@ -151,6 +164,11 @@ struct CombatSimWiring {
     simulator: Arc<tokio::sync::Mutex<SimulatorService>>,
     /// Simulation pending a retry, if any.
     pending: Option<PendingCombatSim>,
+    /// Current tracker game id (set on `GameStarted`, cleared on
+    /// `GameEnded`) — used to key opponent-board captures.
+    game_id: Option<String>,
+    /// Log-derived opponent board memory with SQLite write-through.
+    boards: Arc<OpponentBoards>,
 }
 
 /// Run one retry attempt for a pending combat simulation.
@@ -245,10 +263,21 @@ fn service_pending_combat_sim(
             );
             tokio::spawn(run_simulation_task(
                 Arc::clone(&wiring.simulator),
-                battle_input,
-                opponent_name,
+                battle_input.clone(),
+                opponent_name.clone(),
                 ui_tx.clone(),
             ));
+            // Same reuse point as the combat-start path: whatever the
+            // simulator finally dispatched also feeds the opponent memory.
+            if let Some(game_id) = wiring.game_id.as_deref() {
+                record_opponent_board(
+                    &wiring.boards,
+                    &battle_input,
+                    game_id,
+                    p.opponent_id,
+                    p.turn,
+                );
+            }
             wiring.pending = None;
         }
         CombatSimAttempt::RetryIn(delay) => {
@@ -857,10 +886,16 @@ async fn run_log_watcher(
     let simulator: Arc<tokio::sync::Mutex<SimulatorService>> =
         Arc::new(tokio::sync::Mutex::new(SimulatorService::default()));
 
+    // Opponent board memory (log-derived) with SQLite write-through. DB
+    // unavailability degrades to in-memory operation only.
+    let boards = OpponentBoards::open_shared(&tracker_data_dir().join("tracker.db"));
+
     // Combat-odds dispatch wiring (sidecar + snapshot-retry state).
     let mut sim_wiring = CombatSimWiring {
         simulator,
         pending: None,
+        game_id: None,
+        boards,
     };
 
     info!("Watching for log changes... Press Ctrl+C to exit.");
@@ -1039,6 +1074,8 @@ fn process_and_dispatch(
                 });
                 // A new game invalidates any simulation pending from the previous one.
                 sim_wiring.pending = None;
+                sim_wiring.game_id = Some(game_id.clone());
+                sim_wiring.boards.new_game();
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::Started { game_id }));
             }
 
@@ -1054,6 +1091,7 @@ fn process_and_dispatch(
 
                 // Drop any simulation pending from the final combat.
                 sim_wiring.pending = None;
+                sim_wiring.game_id = None;
 
                 // Send GameEnded to hide overlay
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::Ended));
@@ -1131,10 +1169,25 @@ fn process_and_dispatch(
                             );
                             tokio::spawn(run_simulation_task(
                                 Arc::clone(&sim_wiring.simulator),
-                                battle_input,
-                                opponent_name,
+                                battle_input.clone(),
+                                opponent_name.clone(),
                                 ui_tx.clone(),
                             ));
+                            // Record the opponent side of the SAME battle input the
+                            // simulator just received (reuse, don't re-parse).
+                            if let Some(game_id) = sim_wiring.game_id.as_deref() {
+                                record_opponent_board(
+                                    &sim_wiring.boards,
+                                    &battle_input,
+                                    game_id,
+                                    opponent_id,
+                                    turn,
+                                );
+                            } else {
+                                warn!(
+                                    "No game_id at combat start — opponent board for player {opponent_id} not recorded"
+                                );
+                            }
                         }
                         Err(e) => {
                             // Snapshot incomplete right now — the opponent's
