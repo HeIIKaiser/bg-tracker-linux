@@ -543,3 +543,41 @@ The architecture is **fundamentally sound** for its current scope. The GameContr
 2. ~~SQLite database~~ **Removed** (Feb 21) - Database complexity eliminated, session tracking removed
 
 The codebase is well-positioned for Phase 5 (Combat Simulator) development.
+
+---
+
+## Win-Chances Accuracy Gaps (Sep 20 2026 — Fix 4 diagnosis)
+
+Verified against the live session of Sep 20 (7 games replayed with
+`examples/diag_fix4.rs`, 11 scorably decided combats; 0 hits, all misses
+`W ≈100%` predicted but LOST clearly — incl. the reported turn-4
+`local 2 minions [10/7 …] vs opp 4 minions [BG31_801 1/1 …]` combat):
+
+**Diagnosis.** At the dispatch point the mapper's snapshot is NOT stale and
+no parser/mapper bug was found: the opponent's board entities at dispatch
+match the log's reveal values exactly (SHOW_ENTITY / fresh combat copies,
+e.g. Forest Rover 1/1, Intrepid Botanist 3/4, 2× Prodigious Tusker 2/5).
+Local side likewise matched (Tusked Camper 10/7 + Intrepid Botanist 5/4).
+The miss is a **known v1 sim-input gap** — the static-board prediction
+cannot see these mechanics, which systematically under-represent a
+*scaling* opponent (the sim is optimistic exactly while the visible board
+favors the user):
+
+1. **Start-of-combat effects** applied after our snapshot: trinket
+   "ALL Will Burn!" (+2 ATK to *all* minions at combat start — confirmed in
+   the log: every combat minion's ATK ticked up at MAIN_START), hero powers,
+   trinket spellcraft.
+2. **Per-player "this game" carry-over buffs** (e.g. Forest Rover/Beetle
+   buffs, stored on player-entity tags, not on the mapped minions).
+3. **In-combat scaling** the sim can't model from static tags — Rally /
+   Prodigious Tusker blood-gem generation (+2/+2 per attack), deathrattle
+   beetle resummons with those buffs.
+4. **Enchantment entities not merged** into mapped stats.
+
+**Mitigation (Fix 4, no number-hacking):** the UI renders extreme
+predictions honestly as `>99%` / `<1%` (never a naked 100.0%), and the
+replay verification tool `examples/diag_fix4.rs` compares predicted W/T/L
+against the actual outcome (hero hp deltas between CombatStarted and the
+next RecruitStarted) and reports the session hit rate. Gap categories above
+fund future accuracy work (v2 sim input: player tags + enchantment merge +
+trinket/hero-power effects).

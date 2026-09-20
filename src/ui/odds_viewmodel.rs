@@ -1,8 +1,9 @@
 //! ViewModel for the combat odds panel.
 //!
 //! Holds the state for displaying combat win/tie/loss odds (tickets 03/05):
-//! - Live result during Combat phase (full opacity)
-//! - Last combat's result during Recruit phase, dimmed
+//! - Live result during Combat phase (steady dim panel styling — the panel
+//!   opacity never jumps to full: combat start produces no brightening flash)
+//! - Last combat's result during Recruit phase, slightly dimmer
 //! - Transient failures hide the panel silently for that combat
 //! - Setup failures (Node.js missing) show a short visible message
 //! - Minimized state (panel hidden, small restore button shown)

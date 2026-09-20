@@ -9,6 +9,13 @@
 //! Minimize/restore follows the established composition-guides pattern:
 //! a minimize button on the panel hides it and shows a small restore button
 //! window; the minimize state lives on the viewmodel.
+//!
+//! Opacity policy (Fix 4): the panel is styled at a steady, dim opacity in
+//! BOTH phases — the live combat result is never shown at full opacity, so
+//! combat start produces no brightening flash; the stale (Recruit) state is
+//! only slightly dimmer. Extreme odds are shown honestly as `>99%` / `<1%`.
+//! The color bar is drawn pixel-proportionally from the real allocation; it
+//! always fills the full inner width for the same numbers.
 
 use crate::ui::odds_viewmodel::{OddsDisplayState, OddsViewModel};
 use crate::ui::theme;
@@ -36,11 +43,95 @@ const GAME_MARGIN_RIGHT_PX: i32 = 20;
 /// Horizontal padding inside the color bar row (leads to small side gutters).
 const BAR_ROW_HPADDING_PX: i32 = 8;
 
-/// Width of the odds-content box — also the width used for the color bar's
-/// proportional segments. GTK allocates children proportionally to their
-/// hexpand + minimum size; setting a single fixed min width keeps the
-/// percentages visually lined up with the bar segments.
+/// Width of the odds-content box. The color bar is drawn on a full-width
+/// drawing area, so segments may reach this width but the actual pixel math
+/// always comes from the real allocation.
 const ODDS_CONTENT_WIDTH_PX: i32 = 190;
+
+/// Height of the proportional color bar in pixels.
+const BAR_HEIGHT_PX: i32 = 6;
+
+/// Steady panel opacity, applied in BOTH phases: the panel stays dim during
+/// combat as well (no bright flash / full-opacity jump anywhere).
+const PANEL_OPACITY: f64 = 0.75;
+
+/// Slightly dimmer opacity for the stale (Recruit) state — a subtle
+/// difference, never a brightening transition.
+const PANEL_STALE_OPACITY: f64 = 0.6;
+
+/// Render a percentage with the honesty rule: never show a naked extremity.
+/// Predictions above 99% are displayed as `>99%`, below 1% as `<1%` — the
+/// sampled simulation can never prove an outcome is impossible.
+#[must_use]
+pub fn format_pct(pct: f64) -> String {
+    if pct >= 99.0 {
+        ">99%".to_string()
+    } else if pct <= 1.0 {
+        "<1%".to_string()
+    } else {
+        format!("{pct:.1}%")
+    }
+}
+
+/// Parse a theme hex color (`#rrggbb`) into [`gdk4::RGBA`]; nonzero-length
+/// or malformed channels fall back to black.
+fn rgba(hex: &str) -> gdk4::RGBA {
+    const FALLBACK: u8 = 0;
+    let channel = |r: std::ops::Range<usize>| {
+        hex.get(r)
+            .and_then(|s| u8::from_str_radix(s, 16).ok())
+            .unwrap_or(FALLBACK)
+    };
+    gdk4::RGBA::new(
+        f32::from(channel(1..3)) / 255.0,
+        f32::from(channel(3..5)) / 255.0,
+        f32::from(channel(5..7)) / 255.0,
+        1.0,
+    )
+}
+
+/// Draw the proportional three-segment color bar into the given snapshot
+/// context: each segment width is its percentage share of the actual
+/// allocation. The bar always spans the full allocation width.
+fn draw_proportional_bar(
+    ctx: &cairo::Context,
+    width: i32,
+    height: i32,
+    segments: &[(f64, gdk4::RGBA)],
+) {
+    use cairo::Operator;
+
+    let width = i32::max(width, 0) as f64;
+    let height = i32::max(height, 0) as f64;
+    let total: f64 = segments.iter().map(|(pct, _)| *pct).sum();
+    // Normalize so the sum of segments always fills the width exactly.
+    let scale = if total > 0.0 { 100.0 / total } else { 0.0 };
+
+    // Clear to transparent so the backing panel shows through untouched.
+    let _ = ctx.save();
+    ctx.set_operator(Operator::Clear);
+    ctx.rectangle(0.0, 0.0, width, height);
+    let _ = ctx.fill();
+    let _ = ctx.restore();
+
+    let mut offset = 0.0_f64;
+    for (pct, rgba_color) in segments {
+        let seg_w = (pct.max(0.0) * scale) / 100.0 * width;
+        // Last segment clips to the right edge, keeping the bar full-width.
+        let seg_w = if offset + seg_w > width {
+            width - offset
+        } else {
+            seg_w
+        };
+        if seg_w > 0.0 {
+            let (r, g, b) = (rgba_color.red(), rgba_color.green(), rgba_color.blue());
+            ctx.set_source_rgba(f64::from(r), f64::from(g), f64::from(b), 1.0);
+            ctx.rectangle(offset, 0.0, seg_w, height);
+            let _ = ctx.fill();
+            offset += seg_w;
+        }
+    }
+}
 
 /// The odds panel window plus its restore-button window.
 pub struct OddsPanelWindow {
@@ -382,14 +473,15 @@ impl OddsPanelWindow {
             return;
         };
 
-        // Numbers row: three labels sharing available space evenly
+        // Numbers row: three labels sharing available space evenly. Extreme
+        // odds are rendered honestly: >99% / <1% (never a naked 100.0%).
         let numbers_row = GtkBox::new(Orientation::Horizontal, 0);
         numbers_row.add_css_class("odds-numbers-row");
 
         for (text, css) in [
-            (format!("W {win:.1}%"), "odds-win"),
-            (format!("T {tie:.1}%"), "odds-tie"),
-            (format!("L {loss:.1}%"), "odds-loss"),
+            (format!("W {}", format_pct(win)), "odds-win"),
+            (format!("T {}", format_pct(tie)), "odds-tie"),
+            (format!("L {}", format_pct(loss)), "odds-loss"),
         ] {
             let label = Label::new(Some(&text));
             label.add_css_class("odds-number");
@@ -402,27 +494,30 @@ impl OddsPanelWindow {
         }
         content.append(&numbers_row);
 
-        // Proportional color bar
-        let bar_row = GtkBox::new(Orientation::Horizontal, 2);
+        // Proportional color bar: a single full-width drawing area. Pixel
+        // math comes from the actual allocation at draw time, so segments
+        // are strictly proportional to the three percentages and span the
+        // full inner width — identical for the same numbers at any panel
+        // width (GTK's box space-distribution is not proportional, so we do
+        // not delegate segment widths to layout).
+        let bar_row = GtkBox::new(Orientation::Horizontal, 0);
         bar_row.add_css_class("odds-bar-row");
-        bar_row.set_margin_start(1);
-        bar_row.set_margin_end(1);
 
-        let segments = [
-            (win, "odds-bar-win"),
-            (tie, "odds-bar-tie"),
-            (loss, "odds-bar-loss"),
-        ];
-        // Ensure all values contribute proportionally; minimum sliver 1 px.
-        let total = (win + tie + loss).max(0.1);
-        for (pct, css) in segments {
-            let segment = GtkBox::new(Orientation::Horizontal, 0);
-            segment.add_css_class(css);
-            // Segment width is its share of the content width, never zero.
-            let width = ((pct / total) * ODDS_CONTENT_WIDTH_PX as f64) as i32;
-            segment.set_size_request(width.clamp(1, ODDS_CONTENT_WIDTH_PX), 6);
-            bar_row.append(&segment);
-        }
+        let segments: Vec<(f64, gdk4::RGBA)> = [
+            (win, rgba(theme::colors::DIFFICULTY_EASY)),
+            (tie, rgba(theme::colors::TIER_S)),
+            (loss, rgba(theme::colors::DIFFICULTY_HARD)),
+        ]
+        .into_iter()
+        .collect();
+
+        let bar = gtk4::DrawingArea::new();
+        bar.set_content_height(BAR_HEIGHT_PX);
+        bar.set_hexpand(true);
+        bar.set_draw_func(move |_, ctx, width, height| {
+            draw_proportional_bar(ctx, width, height, &segments);
+        });
+        bar_row.append(&bar);
         content.append(&bar_row);
 
         // Sims footer
@@ -446,9 +541,13 @@ impl OddsPanelWindow {
                 background-color: {bg_primary};
                 border-radius: 8px;
                 padding: 8px;
+                /* Steady, dim styling in BOTH phases: the combat result is
+                   never shown at full opacity, so combat start produces no
+                   brightening flash. */
+                opacity: {panel_opacity};
             }}
             .odds-panel.odds-dimmed {{
-                opacity: 0.45;
+                opacity: {panel_stale_opacity};
             }}
             .odds-header-row {{
                 margin-bottom: 6px;
@@ -479,10 +578,9 @@ impl OddsPanelWindow {
             .odds-loss {{ color: {odds_loss}; }}
             .odds-bar-row {{
                 margin-bottom: 4px;
+                margin-left: 1px;
+                margin-right: 1px;
             }}
-            .odds-bar-win {{ background-color: {odds_win}; border-radius: 2px; }}
-            .odds-bar-tie {{ background-color: {odds_tie}; }}
-            .odds-bar-loss {{ background-color: {odds_loss}; border-radius: 2px; }}
             .odds-sims {{
                 color: {text_disabled};
                 font-size: 10px;
@@ -495,6 +593,8 @@ impl OddsPanelWindow {
             odds_win = theme::colors::DIFFICULTY_EASY,
             odds_tie = theme::colors::TIER_S,
             odds_loss = theme::colors::DIFFICULTY_HARD,
+            panel_opacity = PANEL_OPACITY,
+            panel_stale_opacity = PANEL_STALE_OPACITY,
         );
 
         let provider = gtk4::CssProvider::new();
@@ -504,5 +604,30 @@ impl OddsPanelWindow {
             &provider,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_pct;
+
+    // Extreme predictions must be shown honestly (>99% / <1%), never as a
+    // naked 100.0% / 0.0% that implies the outcome is certain/impossible.
+    #[test]
+    fn extreme_odds_are_capped() {
+        assert_eq!(format_pct(100.0), ">99%");
+        assert_eq!(format_pct(99.5), ">99%");
+        assert_eq!(format_pct(99.0), ">99%");
+        assert_eq!(format_pct(0.0), "<1%");
+        assert_eq!(format_pct(0.5), "<1%");
+        assert_eq!(format_pct(1.0), "<1%");
+    }
+
+    #[test]
+    fn midrange_odds_show_one_decimal() {
+        assert_eq!(format_pct(50.0), "50.0%");
+        assert_eq!(format_pct(45.25), "45.2%");
+        assert_eq!(format_pct(1.1), "1.1%");
+        assert_eq!(format_pct(98.9), "98.9%");
     }
 }

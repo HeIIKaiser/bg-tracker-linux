@@ -26,6 +26,49 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (Sep 20 2026, bug fix — Fix 4: panel opacity/bar polish + odds honesty + accuracy diagnosis)
+
+**Win-Chances Fix 4: steady-dim panel opacity, deterministic proportional color
+bar, honest extreme-odds display + replay verification of predicted vs actual
+outcomes — COMPLETE**
+
+- **Opacity (user report: panel brightens at combat start, too bright overall).**
+  `ui/panels/odds_panel.rs`: the panel is now styled at a steady, dim opacity in
+  BOTH phases (`PANEL_OPACITY = 0.75`), combat start produces no flash/full-opacity
+  jump; the stale (Recruit) state is only slightly dimmer (`0.6`, was `0.45`) so
+  the combat-vs-recruit distinction is subtle. No hard bright state exists anymore.
+- **Color bar (user report: fills inconsistently).** Root cause confirmed: the six
+  box segments relied on GTK box space-distribution (not proportional to their
+  minimum widths → fills sometimes fell short). Replaced the three sized GtkBoxes
+  with ONE full-width `DrawingArea` whose `draw_func` maps each segment from the
+  percentages onto the REAL allocation in pixels; the last segment clips to the
+  right edge so the bar always spans the full inner width — identical for the
+  same numbers at any panel width. The per-segment CSS classes/colors are now
+  drawn via cairo (theme colors converted at draw time).
+- **Accuracy (user report: predicted W 100% but lost clearly).** Diagnosed with
+  the replay tooling on the session's Power.log (turn 4 vs Master Nguyen): at the
+  dispatch point the opp board (Forest Rover 1/1, Intrepid Botanist 3/4,
+  2× Prodigious Tusker 2/5) exactly matches the log's SHOW_ENTITY/combat-copy
+  values, and the local board matched too — no mapper/parser staleness. The miss
+  is the documented v1 sim-input gap: start-of-combat effects (trinket "ALL Will
+  Burn!" gives ALL minions +2 ATK right after our snapshot — confirmed on every
+  minion in the log), per-player "this game" buffs (beetles), in-combat blood-gem
+  scaling (Rally/Prodigious Tusker), and unmerged enchantment entities. Per
+  instructions no numbers were hacked: the panel now shows extreme predictions
+  honestly as `>99%` / `<1%` (new `format_pct`), and the full gap analysis is
+  documented in `docs/tech-debt.md` (Win-Chances Accuracy Gaps).
+- **Replay verification extended:** new `examples/diag_fix4.rs` replays a real
+  Power.log through the production parser → controller pipeline, at every combat
+  runs the real sidecar for the predicted W/T/L, reads the actual result from
+  hero effective-health deltas (CombatStarted → next RecruitStarted), prints one
+  line per combat and the session hit rate. Run on the Sep 20 session log
+  (7 games): 29 dispatched+predicted combats, 11 scorable wrong-decision rows —
+  0 hits, all misses were `W ≈100%` → actual LOST (systematic optimism, see
+  tech-debt entry). Early-game rows were skipped as unreliable when a side's
+  effective health *rose* inside the window (player re-resolution artifact).
+- Tests: `cargo test --all-targets` 351 green (new: `format_pct` extreme/midrange
+  tests), `cargo fmt` clean, clippy 0 warnings.
+
 ### Recent Changes (Sep 20 2026, bug fix — Fix 3)
 
 **Win-Chances Fix 3: live odds always "L 100%" though offline replay was sane —
