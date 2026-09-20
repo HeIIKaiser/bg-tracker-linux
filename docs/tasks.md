@@ -26,6 +26,63 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (Sep 20 2026, bug fix — Fix 3)
+
+**Win-Chances Fix 3: live odds always "L 100%" though offline replay was sane —
+catch-up parser swallowed the local hero's FULL_ENTITY block - COMPLETE**
+
+- Symptom (new real session after Fix 2): every combat logged
+  `Combat odds vs ...: W 0.0% / T 0.0% / L 100.0% (8000 sims)`, while the Fix-2
+  offline replay of that session's Power.log showed correct non-empty boards
+  (loses legitimately only where the matchup is genuinely lopsided).
+- Root cause (verified by line-exact live-semantics replay): `LogParser::parse_line`
+  starved raw lines when `pending_lines` was non-empty — a queued close line was
+  consumed and returned, but the CURRENT raw line was discarded instead of being
+  re-queued. During catch-up (GameState + PowerTaskList interleaved) this displaced
+  the local hero's `FULL_ENTITY - Creating ID=98` header (Power.log line ~506423 of
+  the session's new game) and its whole tag block, so the hero entity never received
+  its CONTROLLER tag. The sim mapper's `controller_id()` then fell back to a stale
+  player entity id (23) that matched no minion (real controller = 8) → LOCAL board
+  mapped empty for the WHOLE session; once the opponent's combat entities were
+  revealed to one side, every trial was a loss (verified: two empty-board inputs
+  simulate as ties, one-empty local board simulates as L 100% — exactly the report).
+- Secondary: the +300 ms retry dispatched on a mid-scrub state (both boards noted
+  ZONE=REMOVEDFROMGAME at the BOARD_VISUAL_STATE flip before re-population), so
+  even malformed states got dispatched — the map step trivially queuing an
+  empty/half input was the second gate missing.
+- Fix 1 (log_parser.rs): when consuming a pending queue line, the current raw line
+  is no longer discarded — it is re-queued behind so every line parses exactly once.
+- Fix 2 (sim_mapper.rs): new `is_dispatch_ready` completeness gate — both sides need
+  ≥1 board minion with attack and health > 0 for instant dispatch. The initial
+  CombatStarted snapshot and every retry now defer structurally incomplete inputs
+  into the pending loop; within the existing retry budget (300/900/2000 ms) waiting
+  costs nothing, the LAST attempt ships whatever exists, and a true mapper error
+  still resolves to GiveUp (silent hide). New `sim_input_summary()` prints one
+  compact debug line at every dispatch:
+  `Combat sim input vs Sneed: local 1 minions [BG32_236 2/2], hpLeft local = 40, opp 0 minions, hpLeft opp = 40, turn 1`
+  (final budget-exhausted attempt ships with the same line). Example from the fixed
+  pipeline on the session log: dispatch state at combat 1 maps
+  `local 1 minions [BG32_236 2/2] hp 40 / opp hero BG21_HERO_030 hp 40` instead of
+  the empty local board.
+- Regression test `tests/parser_interleave_test.rs`: minimal catch-up block
+  (FULL_ENTITY closing on a TAG_CHANGE line followed by the hero header) asserts the
+  hero's FULL_ENTITY + CONTROLLER tag survive; replayed old parser loses it.
+  New mapper dispatch-gate/summary tests; main.rs retry semantics tests extended
+  (incomplete→retry within budget, incomplete on last attempt ships as-is).
+- Verification: linear replay of the real session Power.log now maps the local hero
+  `TB_BaconShop_HERO_44_SKIN_E` with controller 8 and a real local board (2/2 turn-1
+  minion) at all three dispatch points (formerly: 0 minions both sides); opponent
+  boards populate via their combat SHOW_ENTITY reveals and, when they arrive too
+  late, are shipped only on the last retry. Simulated dispatch-ready combats produce
+  winner-dominated odds that match an independent hand-check of the two mapped
+  boards (e.g. turn 1: local 2/2 alone vs opp 3/3+2/2+3/3(ds)+1/4 → L 100%, correct).
+  Note the mapped boards at dispatch reflect on-combat duplicate entities
+  mid-reveal (same on-board-stat policy as the Fix-2 replay), not re-created
+  shop-time boards — a known accepted limitation, not a regression.
+- Verified: `cargo test` 350 total green (308 lib + 6 bin + 15 catchup + 16
+  integration + 2 parser-interleave + 2 replay + 1 doc), `cargo fmt` clean,
+  clippy 0 warnings. Openspec waived (win-chances wayfinder effort).
+
 ### Recent Changes (Sep 20 2026, bug fix — Fix 2)
 
 **Win-Chances Fix 2: combat odds always "Tie 100%" — CARDTYPE values parsed as 0,

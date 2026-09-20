@@ -297,10 +297,18 @@ impl LogParser {
             }
         }
 
-        // Check if there are pending lines to process first
+        // Check if there are pending lines to process first. The queued line
+        // is returned as the event, but the CURRENT raw line must not be
+        // discarded: it is queued behind so every line is parsed exactly once
+        // (used to drop interleaved lines during catch-up, which lost whole
+        // FULL_ENTITY blocks — e.g. the local hero — and with them the
+        // entity's CONTROLLER tag).
         if !self.pending_lines.is_empty() {
             let pending = self.pending_lines.remove(0);
             if let Some(event) = self.parse_content(&pending) {
+                if self.parse_content(content).is_some() {
+                    self.pending_lines.push(content.to_string());
+                }
                 return Some(event);
             }
         }

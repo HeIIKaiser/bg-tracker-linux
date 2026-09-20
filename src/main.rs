@@ -30,7 +30,9 @@ use battlegrounds_tracker::services::log_parser::{HeroChoice, LogParser};
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
 
 use battlegrounds_tracker::services::screen_capture::ScreenshotStorage;
-use battlegrounds_tracker::services::sim_mapper::{DEFAULT_SIMS, build_battle_input};
+use battlegrounds_tracker::services::sim_mapper::{
+    DEFAULT_SIMS, build_battle_input, is_dispatch_ready, sim_input_summary,
+};
 use battlegrounds_tracker::services::simulator::SimulatorService;
 use battlegrounds_tracker::services::window_detector::{
     WindowDetector, WindowDetectorEvent, is_hearthstone_running,
@@ -159,23 +161,51 @@ struct CombatSimWiring {
 /// effects so tests can drive [`attempt_pending_combat_sim`] with mocked
 /// services.
 fn attempt_pending_combat_sim(pending: &PendingCombatSim, state: &GameState) -> CombatSimAttempt {
+    let opponent_name = |state: &GameState| {
+        state
+            .player_by_number(pending.opponent_id)
+            .map(|p| p.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| format!("player {}", pending.opponent_id))
+    };
+    let tomorrow = || {
+        COMBAT_SIM_RETRY_DELAYS
+            .get(pending.failed_retries as usize + 1)
+            .copied()
+    };
     match build_battle_input(state, Some(pending.opponent_id)) {
-        Ok(battle_input) => {
-            let opponent_name = state
-                .player_by_number(pending.opponent_id)
-                .map(|p| p.name.clone())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| format!("player {}", pending.opponent_id));
-            CombatSimAttempt::Dispatch(battle_input, opponent_name)
+        Ok(battle_input) if is_dispatch_ready(&battle_input) => {
+            CombatSimAttempt::Dispatch(battle_input, opponent_name(state))
         }
-        Err(e) => match COMBAT_SIM_RETRY_DELAYS.get(pending.failed_retries as usize + 1) {
+        // Snapshot resolves but is structurally incomplete: half of the
+        // boards mid-scrub, one side empty. Keep retrying while the budget
+        // lasts — the LAST attempt ships whatever exists.
+        Ok(incomplete_input) => {
+            if let Some(delay) = tomorrow() {
+                debug!(
+                    "Combat simulation retry {} incomplete (turn {}): {} — retrying in {delay:?}",
+                    pending.failed_retries + 1,
+                    pending.turn,
+                    sim_input_summary(&incomplete_input),
+                );
+                CombatSimAttempt::RetryIn(delay)
+            } else {
+                debug!(
+                    "Combat simulation: retry budget exhausted with incomplete input (turn {}) — shipping it anyway: {}",
+                    pending.turn,
+                    sim_input_summary(&incomplete_input),
+                );
+                CombatSimAttempt::Dispatch(incomplete_input, opponent_name(state))
+            }
+        }
+        Err(e) => match tomorrow() {
             Some(delay) => {
                 debug!(
                     "Combat simulation retry {} failed (turn {}): {e} — retrying in {delay:?}",
                     pending.failed_retries + 1,
                     pending.turn
                 );
-                CombatSimAttempt::RetryIn(*delay)
+                CombatSimAttempt::RetryIn(delay)
             }
             None => {
                 debug!(
@@ -207,6 +237,11 @@ fn service_pending_combat_sim(
                 opponent_name,
                 p.turn,
                 p.failed_retries + 1
+            );
+            debug!(
+                "Combat sim input vs {}: {}",
+                opponent_name,
+                sim_input_summary(&battle_input)
             );
             tokio::spawn(run_simulation_task(
                 Arc::clone(&wiring.simulator),
@@ -1038,6 +1073,21 @@ fn process_and_dispatch(
                     // so deep-copying the input JSON is the whole
                     // "snapshot" — no lock is held across the await below.
                     match build_battle_input(controller.state(), Some(opponent_id)) {
+                        Ok(battle_input) if !is_dispatch_ready(&battle_input) => {
+                            // Snapshot resolves but is structurally incomplete
+                            // (boards mid-scrub / one side empty). Defer to
+                            // the timer-based retry loop.
+                            debug!(
+                                "Deferring combat simulation (turn {turn}): incomplete sim input — {}",
+                                sim_input_summary(&battle_input)
+                            );
+                            sim_wiring.pending = Some(PendingCombatSim {
+                                opponent_id,
+                                turn,
+                                failed_retries: 0,
+                                next_retry_at: Instant::now() + COMBAT_SIM_RETRY_DELAYS[0],
+                            });
+                        }
                         Ok(battle_input) => {
                             let opponent_name = controller
                                 .state()
@@ -1048,6 +1098,11 @@ fn process_and_dispatch(
                             info!(
                                 "Dispatching combat simulation vs {} (turn {})",
                                 opponent_name, turn
+                            );
+                            debug!(
+                                "Combat sim input vs {}: {}",
+                                opponent_name,
+                                sim_input_summary(&battle_input)
                             );
                             tokio::spawn(run_simulation_task(
                                 Arc::clone(&sim_wiring.simulator),
@@ -1182,12 +1237,36 @@ mod tests {
             hero.set_tag(GameTag::Controller, controller);
         }
 
+        // One viable minion per side so the built input passes
+        // `is_dispatch_ready` (the dispatch-retry contract).
+        for (id, controller, pos, atk) in [(30, 2, 1, 2), (31, 3, 1, 3)] {
+            let minion = entities.get_or_create(id);
+            minion.set_card_id("BG_TEST_MINION");
+            minion.set_tag(GameTag::CardId, 4); // CARDTYPE MINION
+            minion.set_tag(GameTag::Zone, 1); // ZONE_PLAY
+            minion.set_tag(GameTag::ZonePosition, pos);
+            minion.set_tag(GameTag::Controller, controller);
+            minion.set_tag(GameTag::Atk, atk);
+            minion.set_tag(GameTag::Health, 4);
+        }
+
         state.set_local_player_id(2);
         state
     }
 
-    /// Apply what the `PLAYER_ID` tag change does after ~200 ms: fix the
-    /// opponent's player number from the placeholder to the real value.
+    /// Void the boards entirely (no viable minion on either side) — mirrors
+    /// the mid-scrub combat-transition state that produced guaranteed-loss
+    /// inputs.
+    fn strip_minions(mut state: GameState) -> GameState {
+        for id in [30, 31] {
+            if let Some(m) = state.entities_mut().get_mut(id) {
+                m.set_tag(GameTag::Atk, 0);
+                m.set_tag(GameTag::Health, 0);
+            }
+        }
+        state
+    }
+
     fn player_id_arrives(mut state: GameState) -> GameState {
         state
             .player_by_number_mut(607)
@@ -1259,6 +1338,60 @@ mod tests {
             matches!(outcome, CombatSimAttempt::GiveUp),
             "expected give-up, got {outcome:?}"
         );
+    }
+
+    #[test]
+    fn incomplete_input_waits_within_the_retry_budget() {
+        // Player number has arrived but the boards are mid-scrubbed (no
+        // viable minion) -> must NOT dispatch; stays pending.
+        let state = player_id_arrives(state_before_player_id());
+        let state = strip_minions(state);
+        let pending = PendingCombatSim {
+            failed_retries: 1,
+            ..pending_sim()
+        };
+        let outcome = attempt_pending_combat_sim(&pending, &state);
+        let CombatSimAttempt::RetryIn(delay) = outcome else {
+            panic!("expected retry on incomplete input, got {outcome:?}")
+        };
+        assert_eq!(delay, COMBAT_SIM_RETRY_DELAYS[2]);
+    }
+
+    #[test]
+    fn incomplete_input_ships_on_the_last_attempt() {
+        let state = player_id_arrives(state_before_player_id());
+        let state = strip_minions(state);
+        let pending = PendingCombatSim {
+            failed_retries: 2, // no next delay -> final attempt
+            ..pending_sim()
+        };
+        let outcome = attempt_pending_combat_sim(&pending, &state);
+        let CombatSimAttempt::Dispatch(battle_input, _) = outcome else {
+            panic!("expected final-attempt dispatch, got {outcome:?}")
+        };
+        // Ships whatever exists, still a well-formed input, even though the
+        // boards are not dispatch-ready (zero-attack/zero-health minions).
+        assert!(battle_input.get("playerBoard").is_some());
+        let opp_board = battle_input["opponentBoard"]["board"].as_array().unwrap();
+        assert!(!opp_board.is_empty(), "the zero-stat minion still maps");
+    }
+
+    #[test]
+    fn dispatch_ready_input_produces_a_useful_summary_line() {
+        let state = player_id_arrives(state_before_player_id());
+        let input = build_battle_input(&state, Some(5)).expect("input resolves");
+        assert!(super::is_dispatch_ready(&input));
+        let summary = super::sim_input_summary(&input);
+        assert!(
+            summary.contains("local 1 minions [BG_TEST_MINION 2/4]"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("opp 1 minions [BG_TEST_MINION 3/4]"),
+            "{summary}"
+        );
+        assert!(summary.contains("hpLeft local = 40"), "{summary}");
+        assert!(summary.contains("turn 1"), "{summary}");
     }
 
     #[test]

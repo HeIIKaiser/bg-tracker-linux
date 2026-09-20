@@ -185,6 +185,53 @@ pub fn build_battle_input(
     }))
 }
 
+/// Compact one-line summary of a built sim input for the dispatch debug
+/// line. Makes live mismatch reports diagnosable from the tracker log alone:
+/// minion counts, first card id + its stats per side, hero hp, and the turn.
+#[must_use]
+pub fn sim_input_summary(input: &serde_json::Value) -> String {
+    let mut summary = String::new();
+    for (label, key) in [("local", "playerBoard"), ("opp", "opponentBoard")] {
+        let board = &input[key]["board"];
+        let players = &input[key]["player"];
+        let minions = board.as_array().map(Vec::len).unwrap_or(0);
+        summary.push_str(&format!(" {label} {minions} minions"));
+        if let Some(first) = board.get(0) {
+            summary.push_str(&format!(
+                " [{} {}/{}]",
+                first["cardId"].as_str().unwrap_or("?"),
+                first["attack"],
+                first["health"]
+            ));
+        }
+        summary.push_str(&format!(", hpLeft {} = {}", label, players["hpLeft"]));
+    }
+    summary.push_str(&format!(", turn {}", input["gameState"]["currentTurn"]));
+    summary.trim_start().to_owned()
+}
+
+/// Minimal completeness check before dispatching a simulation: BOTH sides
+/// must have at least one board minion with attack and health > 0.
+///
+/// The map step happily succeeds on half-scrubbed combat transitions (one or
+/// both boards mid-refresh), which fed the sidecar guaranteed-garbage inputs;
+/// the caller may instead keep retrying until this passes or the retry
+/// budget is exhausted (last attempt still ships whatever exists).
+#[must_use]
+pub fn is_dispatch_ready(input: &serde_json::Value) -> bool {
+    for board in ["playerBoard", "opponentBoard"] {
+        let has_viable = input[board]["board"].as_array().is_some_and(|minions| {
+            minions.iter().any(|m| {
+                m["attack"].as_i64().unwrap_or(0) > 0 && m["health"].as_i64().unwrap_or(0) > 0
+            })
+        });
+        if !has_viable {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,6 +557,64 @@ mod tests {
             outcome.won_percent, outcome.tied_percent, outcome.lost_percent, 2_000
         );
         assert!(outcome.trials() > 0);
+    }
+
+    #[test]
+    fn dispatch_ready_requires_viable_minions_on_both_sides() {
+        let mut state = fixture();
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        assert!(is_dispatch_ready(&input), "fixture has viable minions");
+
+        // All minions at 0 attack & 0 health -> not ready.
+        for id in [100, 101, 200, 300, 301] {
+            if let Some(e) = state.entities_mut().get_mut(id) {
+                e.set_tag(GameTag::Atk, 0);
+                e.set_tag(GameTag::Health, 0);
+            }
+        }
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        assert!(
+            !is_dispatch_ready(&input),
+            "empty boards are not dispatchable"
+        );
+
+        // Opponent board empty -> not ready.
+        let mut state = fixture();
+        state
+            .entities_mut()
+            .get_mut(200)
+            .expect("opp minion")
+            .set_tag(GameTag::Zone, 6);
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        assert!(
+            !is_dispatch_ready(&input),
+            "one-sided empty board is not dispatchable"
+        );
+    }
+
+    #[test]
+    fn dispatch_ready_ignores_zero_attack_minions() {
+        let mut state = fixture();
+        state
+            .entities_mut()
+            .get_mut(100)
+            .expect("minion")
+            .set_tag(GameTag::Atk, 0);
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        // Local side still has a viable 2-attack minion (101): ready.
+        assert!(is_dispatch_ready(&input));
+    }
+
+    #[test]
+    fn summary_lists_counts_stats_and_turn() {
+        let state = fixture();
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        let s = sim_input_summary(&input);
+        assert!(s.contains("local 2 minions [BG_MINION_A 4/3]"), "{s}");
+        assert!(s.contains("hpLeft local = 42"), "{s}");
+        assert!(s.contains("opp 1 minions [BG_MINION_C 1/7]"), "{s}");
+        assert!(s.contains("hpLeft opp = 40"), "{s}");
+        assert!(s.contains("turn 7"), "{s}");
     }
 
     #[test]
