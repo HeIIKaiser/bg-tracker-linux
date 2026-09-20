@@ -18,6 +18,13 @@ owned by simulator.rs service, own JSON-lines sidecar, UiMessage→OddsViewModel
 once-per-combat, 80% timeout budget).
 06 RESOLVED (packaging: system nodejs required, npm packages vendored into AppImage,
 sim version pinned per release, offline sim path; AppImage 18→~45 MB).
+08 RESOLVED (perf: 8000 sims, 2 workers default + config knob, 4s maxAcceptableDuration,
+no throttling).
+
+### MAP COMPLETE — all 7 tickets resolved (01-08), route to shipped feature is clear.
+Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, docs,
+commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
+simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
 ### Recent Changes (Feb 21 2026)
 
