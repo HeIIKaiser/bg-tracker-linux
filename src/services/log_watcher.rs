@@ -103,8 +103,7 @@ impl LogWatcher {
         "pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs";
 
     /// Suffix appended inside each Bottles bottle to reach the Hearthstone Logs dir.
-    const BOTTLES_HS_LOGS_SUFFIX: &'static str =
-        "drive_c/Program Files (x86)/Hearthstone/Logs";
+    const BOTTLES_HS_LOGS_SUFFIX: &'static str = "drive_c/Program Files (x86)/Hearthstone/Logs";
 
     /// Hearthstone log.config content required for Power.log output.
     ///
@@ -178,7 +177,10 @@ Verbose=True
         if candidates.is_empty() {
             info!("No Hearthstone Logs directories discovered");
         } else {
-            info!("Discovered {} Hearthstone Logs candidate(s):", candidates.len());
+            info!(
+                "Discovered {} Hearthstone Logs candidate(s):",
+                candidates.len()
+            );
             for c in &candidates {
                 info!("  - {:?}", c);
             }
@@ -246,7 +248,10 @@ Verbose=True
         let install_dir = match logs_dir.parent() {
             Some(dir) => dir,
             None => {
-                debug!("Cannot determine Hearthstone install dir from {:?}", logs_dir);
+                debug!(
+                    "Cannot determine Hearthstone install dir from {:?}",
+                    logs_dir
+                );
                 return;
             }
         };
@@ -302,15 +307,13 @@ Verbose=True
 
         // --- Bottles (Flatpak) ---
         // Scan all bottles: ~/.var/app/com.usebottles.bottles/data/bottles/bottles/*/
-        let bottles_base =
-            home_path.join(".var/app/com.usebottles.bottles/data/bottles/bottles");
+        let bottles_base = home_path.join(".var/app/com.usebottles.bottles/data/bottles/bottles");
         if bottles_base.is_dir() {
             debug!("Scanning Bottles base: {:?}", bottles_base);
             if let Ok(entries) = fs::read_dir(&bottles_base) {
                 for entry in entries.filter_map(std::result::Result::ok) {
                     if entry.path().is_dir() {
-                        let candidate =
-                            entry.path().join(Self::BOTTLES_HS_LOGS_SUFFIX);
+                        let candidate = entry.path().join(Self::BOTTLES_HS_LOGS_SUFFIX);
                         if candidate.is_dir() {
                             debug!("Found Bottles Hearthstone Logs: {:?}", candidate);
                             found.push(candidate);
@@ -322,15 +325,13 @@ Verbose=True
 
         // --- Steam/Proton ---
         // Scan all compatdata: ~/.local/share/Steam/steamapps/compatdata/*/
-        let compatdata_base =
-            home_path.join(".local/share/Steam/steamapps/compatdata");
+        let compatdata_base = home_path.join(".local/share/Steam/steamapps/compatdata");
         if compatdata_base.is_dir() {
             debug!("Scanning Steam compatdata: {:?}", compatdata_base);
             if let Ok(entries) = fs::read_dir(&compatdata_base) {
                 for entry in entries.filter_map(std::result::Result::ok) {
                     if entry.path().is_dir() {
-                        let candidate =
-                            entry.path().join(Self::STEAM_HS_LOGS_SUFFIX);
+                        let candidate = entry.path().join(Self::STEAM_HS_LOGS_SUFFIX);
                         if candidate.is_dir() {
                             debug!(
                                 "Found Steam/Proton Hearthstone Logs in {:?}: {:?}",

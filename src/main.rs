@@ -36,13 +36,13 @@ use battlegrounds_tracker::ui::panels::hero_picking_window::HeroPickingWindow;
 use battlegrounds_tracker::ui::panels::opponent_board_popup::OpponentBoardPopup;
 use battlegrounds_tracker::ui::panels::opponent_list::OpponentListWindow;
 // Note: TurnCounterPanel is no longer used - turn counter moved to ControlBarWindow
+use battlegrounds_tracker::ui::panels::control_bar::{ActiveGuide, ControlBarWindow};
+use battlegrounds_tracker::ui::theme;
 use battlegrounds_tracker::ui::{
     BgTrackerApp, CompositionCommand, CompositionGuidesViewModel, GameCommand, GameViewModel,
     HeroPickingCommand, HeroPickingViewModel, OpponentCommand, OverlayManager, PanelContainer,
     UiCommand, UiMessageHandler, WindowCommand,
 };
-use battlegrounds_tracker::ui::panels::control_bar::{ControlBarWindow, ActiveGuide};
-use battlegrounds_tracker::ui::theme;
 // Type alias for backward compatibility
 use battlegrounds_tracker::ui::UiMessage;
 use std::sync::RwLock;
@@ -56,8 +56,7 @@ fn main() -> glib::ExitCode {
         let _ = std::fs::create_dir_all(&logs_dir);
     }
 
-    let log_file =
-        File::create(logs_dir.join("tracker.log")).expect("Failed to create log file");
+    let log_file = File::create(logs_dir.join("tracker.log")).expect("Failed to create log file");
 
     // Create a layer for stdout
     let stdout_layer = tracing_subscriber::fmt::layer()
@@ -275,20 +274,17 @@ fn main() -> glib::ExitCode {
         });
 
         // Create hero picking window (separate interactive window, not part of overlay)
-        let hero_picking_window = std::rc::Rc::new(HeroPickingWindow::new(
-            Arc::clone(&activate_hero_vm),
-        ));
+        let hero_picking_window =
+            std::rc::Rc::new(HeroPickingWindow::new(Arc::clone(&activate_hero_vm)));
 
         // Create composition guides window (separate interactive window, not part of overlay)
         use battlegrounds_tracker::ui::panels::CompositionGuidesWindow;
-        let composition_window = std::rc::Rc::new(CompositionGuidesWindow::new(
-            Arc::clone(&activate_composition_vm),
-        ));
+        let composition_window = std::rc::Rc::new(CompositionGuidesWindow::new(Arc::clone(
+            &activate_composition_vm,
+        )));
 
         // Create control bar window (turn counter + guide toggle buttons at top-right)
-        let control_bar = std::rc::Rc::new(ControlBarWindow::new(
-            Arc::clone(&activate_viewmodel),
-        ));
+        let control_bar = std::rc::Rc::new(ControlBarWindow::new(Arc::clone(&activate_viewmodel)));
 
         // BG-only overlay visibility state tracking
         // Overlay is only shown when BOTH conditions are true:
@@ -298,7 +294,11 @@ fn main() -> glib::ExitCode {
         let hs_running_initial = is_hearthstone_running();
         info!(
             "Initial state: Hearthstone {}",
-            if hs_running_initial { "running" } else { "not running" }
+            if hs_running_initial {
+                "running"
+            } else {
+                "not running"
+            }
         );
         // Overlay starts hidden - will be shown when BG game starts (via CatchupComplete or GameStarted)
 
@@ -306,31 +306,35 @@ fn main() -> glib::ExitCode {
         // Using Rc<RefCell<>> to allow delayed captures via glib::timeout
         use std::cell::RefCell;
         use std::rc::Rc;
-        let screenshot_storage: Rc<RefCell<Option<ScreenshotStorage>>> = Rc::new(RefCell::new(None));
-        let current_geometry: Rc<RefCell<Option<battlegrounds_tracker::services::x11_geometry::WindowGeometry>>> = Rc::new(RefCell::new(None));
-        
+        let screenshot_storage: Rc<RefCell<Option<ScreenshotStorage>>> =
+            Rc::new(RefCell::new(None));
+        let current_geometry: Rc<
+            RefCell<Option<battlegrounds_tracker::services::x11_geometry::WindowGeometry>>,
+        > = Rc::new(RefCell::new(None));
+
         // Opponent board popup and list window for hover-to-view screenshots
         let opponent_popup = Rc::new(OpponentBoardPopup::new());
         let opponent_list = Rc::new(OpponentListWindow::new());
-        
+
         // Wire up hover callback: when hovering over opponent in list, show popup
         {
             let popup_clone = Rc::clone(&opponent_popup);
-            opponent_list.set_hover_callback(move |hover_info, x, y| {
-                match hover_info {
-                    Some((opp, screenshot_path, screenshot_turn)) => {
-                        debug!("Opponent list hover: {} at ({}, {})", opp.display_name, x, y);
-                        popup_clone.show(
-                            &opp.display_name,
-                            screenshot_path.map(|p| p.as_path()),
-                            screenshot_turn,
-                            x,
-                            y,
-                        );
-                    }
-                    None => {
-                        popup_clone.hide();
-                    }
+            opponent_list.set_hover_callback(move |hover_info, x, y| match hover_info {
+                Some((opp, screenshot_path, screenshot_turn)) => {
+                    debug!(
+                        "Opponent list hover: {} at ({}, {})",
+                        opp.display_name, x, y
+                    );
+                    popup_clone.show(
+                        &opp.display_name,
+                        screenshot_path.map(|p| p.as_path()),
+                        screenshot_turn,
+                        x,
+                        y,
+                    );
+                }
+                None => {
+                    popup_clone.hide();
                 }
             });
         }
@@ -358,14 +362,14 @@ fn main() -> glib::ExitCode {
             let hero_window_poll = Rc::clone(&hero_picking_window);
             let comp_window_poll = Rc::clone(&composition_window);
             let last_guide = Rc::new(std::cell::Cell::new(ActiveGuide::None));
-            
+
             glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
                 let current_guide = control_bar_poll.active_guide();
-                
+
                 // Only act on changes to avoid unnecessary show/hide calls
                 if current_guide != last_guide.get() {
                     last_guide.set(current_guide);
-                    
+
                     match current_guide {
                         ActiveGuide::None => {
                             debug!("Hiding all guide panels");
@@ -384,27 +388,27 @@ fn main() -> glib::ExitCode {
                         }
                     }
                 }
-                
+
                 glib::ControlFlow::Continue
             });
         }
-        
+
         // Set up periodic polling for opponents panel toggle state
         // This polls the control bar's opponents_panel_expanded() to control opponent list visibility
         {
             let control_bar_poll = Rc::clone(&control_bar);
             let opponent_list_poll = Rc::clone(&opponent_list);
             let last_expanded = Rc::new(std::cell::Cell::new(false));
-            
+
             glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
                 let current_expanded = control_bar_poll.opponents_panel_expanded();
-                
+
                 // Only act on changes to avoid unnecessary calls
                 if current_expanded != last_expanded.get() {
                     last_expanded.set(current_expanded);
                     opponent_list_poll.set_expanded(current_expanded);
                 }
-                
+
                 glib::ControlFlow::Continue
             });
         }
@@ -457,10 +461,7 @@ fn load_panel_css() {
 
     let popup_css = OpponentBoardPopup::apply_css();
     let opponent_css = opponent_list_css();
-    let combined_css = format!(
-        "{}\n{}\n{}",
-        panel_css, popup_css, opponent_css
-    );
+    let combined_css = format!("{}\n{}\n{}", panel_css, popup_css, opponent_css);
 
     css.load_from_string(&combined_css);
 

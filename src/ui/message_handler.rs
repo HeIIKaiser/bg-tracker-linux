@@ -26,11 +26,11 @@ use tracing::{debug, info, warn};
 
 use crate::services::screen_capture::{BoardRegion, ScreenCapture, ScreenshotStorage};
 use crate::services::x11_geometry::WindowGeometry;
+use crate::ui::panels::CompositionGuidesWindow;
 use crate::ui::panels::control_bar::ControlBarWindow;
 use crate::ui::panels::hero_picking_window::HeroPickingWindow;
 use crate::ui::panels::opponent_board_popup::OpponentBoardPopup;
 use crate::ui::panels::opponent_list::{OpponentInfo, OpponentListWindow};
-use crate::ui::panels::CompositionGuidesWindow;
 use crate::ui::{
     CompositionCommand, CompositionGuidesViewModel, GameCommand, GameViewModel, HeroPickingCommand,
     HeroPickingViewModel, OpponentCommand, OverlayManager, UiCommand, WindowCommand,

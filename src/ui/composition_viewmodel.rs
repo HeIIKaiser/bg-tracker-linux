@@ -3,7 +3,7 @@
 //! Manages the state for displaying Battlegrounds composition guides
 //! (Murlocs, Mechs, Dragons, etc.) with tier grouping and strategic info.
 
-use crate::services::api::hsreplay::{strip_card_references, CompositionGuide};
+use crate::services::api::hsreplay::{CompositionGuide, strip_card_references};
 
 /// Loading state for async operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

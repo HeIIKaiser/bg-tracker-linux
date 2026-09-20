@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn test_header_map_construction() {
         // Verify HeaderMap can be constructed with auth headers
-        use reqwest::header::{HeaderValue, AUTHORIZATION};
+        use reqwest::header::{AUTHORIZATION, HeaderValue};
 
         let mut headers = HeaderMap::new();
 
@@ -416,7 +416,7 @@ mod tests {
     #[test]
     fn test_header_map_clone_for_retry() {
         // Verify headers can be cloned (needed for retry logic)
-        use reqwest::header::{HeaderValue, AUTHORIZATION};
+        use reqwest::header::{AUTHORIZATION, HeaderValue};
 
         let mut headers = HeaderMap::new();
         headers.insert(

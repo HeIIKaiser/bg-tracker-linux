@@ -407,7 +407,9 @@ impl LogParser {
 
         // CREATE_GAME
         if CREATE_GAME_RE.is_match(content) {
-            return Some(LogEvent::Lifecycle(LifecycleEvent::CreateGame { game_entity_id: 1 }));
+            return Some(LogEvent::Lifecycle(LifecycleEvent::CreateGame {
+                game_entity_id: 1,
+            }));
         }
 
         // GameEntity
@@ -492,7 +494,9 @@ impl LogParser {
             if let Some(choices) = self.pending_hero_choices.take()
                 && !choices.is_empty()
             {
-                return Some(LogEvent::Player(PlayerEvent::HeroChoicesAvailable { choices }));
+                return Some(LogEvent::Player(PlayerEvent::HeroChoicesAvailable {
+                    choices,
+                }));
             }
             return None;
         }
@@ -558,7 +562,10 @@ impl LogParser {
             let entity_id: EntityId = caps.get(2)?.as_str().parse().ok()?;
             let card_id = caps.get(3)?.as_str().to_string();
 
-            return Some(LogEvent::Player(PlayerEvent::HeroSelected { entity_id, card_id }));
+            return Some(LogEvent::Player(PlayerEvent::HeroSelected {
+                entity_id,
+                card_id,
+            }));
         }
 
         None
@@ -607,7 +614,10 @@ mod tests {
         let line = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() - CREATE_GAME";
 
         let event = parser.parse_line(line);
-        assert!(matches!(event, Some(LogEvent::Lifecycle(LifecycleEvent::CreateGame { .. }))));
+        assert!(matches!(
+            event,
+            Some(LogEvent::Lifecycle(LifecycleEvent::CreateGame { .. }))
+        ));
     }
 
     #[test]

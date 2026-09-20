@@ -2,7 +2,7 @@
 
 use super::auth::{AuthManager, AuthToken, TrialData, TrialStatus};
 use super::client::{ApiClient, ApiError};
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Mutex;
