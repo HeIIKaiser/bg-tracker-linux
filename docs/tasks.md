@@ -26,7 +26,32 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
-### Recent Changes (STEP-BOARD1, Session A — OpponentMemory data layer + SQLite persistence)
+### Recent Changes (STEP-BOARD2, Session B — card art fetch/cache service)
+
+**Card-art service for the upcoming opponent-board popup (no UI changes yet) — COMPLETE**
+
+- New `src/services/card_art.rs`: async `CardArtService` (Arc-exposed) that
+  resolves HearthstoneJSON art crops to cached files:
+  `https://art.hearthstonejson.com/v1/256x/{cardId}.jpg`. URL verified live
+  (HTTP 200, `image/jpeg` for CS2_041; the `crop/256x` path returns 404 — the
+  `/v1/256x/{id}.jpg` artcrop pattern is what the CDN serves and matches
+  hearthlinux's `bgtracker/data/art.py::ARTCROP_URL`). Same crop style serves
+  hero portraits for the header.
+- Disk cache at `$XDG_CACHE_HOME/battlegrounds-tracker/art/<cardId>.jpg`
+  (atomic write: temp file + rename; path-unsafe id chars stripped).
+- In-flight dedupe via `tokio::sync::watch` fan-out (N concurrent hover
+  lookups of one card = one download), envelope-mirroring the in-flight
+  dedupe pattern in `api/client.rs`; downloads capped by a 4-permit
+  semaphore, 15s HTTP timeout, reuses the repo's reqwest stack.
+- Offline-first: fetch failures negative-cache for 10 min (10-min TTL, retry
+  after); 404 and transport errors both surface as `ArtError::NotFound`, so
+  the UI can render a text-stat tile (later step). Golden ids (`..._G`)
+  fall back to the base card's art (hearthlinux behavior).
+- 8 unit tests (cache path resolution, negative cache, URL construction,
+  dedupe, golden fallback) — all network-dependent fetches run against an
+  unreachable localhost endpoint (no real HTTP in tests).
+- Wired as `Arc<CardArtService>` in `CombatSimWiring` (main.rs) for the popup
+  step; no UI hooked up yet.
 
 **Log-derived opponent board, step 1: data layer only (no UI changes) — COMPLETE**
 

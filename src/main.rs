@@ -26,6 +26,7 @@ use battlegrounds_tracker::core::game_state::GameState;
 use battlegrounds_tracker::data::cards::CardDatabase;
 use battlegrounds_tracker::data::config::Config;
 use battlegrounds_tracker::services::api::hsreplay::HSReplayClient;
+use battlegrounds_tracker::services::card_art::CardArtService;
 use battlegrounds_tracker::services::log_parser::{HeroChoice, LogParser};
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
 
@@ -169,6 +170,10 @@ struct CombatSimWiring {
     game_id: Option<String>,
     /// Log-derived opponent board memory with SQLite write-through.
     boards: Arc<OpponentBoards>,
+    /// Card-art fetch/cache for the upcoming opponent-board popup
+    /// (wired into UI in a later step; kept warm so startup cost is zero).
+    #[allow(dead_code)]
+    card_art: Arc<CardArtService>,
 }
 
 /// Run one retry attempt for a pending combat simulation.
@@ -896,6 +901,9 @@ async fn run_log_watcher(
         pending: None,
         game_id: None,
         boards,
+        // Artifact service for the opponent-board popup (next step); unused
+        // for now beyond existence so the Arc is ready to pass into the UI.
+        card_art: Arc::new(CardArtService::new()),
     };
 
     info!("Watching for log changes... Press Ctrl+C to exit.");

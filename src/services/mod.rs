@@ -4,6 +4,7 @@
 //! parsing, window detection, and API integrations.
 
 pub mod api;
+pub mod card_art;
 pub mod hover_detector;
 pub mod log_parser;
 pub mod log_watcher;
