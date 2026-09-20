@@ -26,6 +26,46 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (UI fix — ghost hero resolution for dead opponents in board popup)
+
+**Fix 7 (user report): hovering a DEAD opponent showed “Kel'Thuzad” in the board popup
+hero header/art — technically correct (the game stages a Kel'Thuzad ghost on the dead
+player's board) but useless, since every dead opponent looks identical. The user should
+see the dead player's original hero identity plus an explicit eliminated marker.**
+- `src/core/game_state.rs`:
+  - New `GHOST_HERO_CARD_ID` constant (`"TB_BaconShop_HERO_KelThuzad"`) + case-insensitive
+    `is_ghost_hero` check. Card id confirmed from the HearthDb entity cache (Hearthstone
+    Deck Tracker's bundled database): `TB_BaconShop_HERO_KelThuzad`, card db id 59194 —
+    the only BaconShop (Battlegrounds) Kel'Thuzad hero variant.
+  - `opponent_names()` now prefers a non-ghost hero row over the post-elimination ghost
+    row when two rows share a player_number (ghost = new hero entity linked to the dead
+    player's number via its PLAYER_ID tag) — the opponent list keeps showing the real
+    hero name after elimination.
+  - New `display_name_for(player_number)`: ghost-aware single-opponent display name
+    (prefers the dead player's original row) — used by the combat-odds name source.
+- `src/services/opponent_board/`:
+  - New `HeroDisplay { hero_card_id, is_ghost }` + `resolve_hero_display(current, history)`:
+    when a snapshot's hero is the ghost, the last non-ghost hero from the player's
+    snapshot history (last board seen while alive) is the display hero; falls back to
+    the ghost card id when no pre-elimination snapshot exists.
+  - Re-exports `GHOST_HERO_CARD_ID` / `is_ghost_hero` alongside the snapshot API.
+- `src/ui/panels/opponent_board_popup.rs`:
+  - `BoardSpec` gained `is_ghost`; `build_board_spec(snapshot, hero)` takes the ghost
+    resolution.
+  - Header: resolved ORIGINAL hero name (via the shared card-name DB) + hero orb art
+    from the original hero card; explicit `"Ghost (eliminated)"` badge (`.ghost-badge`,
+    muted violet italic). Staleness label (`Turn N (last seen)`) unchanged and still
+    refers to the snapshot turn.
+- `src/main.rs`: popup hover callback resolves the hero from snapshot history before
+  showing; both combat-simulation name sites (`attempt_pending_combat_sim` and the
+  dispatch path) now use `display_name_for` so “Combat odds vs <name>” reads the real
+  player name instead of Kel'Thuzad.
+- Tests: ghost-hero detection, history resolution (pass-through / step-past-ghost /
+  no-history fallback), opponent-names ghost preference, `display_name_for`, BoardSpec
+  ghost mapping + badge text/CSS. `cargo test --all-targets` green (330+ passing),
+  `cargo fmt` applied, `cargo clippy --all-targets` 0 warnings.
+- Grid, gems, pips, art caching and history capture unchanged.
+
 ### Recent Changes (UI fix — opponent board popup background + width)
 
 **Visual bug fix: popup rendered its tiles/text over the game frame with no panel
