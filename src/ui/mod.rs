@@ -12,6 +12,7 @@ pub mod app;
 pub mod composition_viewmodel;
 pub mod hero_picking_viewmodel;
 pub mod message_handler;
+pub mod odds_viewmodel;
 pub mod overlay;
 pub mod panel;
 pub mod panels;
@@ -27,10 +28,11 @@ pub use hero_picking_viewmodel::{
     HeroChoiceDisplay, HeroPickingViewModel, HeroStatsDisplay, LoadingState,
 };
 pub use message_handler::UiMessageHandler;
+pub use odds_viewmodel::OddsViewModel;
 pub use overlay::{OverlayManager, OverlayWindow};
 pub use panel::{Panel, PanelContainer, PanelPosition};
 pub use panels::HeroPickingPanel;
 pub use viewmodel::{
-    CompositionCommand, GameCommand, GameViewModel, HeroPickingCommand, OpponentCommand, UiCommand,
-    UiMessage, WindowCommand,
+    CompositionCommand, GameCommand, GameViewModel, HeroPickingCommand, OddsCommand,
+    OpponentCommand, UiCommand, UiMessage, WindowCommand,
 };

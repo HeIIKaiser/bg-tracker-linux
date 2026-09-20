@@ -152,6 +152,36 @@ pub enum CompositionCommand {
     },
 }
 
+/// Combat odds panel events.
+#[derive(Debug, Clone)]
+pub enum OddsCommand {
+    /// The simulation for the current combat succeeded.
+    Computed {
+        /// Opponent display name ("Odds vs <opponent>").
+        opponent_name: String,
+        /// Win rate in percent.
+        win_pct: f64,
+        /// Tie rate in percent.
+        tie_pct: f64,
+        /// Loss rate in percent.
+        loss_pct: f64,
+        /// Number of sims the sidecar actually ran.
+        sims: u32,
+    },
+    /// A transient simulation failure (sidecar crash, timeout, mapper error).
+    /// The odds panel hides silently for this combat.
+    TransientFailed {
+        /// Opponent display name (for log context only).
+        opponent_name: String,
+    },
+    /// A setup failure (Node.js missing / sidecar unusable). The odds panel
+    /// shows a short visible message instead of odds.
+    SetupFailed {
+        /// Short user-facing message (e.g. "Install Node.js for combat odds").
+        message: String,
+    },
+}
+
 /// Top-level UI command enum containing all domain-specific message types.
 ///
 /// Messages sent from the log processing thread to update the UI.
@@ -167,6 +197,8 @@ pub enum UiCommand {
     Opponent(OpponentCommand),
     /// Composition guides events.
     Composition(CompositionCommand),
+    /// Combat odds events.
+    Odds(OddsCommand),
 }
 
 /// Type alias for backward compatibility during migration.
@@ -255,6 +287,10 @@ impl GameViewModel {
             }
             UiCommand::Composition(_) => {
                 // Composition events are handled by CompositionGuidesViewModel
+                // These don't affect the basic game viewmodel state
+            }
+            UiCommand::Odds(_) => {
+                // Odds events are handled by OddsViewModel via UiMessageHandler
                 // These don't affect the basic game viewmodel state
             }
         }

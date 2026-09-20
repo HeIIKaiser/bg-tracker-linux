@@ -29,11 +29,13 @@ use crate::services::x11_geometry::WindowGeometry;
 use crate::ui::panels::CompositionGuidesWindow;
 use crate::ui::panels::control_bar::ControlBarWindow;
 use crate::ui::panels::hero_picking_window::HeroPickingWindow;
+use crate::ui::panels::odds_panel::OddsPanelWindow;
 use crate::ui::panels::opponent_board_popup::OpponentBoardPopup;
 use crate::ui::panels::opponent_list::{OpponentInfo, OpponentListWindow};
 use crate::ui::{
     CompositionCommand, CompositionGuidesViewModel, GameCommand, GameViewModel, HeroPickingCommand,
-    HeroPickingViewModel, OpponentCommand, OverlayManager, UiCommand, WindowCommand,
+    HeroPickingViewModel, OddsCommand, OddsViewModel, OpponentCommand, OverlayManager, UiCommand,
+    WindowCommand,
 };
 
 /// Handles all UiCommand message routing to UI components.
@@ -60,11 +62,13 @@ pub struct UiMessageHandler {
     control_bar: Rc<ControlBarWindow>,
     opponent_list: Rc<OpponentListWindow>,
     opponent_popup: Rc<OpponentBoardPopup>,
+    odds_window: Rc<OddsPanelWindow>,
 
     // ViewModels
     game_viewmodel: Arc<GameViewModel>,
     hero_viewmodel: Arc<RwLock<HeroPickingViewModel>>,
     composition_viewmodel: Arc<RwLock<CompositionGuidesViewModel>>,
+    odds_viewmodel: Arc<RwLock<OddsViewModel>>,
 
     // Screenshot infrastructure
     screenshot_storage: Rc<RefCell<Option<ScreenshotStorage>>>,
@@ -85,9 +89,11 @@ impl UiMessageHandler {
         control_bar: Rc<ControlBarWindow>,
         opponent_list: Rc<OpponentListWindow>,
         opponent_popup: Rc<OpponentBoardPopup>,
+        odds_window: Rc<OddsPanelWindow>,
         game_viewmodel: Arc<GameViewModel>,
         hero_viewmodel: Arc<RwLock<HeroPickingViewModel>>,
         composition_viewmodel: Arc<RwLock<CompositionGuidesViewModel>>,
+        odds_viewmodel: Arc<RwLock<OddsViewModel>>,
         screenshot_storage: Rc<RefCell<Option<ScreenshotStorage>>>,
         current_geometry: Rc<RefCell<Option<WindowGeometry>>>,
         hs_running_initial: bool,
@@ -99,9 +105,11 @@ impl UiMessageHandler {
             control_bar,
             opponent_list,
             opponent_popup,
+            odds_window,
             game_viewmodel,
             hero_viewmodel,
             composition_viewmodel,
+            odds_viewmodel,
             screenshot_storage,
             current_geometry,
             hs_running: Cell::new(hs_running_initial),
@@ -121,6 +129,7 @@ impl UiMessageHandler {
             UiCommand::Game(cmd) => self.handle_game(cmd),
             UiCommand::Opponent(cmd) => self.handle_opponent(cmd),
             UiCommand::Composition(cmd) => self.handle_composition(cmd),
+            UiCommand::Odds(cmd) => self.handle_odds(cmd),
         }
 
         // Update the game viewmodel with the message
@@ -148,6 +157,7 @@ impl UiMessageHandler {
                 self.bg_active.set(false);
                 self.overlay.hide();
                 self.control_bar.hide();
+                self.odds_window.hide();
 
                 // Hide all UI elements
                 self.opponent_popup.hide();
@@ -155,6 +165,10 @@ impl UiMessageHandler {
                 self.opponent_list.clear();
                 self.hero_window.hide();
                 self.composition_window.hide();
+                self.odds_window.hide();
+                if let Ok(mut vm) = self.odds_viewmodel.write() {
+                    vm.on_game_ended();
+                }
             }
             WindowCommand::GeometryChanged(geometry) => {
                 debug!(
@@ -194,6 +208,12 @@ impl UiMessageHandler {
                     geometry.height,
                 );
                 self.opponent_popup.set_game_geometry(
+                    geometry.x,
+                    geometry.y,
+                    geometry.width,
+                    geometry.height,
+                );
+                self.odds_window.update_geometry(
                     geometry.x,
                     geometry.y,
                     geometry.width,
@@ -280,6 +300,14 @@ impl UiMessageHandler {
                     self.control_bar.show();
                 }
 
+                // Reset odds panel for the new game
+                if let Ok(mut vm) = self.odds_viewmodel.write() {
+                    vm.on_game_started();
+                }
+                if self.hs_running.get() {
+                    self.odds_window.show();
+                }
+
                 // Initialize screenshot storage for this game session
                 if self.screenshot_storage.borrow().is_none() {
                     match ScreenshotStorage::new(game_id) {
@@ -322,6 +350,10 @@ impl UiMessageHandler {
                     vm.clear();
                 }
                 self.composition_window.hide();
+                self.odds_window.hide();
+                if let Ok(mut vm) = self.odds_viewmodel.write() {
+                    vm.on_game_ended();
+                }
             }
             GameCommand::CatchupComplete {
                 turn,
@@ -341,6 +373,14 @@ impl UiMessageHandler {
                         info!("Mid-game start detected - showing overlay");
                         self.overlay.show();
                         self.control_bar.show();
+                    }
+
+                    // Mid-game start: set odds phase without assuming combat
+                    if let Ok(mut vm) = self.odds_viewmodel.write() {
+                        vm.on_game_started();
+                    }
+                    if self.hs_running.get() {
+                        self.odds_window.show();
                     }
 
                     // Initialize screenshot storage for mid-game catchup
@@ -363,11 +403,59 @@ impl UiMessageHandler {
                     }
                 }
             }
-            GameCommand::TurnChanged(_)
-            | GameCommand::HeroSelectionStarted
-            | GameCommand::CombatStarted
-            | GameCommand::RecruitStarted => {
+            GameCommand::TurnChanged(_) | GameCommand::HeroSelectionStarted => {
                 // These are handled by GameViewModel::handle_message
+            }
+            GameCommand::CombatStarted => {
+                if let Ok(mut vm) = self.odds_viewmodel.write() {
+                    vm.on_combat_started();
+                }
+            }
+            GameCommand::RecruitStarted => {
+                if let Ok(mut vm) = self.odds_viewmodel.write() {
+                    vm.on_recruit_started();
+                }
+            }
+        }
+    }
+
+    /// Handle combat odds commands.
+    fn handle_odds(&self, cmd: &OddsCommand) {
+        match cmd {
+            OddsCommand::Computed {
+                opponent_name,
+                win_pct,
+                tie_pct,
+                loss_pct,
+                sims,
+            } => {
+                info!(
+                    "UI: Odds computed vs {}: W {:.1}% / T {:.1}% / L {:.1}% ({} sims)",
+                    opponent_name, win_pct, tie_pct, loss_pct, sims
+                );
+                if let Ok(mut vm) = self.odds_viewmodel.write() {
+                    vm.set_result(opponent_name, *win_pct, *tie_pct, *loss_pct, *sims);
+                }
+            }
+            OddsCommand::TransientFailed { .. } => {
+                // Silent hide for transient sidecar/mapper failures (ticket 05)
+                debug!("UI: Odds transient failure - hiding panel for this combat");
+                if let Ok(mut vm) = self.odds_viewmodel.write() {
+                    vm.set_transient_failed();
+                }
+                self.odds_window.hide();
+            }
+            OddsCommand::SetupFailed { message } => {
+                // Surfaced once, not once per combat: skip duplicates.
+                if let Ok(vm) = self.odds_viewmodel.read()
+                    && vm.is_setup_error()
+                {
+                    return;
+                }
+                warn!("UI: Odds setup failure: {}", message);
+                if let Ok(mut vm) = self.odds_viewmodel.write() {
+                    vm.set_setup_error(message);
+                }
             }
         }
     }
@@ -581,5 +669,10 @@ impl UiMessageHandler {
     /// Get access to the composition window (for polling timers).
     pub fn composition_window(&self) -> &Rc<CompositionGuidesWindow> {
         &self.composition_window
+    }
+
+    /// Get access to the odds window (for polling timers / tests).
+    pub fn odds_window(&self) -> &Rc<OddsPanelWindow> {
+        &self.odds_window
     }
 }

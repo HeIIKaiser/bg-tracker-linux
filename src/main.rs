@@ -39,11 +39,12 @@ use battlegrounds_tracker::ui::panels::opponent_board_popup::OpponentBoardPopup;
 use battlegrounds_tracker::ui::panels::opponent_list::OpponentListWindow;
 // Note: TurnCounterPanel is no longer used - turn counter moved to ControlBarWindow
 use battlegrounds_tracker::ui::panels::control_bar::{ActiveGuide, ControlBarWindow};
+use battlegrounds_tracker::ui::panels::odds_panel::OddsPanelWindow;
 use battlegrounds_tracker::ui::theme;
 use battlegrounds_tracker::ui::{
     BgTrackerApp, CompositionCommand, CompositionGuidesViewModel, GameCommand, GameViewModel,
-    HeroPickingCommand, HeroPickingViewModel, OpponentCommand, OverlayManager, PanelContainer,
-    UiCommand, UiMessageHandler, WindowCommand,
+    HeroPickingCommand, HeroPickingViewModel, OddsCommand, OddsViewModel, OpponentCommand,
+    OverlayManager, PanelContainer, UiCommand, UiMessageHandler, WindowCommand,
 };
 // Type alias for backward compatibility
 use battlegrounds_tracker::ui::UiMessage;
@@ -56,6 +57,7 @@ async fn run_simulation_task(
     simulator: Arc<tokio::sync::Mutex<SimulatorService>>,
     input: serde_json::Value,
     opponent_name: String,
+    ui_tx: async_channel::Sender<UiMessage>,
 ) {
     let outcome = {
         let mut sidecar = simulator.lock().await;
@@ -67,11 +69,29 @@ async fn run_simulation_task(
                 "Combat odds vs {}: W {:.1}% / T {:.1}% / L {:.1}% ({} sims)",
                 opponent_name, o.won_percent, o.tied_percent, o.lost_percent, DEFAULT_SIMS
             );
+            let _ = ui_tx.send_blocking(UiCommand::Odds(OddsCommand::Computed {
+                opponent_name,
+                win_pct: o.won_percent,
+                tie_pct: o.tied_percent,
+                loss_pct: o.lost_percent,
+                sims: DEFAULT_SIMS,
+            }));
         }
         Err(e) => {
-            // Transient sidecar failures are silent degradation (tickets
-            // 03/05): warn and continue, no UI impact.
-            warn!("Skipping combat simulation vs {opponent_name}: {e}");
+            // Setup failures (no node / unusable sidecar) surface a visible
+            // message; transient failures hide the panel silently for this
+            // combat (tickets 03/05 error policy).
+            if e.is_setup_failure() {
+                warn!("Odds setup failure: {e}");
+                let _ = ui_tx.send_blocking(UiCommand::Odds(OddsCommand::SetupFailed {
+                    message: "Install Node.js for combat odds".to_string(),
+                }));
+            } else {
+                warn!("Skipping combat simulation vs {opponent_name}: {e}");
+                let _ = ui_tx.send_blocking(UiCommand::Odds(OddsCommand::TransientFailed {
+                    opponent_name,
+                }));
+            }
         }
     }
 }
@@ -315,6 +335,10 @@ fn main() -> glib::ExitCode {
         // Create control bar window (turn counter + guide toggle buttons at top-right)
         let control_bar = std::rc::Rc::new(ControlBarWindow::new(Arc::clone(&activate_viewmodel)));
 
+        // Create combat odds panel + viewmodel (bottom-right, ticket-03 spec)
+        let odds_viewmodel = Arc::new(RwLock::new(OddsViewModel::new()));
+        let odds_window = Rc::new(OddsPanelWindow::new(Arc::clone(&odds_viewmodel)));
+
         // BG-only overlay visibility state tracking
         // Overlay is only shown when BOTH conditions are true:
         // 1. Hearthstone is running (hs_running)
@@ -376,9 +400,11 @@ fn main() -> glib::ExitCode {
             Rc::clone(&control_bar),
             Rc::clone(&opponent_list),
             Rc::clone(&opponent_popup),
+            Rc::clone(&odds_window),
             Arc::clone(&activate_viewmodel),
             Arc::clone(&activate_hero_vm),
             Arc::clone(&activate_composition_vm),
+            Arc::clone(&odds_viewmodel),
             Rc::clone(&screenshot_storage),
             Rc::clone(&current_geometry),
             hs_running_initial,
@@ -859,12 +885,19 @@ fn process_and_dispatch(
                                 Arc::clone(&simulator),
                                 battle_input,
                                 opponent_name,
+                                ui_tx.clone(),
                             ));
                         }
                         Err(e) => {
-                            // Snapshot incomplete → skip simulation,
-                            // never block log processing.
+                            // Snapshot incomplete → transient failure: hide the
+                            // odds panel for this combat, never block log
+                            // processing (ticket 05 error policy).
                             debug!("Skipping combat simulation (turn {}): {e}", turn);
+                            let _ = ui_tx.send_blocking(UiCommand::Odds(
+                                OddsCommand::TransientFailed {
+                                    opponent_name: String::new(),
+                                },
+                            ));
                         }
                     }
                 }

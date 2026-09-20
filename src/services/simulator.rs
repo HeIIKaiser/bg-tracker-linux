@@ -66,6 +66,18 @@ pub enum SimError {
     Sidecar(String),
 }
 
+impl SimError {
+    /// Whether this error means the simulator cannot run in this environment
+    /// at all (only fixable by the user — e.g. installing Node.js), vs a
+    /// transient failure that warrants silent degradation.
+    pub fn is_setup_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::NodeNotFound | Self::SidecarMissing(_) | Self::Spawn(_) | Self::StartupTimeout
+        )
+    }
+}
+
 /// One simulated combat, aggregated over all shards and trials actually run.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]

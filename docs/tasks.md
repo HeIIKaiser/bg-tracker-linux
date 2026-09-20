@@ -26,6 +26,41 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (Sep 21 2026, latest)
+
+**Win-Chances Step 3: OddsPanel + OddsViewModel (visible feature, ticket-03 spec) - COMPLETE**
+
+- New `src/ui/odds_viewmodel.rs`: odds panel state machine — display states Idle/
+  Pending/Result/SetupError/Hidden, phase (None/Recruit/Combat) drives dimming,
+  minimize/restore booleans, `state_hash()` for the panel's change-detection timer.
+  12 unit tests (updates, minimize persistence across combat reset, phase dimming,
+  error states, hash stability).
+- New `src/ui/panels/odds_panel.rs` (`OddsPanelWindow`): dedicated layer-shell panel per
+  the ticket-03 spec — docked bottom-right of the game window above the leaderboard
+  area (110 px reserved), header "Odds vs <opponent>" + minimize button, W/T/L numbers
+  and a proportional color bar (green/tan/red from theme tokens), "{sims} sims"
+  footer. Combat phase = full opacity; Recruit = last result dimmed (CSS `odds-dimmed`).
+  Minimize/restore follows the theme's established pattern: minimize button on the
+  panel → small `.restore-button-container` restore window at the same geometry;
+  minimize state survives combat resets. Setup error renders the visible message;
+  transient failures keep the panel hidden.
+- New `OddsCommand` enum + `UiCommand::Odds` variant: `Computed { opponent_name,
+  win_pct, tie_pct, loss_pct, sims }`, `TransientFailed { opponent_name }` (silent
+  hide), `SetupFailed { message }` (visible message, deduped in the handler so it is
+  surfaced once, not once per combat).
+- `message_handler.rs`: routes `Odds` commands into the new `OddsViewModel`; restarts
+  the odds state on Game Started/CombatStarted/RecruitStarted/Ended; hides on
+  HearthstoneStopped and game end; `GeometryChanged` forwards geometry to the
+  panel. `UiMessageHandler::new` now takes the odds window + viewmodel.
+- `main.rs`: `run_simulation_task` now carries the UiMessage sender. Success keeps the
+  info! log and emits `Computed`; `SimError` gains `is_setup_failure()`
+  (NodeNotFound/SidecarMissing/Spawn/StartupTimeout) → `SetupFailed` with
+  "Install Node.js for combat odds"; transient errors → `TransientFailed`. Snapshot
+  build errors also emit `TransientFailed` so the panel hides for that combat.
+- Tests: all green — 301 lib + 4 + 16 integration + 1 doc; clippy 0 warnings; fmt clean.
+  Panel rendering itself needs a real game session for visual verification (placement,
+  dimming, color bar proportions, minimize/restore).
+
 ### Recent Changes (Sep 21 2026)
 
 **Win-Chances Step 2b: GameState → sim-input mapper + main.rs wiring (no UI) - COMPLETE**
