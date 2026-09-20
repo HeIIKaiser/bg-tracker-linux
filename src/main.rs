@@ -28,6 +28,8 @@ use battlegrounds_tracker::services::log_parser::{HeroChoice, LogParser};
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
 
 use battlegrounds_tracker::services::screen_capture::ScreenshotStorage;
+use battlegrounds_tracker::services::sim_mapper::{DEFAULT_SIMS, build_battle_input};
+use battlegrounds_tracker::services::simulator::SimulatorService;
 use battlegrounds_tracker::services::window_detector::{
     WindowDetector, WindowDetectorEvent, is_hearthstone_running,
 };
@@ -46,6 +48,33 @@ use battlegrounds_tracker::ui::{
 // Type alias for backward compatibility
 use battlegrounds_tracker::ui::UiMessage;
 use std::sync::RwLock;
+
+/// Handle to the persistent simulator sidecar, shared by all combat-phase
+/// simulation tasks. Locks are only held while issuing work to the sidecar;
+/// nothing else holds the guard across an await.
+async fn run_simulation_task(
+    simulator: Arc<tokio::sync::Mutex<SimulatorService>>,
+    input: serde_json::Value,
+    opponent_name: String,
+) {
+    let outcome = {
+        let mut sidecar = simulator.lock().await;
+        sidecar.simulate(input, DEFAULT_SIMS).await
+    };
+    match outcome {
+        Ok(o) => {
+            info!(
+                "Combat odds vs {}: W {:.1}% / T {:.1}% / L {:.1}% ({} sims)",
+                opponent_name, o.won_percent, o.tied_percent, o.lost_percent, DEFAULT_SIMS
+            );
+        }
+        Err(e) => {
+            // Transient sidecar failures are silent degradation (tickets
+            // 03/05): warn and continue, no UI impact.
+            warn!("Skipping combat simulation vs {opponent_name}: {e}");
+        }
+    }
+}
 
 fn main() -> glib::ExitCode {
     // Initialize logging to both stdout and file
@@ -616,6 +645,11 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
     // Start watching
     let mut rx = watcher.watch().await?;
 
+    // Persistent simulator sidecar (lazy-spawned on first combat).
+    use std::sync::Arc;
+    let simulator: Arc<tokio::sync::Mutex<SimulatorService>> =
+        Arc::new(tokio::sync::Mutex::new(SimulatorService::default()));
+
     info!("Watching for log changes... Press Ctrl+C to exit.");
 
     let mut lines_received = 0u64;
@@ -696,6 +730,7 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
                 Arc::clone(&card_db),
                 Arc::clone(&hsreplay_client),
                 &mut pending_game_id,
+                Arc::clone(&simulator),
             );
         }
 
@@ -729,6 +764,7 @@ fn process_and_dispatch(
     card_db: Arc<CardDatabase>,
     hsreplay_client: Arc<HSReplayClient>,
     pending_game_id: &mut Option<String>,
+    simulator: Arc<tokio::sync::Mutex<SimulatorService>>,
 ) {
     use battlegrounds_tracker::services::log_parser::PlayerEvent;
 
@@ -802,6 +838,35 @@ fn process_and_dispatch(
                             player_id: opponent_id,
                             turn,
                         }));
+
+                    // Snapshot the game state for combat simulation. The
+                    // controller state is exclusively owned here (no lock),
+                    // so deep-copying the input JSON is the whole
+                    // "snapshot" — no lock is held across the await below.
+                    match build_battle_input(controller.state(), Some(opponent_id)) {
+                        Ok(battle_input) => {
+                            let opponent_name = controller
+                                .state()
+                                .player_by_number(opponent_id)
+                                .map(|p| p.name.clone())
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or_else(|| format!("player {opponent_id}"));
+                            info!(
+                                "Dispatching combat simulation vs {} (turn {})",
+                                opponent_name, turn
+                            );
+                            tokio::spawn(run_simulation_task(
+                                Arc::clone(&simulator),
+                                battle_input,
+                                opponent_name,
+                            ));
+                        }
+                        Err(e) => {
+                            // Snapshot incomplete → skip simulation,
+                            // never block log processing.
+                            debug!("Skipping combat simulation (turn {}): {e}", turn);
+                        }
+                    }
                 }
             }
 

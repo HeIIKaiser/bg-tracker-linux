@@ -64,6 +64,12 @@ impl Entity {
         self.tags.insert(tag, value);
     }
 
+    /// Removes a tag value entirely (mapper tests use this for negative
+    /// fixtures).
+    pub fn remove_tag(&mut self, tag: &GameTag) {
+        self.tags.remove(tag);
+    }
+
     /// Checks if a boolean tag is set to true (value > 0).
     #[must_use]
     pub fn has_tag(&self, tag: GameTag) -> bool {

@@ -8,6 +8,7 @@ pub mod hover_detector;
 pub mod log_parser;
 pub mod log_watcher;
 pub mod screen_capture;
+pub mod sim_mapper;
 pub mod simulator;
 pub mod window_detector;
 pub mod x11_geometry;

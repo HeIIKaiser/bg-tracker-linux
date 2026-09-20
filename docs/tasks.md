@@ -28,6 +28,34 @@ simulator.rs service (05) → mapper + validation → OddsPanel (03) → Contain
 
 ### Recent Changes (Sep 21 2026)
 
+**Win-Chances Step 2b: GameState → sim-input mapper + main.rs wiring (no UI) - COMPLETE**
+- New `src/services/sim_mapper.rs`: `build_battle_input(state, next_opponent_number)` maps
+  `GameState` into the sidecar's `BgsBattleInfo` shape. Board minions (zone PLAY, CARDTYPE
+  MINION, player's controller) emit `entityId/cardId/attack/health (health − damage)/golden
+  (Premium)/taunt/divineShield/poisonous/venomous/windfury/reborn/cleave/stealth`, ordered
+  left→right by `ZonePosition`. Hero side: `hpLeft` = base_health − damage + armor,
+  `tavernTier` from `BgPlayer.tavern_tier`, `heroPowers: []`, `questEntities: []`,
+  `friendly` flag, `gameState.currentTurn` = bg_turn. Untracked fields (enchantments, hand,
+  trinkets, globalInfo, validTribes) are omitted, not guessed; unrepresentable minions
+  (no cardId/health tag) are dropped; structural incompleteness (no local player / no
+  opponent / missing hero entity or card) is a typed `SimMapperError`.
+- `main.rs`: persistent sidecar handle shared across combats
+  (`Arc<tokio::sync::Mutex<SimulatorService>>` in `run_log_watcher`). On
+  `StateChange::CombatStarted` (real-time only) the battle input is built inline from the
+  exclusively-owned controller state (no lock held) and a spawned tokio task runs
+  `simulate(input, 8000)` (perf policy ticket 08). Result logs
+  `Combat odds vs <name>: W x% / T y% / L z% (8000 sims)`; sidecar/mapper errors are
+  warn!/debug! and skip silently. UI panel remains step 3.
+- Note: `next_opponent_id` in `CombatStarted` is the stable player number (1-8), which the
+  mapper resolves via `player_by_number` to hero entity + controller-scoped board.
+- Tests: 9 mapper unit tests (valid schema, ordering, error paths, minion omission) +
+  1 real-sidecar end-to-end contract test (fixture → mapper → simulate; skipped when node
+  or cached card DB missing). Example synthetic line:
+  `Combat odds vs OpponentTest: W 100.0% / T 0.0% / L 0.0% (2000 sims)`.
+- Full suite green (289 lib + 32 integration + 1 doc), `cargo fmt`, clippy 0 warnings.
+
+### Recent Changes (Sep 21 2026, earlier)
+
 **Win-Chances Step 2a: Simulator sidecar + SimulatorService (no UI/mapper wiring) - COMPLETE**
 - New `sidecar/` (JavaScript, our own code — hearthlinux's unlicensed sidecar used as
   pattern reference only): `server.mjs` (JSON-lines over stdio: `ping`→`pong`,
