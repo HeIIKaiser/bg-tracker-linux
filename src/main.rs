@@ -11,6 +11,7 @@ use std::fs::File;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use gtk4::glib;
@@ -21,6 +22,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use battlegrounds_tracker::LogEvent;
 use battlegrounds_tracker::controller::{GameController, StateChange};
+use battlegrounds_tracker::core::game_state::GameState;
 use battlegrounds_tracker::data::cards::CardDatabase;
 use battlegrounds_tracker::data::config::Config;
 use battlegrounds_tracker::services::api::hsreplay::HSReplayClient;
@@ -92,6 +94,137 @@ async fn run_simulation_task(
                     opponent_name,
                 }));
             }
+        }
+    }
+}
+
+/// How long after a failed combat-simulation snapshot attempt to wait
+/// before retrying. The opponent's `PLAYER_ID` tag change typically arrives
+/// ~200 ms after the `BOARD_VISUAL_STATE` combat transition (observed in
+/// real logs), so retries at 300 ms / 900 ms / 2000 ms cover it with margin
+/// while fresh log lines keep flowing in between.
+const COMBAT_SIM_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_millis(300),
+    Duration::from_millis(900),
+    Duration::from_millis(2000),
+];
+
+/// A combat simulation whose snapshot failed at combat start because the
+/// opponent's state was incomplete (see [`COMBAT_SIM_RETRY_DELAYS`]).
+///
+/// Retried on a short timer by the log-processing loop, which exclusively
+/// owns the `GameState` — so each retry re-reads the *current* state with
+/// no locks or stale snapshots involved.
+struct PendingCombatSim {
+    /// Opponent player number the simulation is waiting to resolve.
+    opponent_id: i32,
+    /// Battlegrounds turn the combat started in (for log context).
+    turn: u32,
+    /// Number of retry attempts that already failed (the initial snapshot
+    /// attempt at combat start is not counted).
+    failed_retries: u32,
+    /// When the next retry should fire.
+    next_retry_at: Instant,
+}
+
+/// Outcome of one pending-combat-simulation retry attempt.
+#[derive(Debug)]
+enum CombatSimAttempt {
+    /// Input resolved — dispatch the simulation task and clear the pending
+    /// entry.
+    Dispatch(serde_json::Value, String),
+    /// Still unresolved — try again after this delay.
+    RetryIn(Duration),
+    /// Retry schedule exhausted — hide the odds panel and clear the
+    /// pending entry.
+    GiveUp,
+}
+
+/// Wiring for combat-odds dispatch: the persistent simulator sidecar plus
+/// any simulation currently awaiting a snapshot retry (see
+/// [`PendingCombatSim`]). Passed through `process_and_dispatch` and serviced
+/// by the log-processing loop between log lines.
+struct CombatSimWiring {
+    /// Persistent simulator sidecar, shared by all combat simulations.
+    simulator: Arc<tokio::sync::Mutex<SimulatorService>>,
+    /// Simulation pending a retry, if any.
+    pending: Option<PendingCombatSim>,
+}
+
+/// Run one retry attempt for a pending combat simulation.
+///
+/// Rebuilds the battle input from the *current* game state (fresh per
+/// attempt — the log loop keeps processing lines between attempts). Pure
+/// w.r.t. the pending entry: the caller performs the dispatch/hide side
+/// effects so tests can drive [`attempt_pending_combat_sim`] with mocked
+/// services.
+fn attempt_pending_combat_sim(pending: &PendingCombatSim, state: &GameState) -> CombatSimAttempt {
+    match build_battle_input(state, Some(pending.opponent_id)) {
+        Ok(battle_input) => {
+            let opponent_name = state
+                .player_by_number(pending.opponent_id)
+                .map(|p| p.name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| format!("player {}", pending.opponent_id));
+            CombatSimAttempt::Dispatch(battle_input, opponent_name)
+        }
+        Err(e) => match COMBAT_SIM_RETRY_DELAYS.get(pending.failed_retries as usize + 1) {
+            Some(delay) => {
+                debug!(
+                    "Combat simulation retry {} failed (turn {}): {e} — retrying in {delay:?}",
+                    pending.failed_retries + 1,
+                    pending.turn
+                );
+                CombatSimAttempt::RetryIn(*delay)
+            }
+            None => {
+                debug!(
+                    "Combat simulation unresolved after {} attempts (turn {}): {e} — hiding odds panel for this combat",
+                    pending.failed_retries + 2,
+                    pending.turn
+                );
+                CombatSimAttempt::GiveUp
+            }
+        },
+    }
+}
+
+/// Perform the side effects one pending-combat-simulation attempt decides:
+/// dispatch the simulation task, reschedule the next retry, or fall through
+/// to the transient-hide path once the schedule is exhausted.
+fn service_pending_combat_sim(
+    wiring: &mut CombatSimWiring,
+    state: &GameState,
+    ui_tx: &async_channel::Sender<UiMessage>,
+) {
+    let Some(p) = wiring.pending.as_mut() else {
+        return;
+    };
+    match attempt_pending_combat_sim(p, state) {
+        CombatSimAttempt::Dispatch(battle_input, opponent_name) => {
+            info!(
+                "Dispatching combat simulation vs {} (turn {}, retry {})",
+                opponent_name,
+                p.turn,
+                p.failed_retries + 1
+            );
+            tokio::spawn(run_simulation_task(
+                Arc::clone(&wiring.simulator),
+                battle_input,
+                opponent_name,
+                ui_tx.clone(),
+            ));
+            wiring.pending = None;
+        }
+        CombatSimAttempt::RetryIn(delay) => {
+            p.failed_retries += 1;
+            p.next_retry_at = Instant::now() + delay;
+        }
+        CombatSimAttempt::GiveUp => {
+            let _ = ui_tx.send_blocking(UiCommand::Odds(OddsCommand::TransientFailed {
+                opponent_name: String::new(),
+            }));
+            wiring.pending = None;
         }
     }
 }
@@ -676,6 +809,12 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
     let simulator: Arc<tokio::sync::Mutex<SimulatorService>> =
         Arc::new(tokio::sync::Mutex::new(SimulatorService::default()));
 
+    // Combat-odds dispatch wiring (sidecar + snapshot-retry state).
+    let mut sim_wiring = CombatSimWiring {
+        simulator,
+        pending: None,
+    };
+
     info!("Watching for log changes... Press Ctrl+C to exit.");
 
     let mut lines_received = 0u64;
@@ -685,7 +824,28 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
     // Track game_id from CREATE_GAME log line for screenshot persistence
     let mut pending_game_id: Option<String> = None;
 
-    while let Some(line) = rx.recv().await {
+    loop {
+        // While a combat simulation is pending, interleave log reading with
+        // the retry schedule: wait until the next retry deadline OR the next
+        // log line, whichever comes first. Log processing continues between
+        // retries, so each attempt sees the freshest game state without any
+        // shared lock.
+        let line = if let Some(pending) = sim_wiring.pending.as_ref() {
+            let timeout = pending
+                .next_retry_at
+                .saturating_duration_since(Instant::now());
+            if timeout.is_zero() {
+                service_pending_combat_sim(&mut sim_wiring, controller.state(), &tx);
+                continue;
+            }
+            match tokio::time::timeout(timeout, rx.recv()).await {
+                Ok(line) => line,
+                Err(_elapsed) => continue, // retry deadline reached
+            }
+        } else {
+            rx.recv().await
+        };
+        let Some(line) = line else { break };
         // Check for catchup complete marker
         if line == LogWatcher::CATCHUP_COMPLETE_MARKER {
             info!(
@@ -756,7 +916,7 @@ async fn run_log_watcher(log_path: PathBuf, tx: async_channel::Sender<UiMessage>
                 Arc::clone(&card_db),
                 Arc::clone(&hsreplay_client),
                 &mut pending_game_id,
-                Arc::clone(&simulator),
+                &mut sim_wiring,
             );
         }
 
@@ -790,7 +950,7 @@ fn process_and_dispatch(
     card_db: Arc<CardDatabase>,
     hsreplay_client: Arc<HSReplayClient>,
     pending_game_id: &mut Option<String>,
-    simulator: Arc<tokio::sync::Mutex<SimulatorService>>,
+    sim_wiring: &mut CombatSimWiring,
 ) {
     use battlegrounds_tracker::services::log_parser::PlayerEvent;
 
@@ -817,6 +977,8 @@ fn process_and_dispatch(
                     warn!("No pending game_id from log timestamp, using fallback");
                     ScreenshotStorage::generate_game_id()
                 });
+                // A new game invalidates any simulation pending from the previous one.
+                sim_wiring.pending = None;
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::Started { game_id }));
             }
 
@@ -829,6 +991,9 @@ fn process_and_dispatch(
                     "Game ended - placement: {:?}, hero: {:?}, duration: {:?}s",
                     placement, hero_card_id, duration_secs
                 );
+
+                // Drop any simulation pending from the final combat.
+                sim_wiring.pending = None;
 
                 // Send GameEnded to hide overlay
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::Ended));
@@ -843,6 +1008,9 @@ fn process_and_dispatch(
             }
 
             StateChange::RecruitStarted => {
+                // Combat (and with it any pending simulation) is over once
+                // we are back in the shop.
+                sim_wiring.pending = None;
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::RecruitStarted));
             }
 
@@ -882,22 +1050,28 @@ fn process_and_dispatch(
                                 opponent_name, turn
                             );
                             tokio::spawn(run_simulation_task(
-                                Arc::clone(&simulator),
+                                Arc::clone(&sim_wiring.simulator),
                                 battle_input,
                                 opponent_name,
                                 ui_tx.clone(),
                             ));
                         }
                         Err(e) => {
-                            // Snapshot incomplete → transient failure: hide the
-                            // odds panel for this combat, never block log
-                            // processing (ticket 05 error policy).
-                            debug!("Skipping combat simulation (turn {}): {e}", turn);
-                            let _ = ui_tx.send_blocking(UiCommand::Odds(
-                                OddsCommand::TransientFailed {
-                                    opponent_name: String::new(),
-                                },
-                            ));
+                            // Snapshot incomplete right now — the opponent's
+                            // PLAYER_ID / hero state typically arrives via
+                            // tag changes ~200 ms after the phase flip.
+                            // Schedule timer-based retries that re-read the
+                            // fresh game state instead of silently hiding
+                            // the odds panel for this combat (ticket 05
+                            // error policy: fallback only once retries are
+                            // exhausted).
+                            debug!("Deferring combat simulation (turn {turn}) for retry: {e}");
+                            sim_wiring.pending = Some(PendingCombatSim {
+                                opponent_id,
+                                turn,
+                                failed_retries: 0,
+                                next_retry_at: Instant::now() + COMBAT_SIM_RETRY_DELAYS[0],
+                            });
                         }
                     }
                 }
@@ -962,4 +1136,137 @@ fn process_and_dispatch(
     // (This is handled above in the StateChange match, but kept here as comment for clarity)
     // The hero_choices capture above is now unused since we get choices from StateChange
     let _ = hero_choices; // Suppress unused warning
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use battlegrounds_tracker::core::game_state::{BgPhase, BgPlayer};
+    use battlegrounds_tracker::core::game_tag::GameTag;
+    use battlegrounds_tracker::services::sim_mapper::SimMapperError;
+
+    /// Fixture mirroring the real-game log: local player plus an opponent
+    /// whose `player_number` is still the placeholder hero entity id (607).
+    /// The `PLAYER_ID` tag for player number 5 has not arrived yet, so
+    /// `player_by_number(5)` fails — exactly the diagnosed bug.
+    fn state_before_player_id() -> GameState {
+        let mut state = GameState::new();
+        state.set_battlegrounds(true);
+        state.set_phase(BgPhase::Combat);
+        state.set_bg_turn(1);
+
+        state.add_player(BgPlayer {
+            entity_id: 2,
+            player_number: 1,
+            is_local: true,
+            hero_entity_id: Some(10),
+            hero_card_id: Some("TB_BaconShop_HERO_11".into()),
+            name: "LocalTester".into(),
+            ..Default::default()
+        });
+        state.add_player(BgPlayer {
+            entity_id: 3,
+            player_number: 607, // placeholder until PLAYER_ID arrives
+            is_local: false,
+            hero_entity_id: Some(607),
+            hero_card_id: Some("TB_BaconShop_HERO_22".into()),
+            name: "OpponentTest".into(),
+            ..Default::default()
+        });
+
+        let entities = state.entities_mut();
+        for (id, controller) in [(10, 2), (607, 3)] {
+            let hero = entities.get_or_create(id);
+            hero.set_card_id("HERO_CARD");
+            hero.set_tag(GameTag::Zone, 1); // ZONE_PLAY
+            hero.set_tag(GameTag::Controller, controller);
+        }
+
+        state.set_local_player_id(2);
+        state
+    }
+
+    /// Apply what the `PLAYER_ID` tag change does after ~200 ms: fix the
+    /// opponent's player number from the placeholder to the real value.
+    fn player_id_arrives(mut state: GameState) -> GameState {
+        state
+            .player_by_number_mut(607)
+            .expect("placeholder opponent exists")
+            .player_number = 5;
+        state
+    }
+
+    fn pending_sim() -> PendingCombatSim {
+        PendingCombatSim {
+            opponent_id: 5,
+            turn: 1,
+            failed_retries: 0,
+            next_retry_at: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn retry_succeeds_on_attempt_two_after_player_number_arrives() {
+        let pending = pending_sim();
+
+        // Attempt 1: player number 5 not set yet -> snapshot must fail and
+        // stay pending (no dispatch).
+        let state = state_before_player_id();
+        let outcome = attempt_pending_combat_sim(&pending, &state);
+        let CombatSimAttempt::RetryIn(delay) = outcome else {
+            panic!("expected first retry, got {outcome:?}")
+        };
+        assert_eq!(delay, COMBAT_SIM_RETRY_DELAYS[1]);
+
+        // Between attempts the PLAYER_ID tag change arrives.
+        let state = player_id_arrives(state);
+
+        // Attempt 2: simulation input resolves -> dispatched.
+        let pending = PendingCombatSim {
+            failed_retries: 1,
+            ..pending_sim()
+        };
+        let outcome = attempt_pending_combat_sim(&pending, &state);
+        let CombatSimAttempt::Dispatch(battle_input, opponent_name) = outcome else {
+            panic!("expected dispatch on attempt 2, got {outcome:?}")
+        };
+        assert_eq!(opponent_name, "OpponentTest");
+        assert!(battle_input.get("playerBoard").is_some());
+        assert!(battle_input.get("opponentBoard").is_some());
+    }
+
+    #[test]
+    fn retry_schedule_gives_up_after_three_extra_attempts() {
+        let state = state_before_player_id(); // player number never arrives
+
+        let mut pending = pending_sim();
+
+        // Attempts 1..=2: each failure schedules the next retry. The initial
+        // attempt at combat start already consumed COMBAT_SIM_RETRY_DELAYS[0]
+        // when the entry was armed in `process_and_dispatch`.
+        for expected_delay in &COMBAT_SIM_RETRY_DELAYS[1..] {
+            let outcome = attempt_pending_combat_sim(&pending, &state);
+            let CombatSimAttempt::RetryIn(delay) = outcome else {
+                panic!("expected retry, got {outcome:?}")
+            };
+            assert_eq!(delay, *expected_delay);
+            pending.failed_retries += 1;
+        }
+
+        // Attempt 3: schedule exhausted -> give up.
+        let outcome = attempt_pending_combat_sim(&pending, &state);
+        assert!(
+            matches!(outcome, CombatSimAttempt::GiveUp),
+            "expected give-up, got {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn combat_start_failure_is_the_opponent_not_found_error() {
+        // The initial failure at combat start is an OpponentNotFound error.
+        // This is what the pending retry loop exists to recover from.
+        let state = state_before_player_id();
+        let err = build_battle_input(&state, Some(5)).unwrap_err();
+        assert_eq!(err, SimMapperError::OpponentNotFound(5));
+    }
 }

@@ -26,6 +26,35 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (Sep 20 2026, bug fix)
+
+**Win-Chances Fix 1: combat odds skipped — opponent player number resolves ~200ms too late - COMPLETE**
+
+- Symptom (real game log): every combat logged `Skipping combat simulation (turn 1): opponent
+  with player number 5 not found in game state` → `Odds TransientFailed` → odds panel hidden;
+  ~190 ms later the log shows the `TAG_CHANGE Entity=607 tag=PLAYER_ID value=5` that would have
+  fixed it.
+- Root cause: at the `BOARD_VISUAL_STATE` shop→combat transition the opponent `BgPlayer` is
+  keyed by a placeholder player number (its hero entity id); the real player number only arrives
+  via the `PLAYER_ID` tag change right AFTER combat starts. `build_battle_input`'s
+  `player_by_number(5)` fails on the first snapshot and the odds panel was silently hidden.
+- Fix (main.rs only): failed snapshots now arm a `PendingCombatSim` and are retried on a timer
+  — retries 300 ms / 900 ms / 2000 ms after combat start (4 attempts total). Retry loop lives
+  in the log-processing loop (`tokio::time::timeout` around `rx.recv()`), so log lines keep
+  flowing between attempts and each retry re-reads the exclusively-owned fresh `GameState` —
+  no shared lock, no controller changes. The design deviates from a spawned-task retry loop
+  only in placement: a spawned task cannot reach the controller's state (exclusively owned,
+  no lock exists), and sharing it would violate the "no changes to the controller" constraint.
+- Retry decision logic split into testable `attempt_pending_combat_sim` (pure snapshot→outcome;
+  caller does dispatch/hide side effects) + `service_pending_combat_sim` (side effects).
+  Pending sim is cancelled on `GameStarted` / `GameEnded` / `RecruitStarted` (combat over).
+  Behavior otherwise unchanged: after exhaustion the existing silent transient-hide path fires;
+  success path dispatches the same `run_simulation_task`.
+- 3 new unit tests in main.rs: retry succeeds on attempt 2 once `player_number` 5 arrives;
+  give-up after the 3-retry schedule; combat-start failure is `OpponentNotFound(5)`.
+- Verified: `cargo test` 340 total green (305 lib + 3 bin + 15 catchup + 16 integration + 1),
+  `cargo fmt` clean, clippy 0 warnings. Openspec waived (win-chances wayfinder effort).
+
 ### Recent Changes (Sep 21 2026, latest)
 
 **Win-Chances Step 4: AppImage packaging of the sidecar (ticket-06 build impact) - COMPLETE**
