@@ -117,6 +117,37 @@ cp "${PROJECT_DIR}/assets/${APP_NAME}.svg" "${APPDIR}/usr/share/icons/hicolor/sc
 cp "${PROJECT_DIR}/assets/${APP_NAME}.svg" "${APPDIR}/${APP_NAME}.svg"
 cp "${PROJECT_DIR}/assets/${APP_NAME}.desktop" "${APPDIR}/${APP_NAME}.desktop"
 
+# --- Bundle the simulator sidecar (open ticket 06) ----------------------------
+#
+# Sidecar scripts + vendored node_modules + bundled card DB go to the stable
+# in-AppImage location the runtime resolves via $APPDIR. Mirrors
+# Containerfile.appimage. Node itself is NOT bundled: the user needs a system
+# nodejs (>= 18) at runtime.
+
+SIDECAR_APPDIR="${APPDIR}/usr/lib/${APP_NAME}/sidecar"
+mkdir -p "${SIDECAR_APPDIR}"
+
+cp "${PROJECT_DIR}/sidecar/server.mjs"\
+   "${PROJECT_DIR}/sidecar/sim-worker.mjs"\
+   "${PROJECT_DIR}/sidecar/package.json"\
+   "${PROJECT_DIR}/sidecar/package-lock.json" "${SIDECAR_APPDIR}/"
+
+log "Installing sidecar npm dependencies (npm ci)..."
+(cd "${SIDECAR_APPDIR}" && npm ci --omit=dev)
+
+CARDS_FILE="${SIDECAR_APPDIR}/firestone-cards.json"
+CARDS_URL="https://static.zerotoheroes.com/data/cards/cards_enUS.gz.json"
+if [[ -f "${XDG_CACHE_HOME:-${HOME}/.cache}/battlegrounds-tracker/firestone-cards.json" ]]; then
+    cp "${XDG_CACHE_HOME:-${HOME}/.cache}/battlegrounds-tracker/firestone-cards.json" "${CARDS_FILE}"
+elif [[ -f "${PROJECT_DIR}/sidecar/firestone-cards.json" ]]; then
+    cp "${PROJECT_DIR}/sidecar/firestone-cards.json" "${CARDS_FILE}"
+else
+    log "Downloading bundled card DB (${CARDS_URL})..."
+    curl -fSL -o "${CARDS_FILE}" "${CARDS_URL}"
+fi
+node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "${CARDS_FILE}" \
+    || die "bundled card DB is not valid JSON: ${CARDS_FILE}"
+
 # --- Bundle shared libraries with linuxdeploy --------------------------------
 
 log "Bundling shared libraries..."

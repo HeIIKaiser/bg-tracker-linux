@@ -12,6 +12,7 @@
 //! attempt; the child is killed on drop so no node process outlives us.
 
 use std::env;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -125,13 +126,38 @@ impl SimOutcome {
     }
 }
 
+/// Directory inside an AppDir/AppImage mount where the sidecar bundle is
+/// placed at build time (see `Containerfile.appimage`). `$APPDIR` points at
+/// the mounted AppDir root when running as an AppImage.
+const APPDIR_SIDECAR_SUBPATH: &str = "usr/lib/battlegrounds-tracker/sidecar";
+
+/// Resolve the sidecar script directory, packaging-aware:
+///
+/// 1. explicit env override (`override_dir`, `BG_SIM_SIDECAR_DIR` in prod),
+/// 2. the AppDir layout (`$APPDIR/usr/lib/battlegrounds-tracker/sidecar/`) when
+///    running as an AppImage (execution mounts the image and exports `$APPDIR`),
+/// 3. repo-relative `sidecar/` under `manifest_dir` (dev mode,
+///    cwd-independent).
+fn resolve_sidecar_dir(
+    override_dir: Option<&OsStr>,
+    appdir: Option<&OsStr>,
+    manifest_dir: &Path,
+) -> PathBuf {
+    let from_var = |var: Option<&OsStr>| -> Option<PathBuf> {
+        var.filter(|v| !v.is_empty()).map(PathBuf::from)
+    };
+    from_var(override_dir)
+        .or_else(|| from_var(appdir).map(|d| d.join(APPDIR_SIDECAR_SUBPATH)))
+        .unwrap_or_else(|| manifest_dir.join("sidecar"))
+}
+
 /// Configuration for the sidecar client. Construct with [`SimulatorConfig`]
 /// constants overridden for tests; production uses [`Default`].
 #[derive(Debug, Clone)]
 pub struct SimulatorConfig {
     /// Explicit node binary path (production override for `BG_SIM_NODE_PATH`).
     pub node_path: Option<PathBuf>,
-    /// Directory containing the sidecar `server.mjs` script.
+    /// Sidecar directory (see [`resolve_sidecar_dir`] resolution order).
     pub sidecar_dir: PathBuf,
     /// Worker pools size handed to the sidecar via `BG_SIM_WORKERS`.
     pub workers: u32,
@@ -151,14 +177,14 @@ impl Default for SimulatorConfig {
 impl SimulatorConfig {
     /// Config from environment/compile-time defaults.
     ///
-    /// Sidecar directory resolution order:
-    /// 1. `BG_SIM_SIDECAR_DIR` env override,
-    /// 2. `<cargo manifest>/sidecar` (packaging step will revisit this).
+    /// Sidecar directory resolution order: see [`resolve_sidecar_dir`].
     #[must_use]
     pub fn from_env() -> Self {
-        let sidecar_dir = env::var_os("BG_SIM_SIDECAR_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sidecar"));
+        let sidecar_dir = resolve_sidecar_dir(
+            env::var_os("BG_SIM_SIDECAR_DIR").as_deref(),
+            env::var_os("APPDIR").as_deref(),
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        );
         let workers = env::var("BG_SIM_WORKERS")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -569,6 +595,57 @@ fn stderr_to_logs(stderr: Option<ChildStderr>) {
 mod tests {
     use super::*;
     use std::io::Write as _;
+
+    // ---- sidecar dir resolution (step 4) ----------------------------------
+
+    const MANIFEST: &str = "/repo";
+
+    #[test]
+    fn sidecar_dir_env_override_wins() {
+        let dir = resolve_sidecar_dir(
+            Some(OsStr::new("/opt/custom-sidecar")),
+            Some(OsStr::new("/tmp/appdir")),
+            Path::new(MANIFEST),
+        );
+        assert_eq!(dir, PathBuf::from("/opt/custom-sidecar"));
+    }
+
+    #[test]
+    fn sidecar_dir_appdir_layout_used_when_no_override() {
+        let dir = resolve_sidecar_dir(
+            None,
+            Some(OsStr::new("/tmp/.mount-app")),
+            Path::new(MANIFEST),
+        );
+        assert_eq!(
+            dir,
+            PathBuf::from("/tmp/.mount-app").join(APPDIR_SIDECAR_SUBPATH)
+        );
+    }
+
+    #[test]
+    fn sidecar_dir_falls_back_to_manifest() {
+        let dir = resolve_sidecar_dir(None, None, Path::new(MANIFEST));
+        assert_eq!(dir, PathBuf::from(MANIFEST).join("sidecar"));
+    }
+
+    #[test]
+    fn sidecar_dir_empty_env_values_ignored() {
+        // Empty/unset overrides must not shadow later candidates.
+        let dir = resolve_sidecar_dir(
+            Some(OsStr::new("")),
+            Some(OsStr::new("")),
+            Path::new(MANIFEST),
+        );
+        assert_eq!(dir, PathBuf::from(MANIFEST).join("sidecar"));
+
+        let dir = resolve_sidecar_dir(
+            Some(OsStr::new("")),
+            Some(OsStr::new("/a")),
+            Path::new(MANIFEST),
+        );
+        assert_eq!(dir, PathBuf::from("/a").join(APPDIR_SIDECAR_SUBPATH));
+    }
 
     /// A fast mock sidecar: echoes a ready line, then answers every request
     /// with a protocol-shaped response (pong for ping, a canned outcome for

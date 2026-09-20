@@ -32,7 +32,7 @@ const require = createRequire(import.meta.url);
 const CARDS_CACHE_DIR = process.env.XDG_CACHE_HOME
     ? join(process.env.XDG_CACHE_HOME, 'battlegrounds-tracker')
     : join(homedir(), '.cache', 'battlegrounds-tracker');
-const CARDS_FILE = join(CARDS_CACHE_DIR, 'firestone-cards.json');
+const CARDS_CACHE_FILE = join(CARDS_CACHE_DIR, 'firestone-cards.json');
 const CARDS_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 
 // Perf policy (wayfinder ticket 08): default 2 workers, hard cap at cores/2.
@@ -43,23 +43,33 @@ const DEFAULT_WORKERS = 2;
 // Partials exist to put a number on screen fast, not to animate a counter.
 const PARTIAL_MIN_INTERVAL_MS = 120;
 
-/** Locate a fresh-enough card DB; throw a clear error if there is none. */
+/** Locate a fresh-enough card DB; throw a clear error if there is none.
+ *
+ * Source order: a cards file bundled next to this script wins (AppImage
+ * layout, put there at build time by `Containerfile.appimage`), then the
+ * XDG cache copy seeded by the tracker. With a bundled file the process is
+ * fully offline-first; the cache path stays for checkout / non-bundled runs.
+ */
 function findCardsFile() {
+    const bundled = join(fileURLToPath(new URL('.', import.meta.url)), 'firestone-cards.json');
+    if (existsSync(bundled)) {
+        return { file: bundled, source: 'bundled' };
+    }
     let mtimeMs = 0;
     try {
-        mtimeMs = statSync(CARDS_FILE).mtimeMs;
+        mtimeMs = statSync(CARDS_CACHE_FILE).mtimeMs;
     } catch {
         throw new Error(
-            `card database not found at ${CARDS_FILE}; ` +
-                'it is downloaded on first run by the tracker',
+            `card database not found at ${CARDS_CACHE_FILE} and no bundled copy ` +
+                'next to server.mjs; it is downloaded on first run by the tracker',
         );
     }
     if (Date.now() - mtimeMs > CARDS_MAX_AGE_MS) {
         // A stale DB degrades gracefully (unknown ids on new cards only), so
         // warn on stderr rather than refusing to simulate.
-        console.error(`[sidecar] card database is older than 7 days: ${CARDS_FILE}`);
+        console.error(`[sidecar] card database is older than 7 days: ${CARDS_CACHE_FILE}`);
     }
-    return CARDS_FILE;
+    return { file: CARDS_CACHE_FILE, source: 'cache' };
 }
 
 function resolveWorkerCount() {
@@ -80,7 +90,7 @@ let knownCardIdsPromise = null;
 function loadKnownCardIds() {
     if (!knownCardIdsPromise) {
         knownCardIdsPromise = import('node:fs')
-            .then((fs) => JSON.parse(fs.readFileSync(cardsFile, 'utf8')))
+            .then((fs) => JSON.parse(fs.readFileSync(cardsFile.file, 'utf8')))
             .then((allCards) => {
                 const ids = new Set();
                 for (const card of allCards) {
@@ -103,7 +113,7 @@ function spawnWorker(index) {
     // JSON-lines protocol on stdout, and one stray console.log from inside the
     // simulator would corrupt it. Drained so nothing backs up.
     const worker = new Worker(WORKER_FILE, {
-        workerData: { cardsFile: cardsFile },
+        workerData: { cardsFile: cardsFile.file },
         stdout: true,
         stderr: true,
     });
@@ -420,7 +430,8 @@ out({
     ready: true,
     simulator: require('@firestone-hs/simulate-bgs-battle/package.json').version,
     workers: pool.length,
-    cardsFile,
+    cardsFile: cardsFile.file,
+    cardsSource: cardsFile.source,
 });
 
 let stdinClosed = false;

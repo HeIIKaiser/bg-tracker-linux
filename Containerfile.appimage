@@ -9,6 +9,14 @@
 # Usage:
 #   docker build -f Containerfile.appimage -t bt-appimage-builder .
 #   docker run --rm -v ./output:/output bt-appimage-builder
+#
+# Node/sidecar note (open ticket 06): the tracker spawns the BG combat
+# simulator sidecar (`sidecar/server.mjs`, JSON-lines over stdio). The Node
+# runtime itself is a user-installed system package (>= 18, like hearthlinux);
+# only at BUILD time do we need node in the container: to run `npm ci` for the
+# vendored simulator package and to sanity-check the bundled card DB.
+# `nodejs` on Fedora 40 is Node 20.x -- comfortably above the Node >= 18
+# requirement (sidecar uses top-level await + worker_threads).
 
 FROM fedora:40 AS builder
 
@@ -48,6 +56,10 @@ RUN dnf install -y \
     graphene-devel \
     gdk-pixbuf2-devel \
     libadwaita-devel \
+    # Node/npm for build-time tasks only (npm ci of the vendored simulator
+    # sidecar package + card DB sanity check). See header comment.
+    nodejs \
+    npm \
     # clang/llvm for bindgen (PipeWire bindings)
     clang-devel \
     clang-libs \
@@ -85,20 +97,47 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs && \
            target/release/battlegrounds-tracker \
            target/release/.fingerprint/battlegrounds-tracker-*
 
+# --- Sidecar node_modules layer ---
+# npm ci is fenced into its own layer keyed on the lockfile: it only re-runs
+# when the sidecar's package manifests change, not on every source edit.
+# Output lands in a scratch dir so the later `COPY . .` cannot clobber it
+# (node_modules/ is gitignored, so COPY would not carry it either way).
+COPY sidecar/package.json sidecar/package-lock.json /tmp/sidecar-build/
+RUN cd /tmp/sidecar-build && npm ci --omit=dev
+
+# --- Card DB for the sidecar ---
+# The simulator needs a full Hearthstone cards JSON. The same CDN mirror the
+# Firestone ecosystem uses (see openspec analysis, ticket 04) is downloaded at
+# BUILD time so the AppImage stays fully offline at runtime. Note: the URL
+# ends in .gz.json for historical reasons but the payload is plain UTF-8 JSON
+# (~3.4 MB). A gnarly parse check guards against a truncated/HTML download.
+RUN mkdir -p /tmp/sidecar-build-bundled && \
+    curl -fSL -o /tmp/cards.json \
+        https://static.zerotoheroes.com/data/cards/cards_enUS.gz.json && \
+    node -e 'JSON.parse(require("fs").readFileSync("/tmp/cards.json","utf8"))' && \
+    mv /tmp/cards.json /tmp/sidecar-build-bundled/firestone-cards.json
+
 # --- Source build layer ---
 # Now copy the real source. Only our crate recompiles; deps are cached above.
 COPY . .
 RUN cargo build --release
 
 # Create AppDir structure
+# /usr/lib/battlegrounds-tracker/sidecar/ is the stable in-AppImage location
+# the runtime resolves via $APPDIR (see SimulatorConfig::from_env).
 RUN mkdir -p /appdir/usr/bin \
              /appdir/usr/share/applications \
              /appdir/usr/share/icons/hicolor/scalable/apps \
+             /appdir/usr/lib/battlegrounds-tracker/sidecar \
     && cp target/release/battlegrounds-tracker /appdir/usr/bin/ \
     && cp assets/battlegrounds-tracker.desktop /appdir/usr/share/applications/ \
     && cp assets/battlegrounds-tracker.svg /appdir/usr/share/icons/hicolor/scalable/apps/ \
     && cp assets/battlegrounds-tracker.svg /appdir/ \
-    && cp assets/battlegrounds-tracker.desktop /appdir/
+    && cp assets/battlegrounds-tracker.desktop /appdir/ \
+    && cp sidecar/server.mjs sidecar/sim-worker.mjs sidecar/package.json \
+          sidecar/package-lock.json /appdir/usr/lib/battlegrounds-tracker/sidecar/ \
+    && cp -r /tmp/sidecar-build/node_modules /appdir/usr/lib/battlegrounds-tracker/sidecar/node_modules \
+    && cp /tmp/sidecar-build-bundled/firestone-cards.json /appdir/usr/lib/battlegrounds-tracker/sidecar/firestone-cards.json
 
 # Bundle shared libraries with linuxdeploy
 # NO_STRIP=1 avoids issues with old strip vs modern .relr.dyn sections

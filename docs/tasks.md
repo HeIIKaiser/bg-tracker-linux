@@ -28,6 +28,33 @@ simulator.rs service (05) → mapper + validation → OddsPanel (03) → Contain
 
 ### Recent Changes (Sep 21 2026, latest)
 
+**Win-Chances Step 4: AppImage packaging of the sidecar (ticket-06 build impact) - COMPLETE**
+
+- `Containerfile.appimage` now installs nodejs+npm in the build container (Fedora 40's
+  `nodejs` = Node 20 — documented choice; runtime still needs the user's system Node ≥ 18),
+  runs `npm ci --omit=dev` for `sidecar/` in its own lockfile-keyed caching layer, and
+  copies `server.mjs`/`sim-worker.mjs`/package manifests + `node_modules/` + a bundled
+  `firestone-cards.json` into `/appdir/usr/lib/battlegrounds-tracker/sidecar/`.
+- Card DB is downloaded at build time from the Firestone CDN mirror
+  (`static.zerotoheroes.com/data/cards/cards_enUS.gz.json`, ~3.4 MB plain JSON despite the
+  .gz name — verified identical to the manually seeded cache: 36023/36023 card ids match)
+  with a `node -e JSON.parse` truncation guard in both build paths.
+- `sidecar/server.mjs` card-DB lookup: bundled file next to the script first (AppImage,
+  offline-first), then the XDG cache copy (dev mode); the `ready` line now reports
+  `cardsSource: "bundled"|"cache"`. Smoke-tested both paths (pong + ready line).
+- `src/services/simulator.rs`: new pure, unit-tested `resolve_sidecar_dir()` —
+  `BG_SIM_SIDECAR_DIR` → `$APPDIR/usr/lib/battlegrounds-tracker/sidecar/` (AppImage
+  runtime-exports `$APPDIR`) → cargo-manifest `sidecar/` (dev). Empty env values are
+  ignored. 4 new unit tests.
+- `scripts/build-appimage.sh` (host build) got an equivalent sidecar bundle block for
+  parity (npm ci + cards copy/download + parse check).
+- Verified: `cargo test` 305 + 23 unit-passed across suites, clippy 0 warnings, fmt clean.
+- Built AppImage via `scripts/build-appimage-container.sh` (docker): previous build 17.1 MB
+  (17951224 bytes, pre-step-4 image from Apr), new build **24.4 MiB** (25532920 bytes).
+  Sidecar bundle landed intact in the extracted AppDir (confirmed with `--appimage-extract`).
+
+### Recent Changes (Sep 21 2026, previous)
+
 **Win-Chances Step 3: OddsPanel + OddsViewModel (visible feature, ticket-03 spec) - COMPLETE**
 
 - New `src/ui/odds_viewmodel.rs`: odds panel state machine — display states Idle/
