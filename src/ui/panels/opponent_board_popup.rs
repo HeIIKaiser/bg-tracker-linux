@@ -1,36 +1,401 @@
-//! Opponent board screenshot popup panel.
+//! Opponent board popup panel — log-derived card-tile grid.
 //!
-//! Displays a popup window with the opponent's board screenshot
-//! when the user hovers over an opponent portrait in the leaderboard.
-//! Uses gtk4-layer-shell to ensure it appears above the game window.
+//! Displays the opponent's board *snapshot* (from `OpponentBoards`, the
+//! log-derived board memory) as a grid of minion tiles when the user hovers
+//! over an opponent in the opponent list. Uses gtk4-layer-shell to ensure
+//! it appears above the game window.
+//!
+//! Each tile is a circular art crop (cached HearthstoneJSON art via
+//! `CardArtService`, cairo circular clip) with attack/health gems and
+//! keyword pips. Missing art degrades to a text tile; art loads
+//! asynchronously — tiles render immediately and repaint when the fetch
+//! delivers, so opening the popup never blocks on network.
+//!
+//! Stale-fallback: the popup shows whatever snapshot is last known for the
+//! hovered player, labeled `Turn N (last seen)` — while the current
+//! combat's snapshot is not yet captured, it simply shows the previous
+//! board with its age made explicit. That is the feature's core promise.
 
-use gdk4::Texture;
+use gdk4::gdk_pixbuf;
+use gdk4::prelude::GdkCairoContextExt;
+use gtk4::cairo;
 use gtk4::prelude::*;
-use gtk4::{Box as GtkBox, Label, Orientation, Picture, Window};
+use gtk4::{Box as GtkBox, DrawingArea, Label, Orientation, Overlay, Window};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::cell::Cell;
-use std::path::Path;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock, RwLock};
 use tracing::{debug, info, warn};
+
+use crate::data::cards::CardDatabase;
+use crate::services::card_art::CardArtService;
+use crate::services::opponent_board::{BoardSnapshot, MinionSnapshot};
 
 /// Panel ID for the opponent board popup.
 pub const OPPONENT_BOARD_POPUP_ID: &str = "opponent_board_popup";
 
-/// Popup window displaying opponent board screenshots.
-///
-/// This is a separate window from the main overlay because:
-/// 1. It needs to accept input (not click-through) so users can interact with it
-/// 2. It should appear near the cursor, not pinned to the game window
-/// 3. It has a different lifecycle than the main overlay
-///
+/// Tile geometry: circular art diameter.
+const TILE_ART_SIZE: i32 = 64;
+/// Horizontal width of one minion tile.
+const TILE_WIDTH: i32 = 86;
+/// Minions per row before wrapping.
+const TILES_PER_ROW: usize = 7;
+/// Size of the hero orb in the header.
+const HERO_SIZE: i32 = 48;
+
 /// Game window geometry: (x, y, width, height).
 pub type GameGeometry = (i32, i32, u32, u32);
 
+// ---------------------------------------------------------------------------
+// Pure model layer (unit-testable without GTK / without a display)
+// ---------------------------------------------------------------------------
+
+/// Keyword pip codes, in display order: taunt, divine shield, poison,
+/// venomous, windfury, reborn, cleave, stealth.
+/// A pip checker: letter + predicate over a minion snapshot.
+type KeywordCheck = (char, fn(&MinionSnapshot) -> bool);
+
+const KEYWORD_CODES: [KeywordCheck; 8] = [
+    ('T', |m: &MinionSnapshot| m.taunt),
+    ('D', |m: &MinionSnapshot| m.divine_shield),
+    ('P', |m: &MinionSnapshot| m.poisonous),
+    ('V', |m: &MinionSnapshot| m.venomous),
+    ('W', |m: &MinionSnapshot| m.windfury),
+    ('R', |m: &MinionSnapshot| m.reborn),
+    ('C', |m: &MinionSnapshot| m.cleave),
+    ('S', |m: &MinionSnapshot| m.stealth),
+];
+
+/// The staleness label rendered in the popup header — the core promise:
+/// while the *current* combat's snapshot is not yet captured (mid-flight),
+/// the popup still renders the last known board and makes its age explicit.
+#[must_use]
+pub fn staleness_label(turn: u32) -> String {
+    format!("Turn {turn} (last seen)")
+}
+
+/// Pure render spec for one minion tile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TileSpec {
+    pub card_id: String,
+    pub attack: i64,
+    pub health: i64,
+    pub golden: bool,
+    /// Single-letter keyword pip codes ('T', 'D', 'P', …) in display order.
+    pub keyword_codes: String,
+}
+
+/// Pure render spec for one board: header info + tiles in board order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoardSpec {
+    pub hero_card_id: String,
+    pub hp_left: i64,
+    pub staleness: String,
+    pub tiles: Vec<TileSpec>,
+}
+
+/// Build the render spec from a captured snapshot (board order preserved).
+#[must_use]
+pub fn build_board_spec(snapshot: &BoardSnapshot) -> BoardSpec {
+    let tiles = snapshot
+        .minions
+        .iter()
+        .map(|m| TileSpec {
+            card_id: m.card_id.clone(),
+            attack: m.attack,
+            health: m.health,
+            golden: m.golden,
+            keyword_codes: KEYWORD_CODES
+                .iter()
+                .filter(|(_, fits)| fits(m))
+                .map(|(code, _)| code.to_string())
+                .collect(),
+        })
+        .collect();
+
+    BoardSpec {
+        hero_card_id: snapshot.hero_card_id.clone(),
+        hp_left: snapshot.hp_left,
+        staleness: staleness_label(snapshot.turn),
+        tiles,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Card-name database (lazy, shared, read-only)
+// ---------------------------------------------------------------------------
+
+/// Shared card-name database slot used by every tile.
+static NAME_DB: OnceLock<RwLock<Option<CardDatabase>>> = OnceLock::new();
+
+/// Lookup a minion display name in the shared card DB (filled lazily from
+/// the cached cards.json); `None` means "not resolved yet / unknown id".
+fn resolve_card_name(card_id: &str) -> Option<String> {
+    let reader = NAME_DB.get_or_init(|| RwLock::new(None)).read().ok()?;
+    reader
+        .as_ref()?
+        .get_by_card_id(card_id)
+        .map(|c| c.name.clone())
+}
+
+// ---------------------------------------------------------------------------
+// Circular art tile (drawing area + cairo circular clip)
+// ---------------------------------------------------------------------------
+
+/// A circular card-art tile: `DrawingArea` + cairo circular clip. Shows a
+/// small text fallback until art arrives; art is fetched asynchronously and
+/// the disc simply repaints when it lands.
+struct ArtTile {
+    area: DrawingArea,
+    golden: bool,
+    pixbuf: RefCell<Option<gdk_pixbuf::Pixbuf>>,
+    fallback_text: RefCell<String>,
+}
+
+impl ArtTile {
+    /// Create the tile and hook its draw function.
+    fn new(size: i32, golden: bool, fallback_text: &str) -> Rc<Self> {
+        let area = DrawingArea::new();
+        area.set_size_request(size, size);
+        area.add_css_class("tile-art");
+
+        let tile = Rc::new(Self {
+            area,
+            golden,
+            pixbuf: RefCell::new(None),
+            fallback_text: RefCell::new(fallback_text.to_owned()),
+        });
+        let draw_state = Rc::clone(&tile);
+        tile.area.set_draw_func(move |_, ctx, w, h| {
+            Self::draw(&draw_state, ctx, w, h);
+        });
+        tile
+    }
+
+    fn as_widget(&self) -> &DrawingArea {
+        &self.area
+    }
+
+    /// Store a decoded art image and repaint the disc.
+    fn set_pixbuf(&self, pixbuf: gdk_pixbuf::Pixbuf) {
+        *self.pixbuf.borrow_mut() = Some(pixbuf);
+        self.area.queue_draw();
+    }
+
+    /// Update the fallback text (used by the hero orb when reopened).
+    fn set_fallback_text(&self, text: &str) {
+        *self.fallback_text.borrow_mut() = text.to_owned();
+        self.area.queue_draw();
+    }
+
+    /// Kick the async art fetch for `card_id`; the disc repaints on
+    /// delivery by [`spawn_art_load`].
+    fn load_art(self: &Rc<Self>, card_art: &Arc<CardArtService>, card_id: &str) {
+        self.set_fallback_text(card_id);
+        spawn_art_load(
+            Rc::clone(self),
+            Arc::clone(card_art),
+            card_id.to_owned(),
+            None,
+        );
+    }
+
+    /// Draw the disc: circular clip + art + ring, or a dark disc with the
+    /// card-id text when art is missing.
+    fn draw(state: &Self, ctx: &cairo::Context, w: i32, h: i32) {
+        let w = f64::from(w);
+        let h = f64::from(h);
+        let radius = w.min(h) / 2.0 - 2.0;
+        let cx = w / 2.0;
+        let cy = h / 2.0;
+
+        match state.pixbuf.borrow().as_ref() {
+            Some(pixbuf) => {
+                // Circular clip, then paint the scaled art filling the disc.
+                let pw = f64::from(pixbuf.width());
+                let ph = f64::from(pixbuf.height());
+                let side = pw.max(ph);
+                let scale = (2.0 * radius) / side;
+                let _ = ctx.save();
+                ctx.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+                ctx.clip();
+                ctx.translate(cx - (pw * scale) / 2.0, cy - (ph * scale) / 2.0);
+                ctx.scale(scale, scale);
+                ctx.set_source_pixbuf(pixbuf, 0.0, 0.0);
+                let _ = ctx.paint();
+                let _ = ctx.restore();
+                ctx.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+            }
+            None => {
+                // Text fallback: dark disc with the card-id / label text.
+                // Readable offline; the caption below carries the card id.
+                ctx.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+                ctx.set_source_rgba(0.15, 0.15, 0.2, 1.0);
+                let _ = ctx.fill_preserve();
+                ctx.set_font_size(9.0);
+                ctx.select_font_face(
+                    "monospace",
+                    cairo::FontSlant::Normal,
+                    cairo::FontWeight::Normal,
+                );
+                ctx.set_source_rgba(0.6, 0.6, 0.75, 1.0);
+                for (idx, line) in wrap_fallback_text(&state.fallback_text.borrow(), 9)
+                    .into_iter()
+                    .take(3)
+                    .enumerate()
+                {
+                    let y = cy - 6.0 + (idx as f64) * 11.0;
+                    ctx.move_to(cx - 28.0, y);
+                    let _ = ctx.show_text(&line);
+                }
+                ctx.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+            }
+        }
+
+        // Ring: golden tint ring for golden minions, subtle dark otherwise.
+        let (r, g, b, a) = if state.golden {
+            (1.0, 0.83, 0.45, 1.0)
+        } else {
+            (0.3, 0.3, 0.45, 0.9)
+        };
+        ctx.set_source_rgba(r, g, b, a);
+        ctx.set_line_width(3.0);
+        let _ = ctx.stroke();
+    }
+}
+
+/// Naive wrap for the fallback disc text (up to 3 short lines).
+fn wrap_fallback_text(text: &str, per_line: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= per_line {
+        return vec![text.to_owned()];
+    }
+    let mid = chars.len().div_ceil(2);
+    if mid <= per_line {
+        vec![chars[..mid].iter().collect(), chars[mid..].iter().collect()]
+    } else {
+        vec![text.to_owned()]
+    }
+}
+
+/// Fetch art for one card and repaint the disc on delivery. Runs entirely
+/// inside `glib::spawn_future_local`; the HTTP fetch itself is driven by
+/// the service's shared background runtime (see `CardArtService`), so the
+/// GTK main context only awaits the result.
+fn spawn_art_load(
+    tile: Rc<ArtTile>,
+    card_art: Arc<CardArtService>,
+    card_id: String,
+    caption: Option<Label>,
+) {
+    glib::spawn_future_local(async move {
+        let result = card_art.get(&card_id).await;
+        match result {
+            Ok(path) => {
+                // Fetch happened off-thread; decoding the small 256×256
+                // crop into a pixbuf on the main loop is fine.
+                match gdk_pixbuf::Pixbuf::from_file_at_size(&path, TILE_ART_SIZE, TILE_ART_SIZE) {
+                    Ok(pixbuf) => {
+                        tile.set_pixbuf(pixbuf);
+                        if let Some(caption) = caption {
+                            caption.set_visible(false);
+                        }
+                        debug!("Tile art ready for {}", card_id);
+                    }
+                    Err(e) => {
+                        debug!("Tile art undecodable for {}: {}", card_id, e);
+                    }
+                }
+            }
+            Err(e) => {
+                debug!("No card art for {} — text tile stays ({})", card_id, e);
+            }
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Minion tile construction
+// ---------------------------------------------------------------------------
+
+/// One minion tile: circular art (or text fallback) + stat gems + keyword
+/// pips, in a fixed-width box. Row wrapping is done by the caller.
+fn build_tile(tile: &TileSpec, card_art: &Arc<CardArtService>) -> gtk4::Widget {
+    let tile_box = GtkBox::new(Orientation::Vertical, 2);
+    tile_box.set_width_request(TILE_WIDTH);
+    tile_box.add_css_class("minion-tile");
+
+    // Circular art tile with stat gems overlaid at the bottom corners.
+    let attack_label = Label::new(Some(&tile.attack.to_string()));
+    attack_label.add_css_class("tile-stat");
+    attack_label.add_css_class("tile-attack");
+    attack_label.set_halign(gtk4::Align::Start);
+    attack_label.set_valign(gtk4::Align::End);
+    attack_label.set_margin_bottom(6);
+    attack_label.set_margin_start(6);
+
+    let health_label = Label::new(Some(&tile.health.to_string()));
+    health_label.add_css_class("tile-stat");
+    health_label.add_css_class("tile-health");
+    health_label.set_halign(gtk4::Align::End);
+    health_label.set_valign(gtk4::Align::End);
+    health_label.set_margin_bottom(6);
+    health_label.set_margin_end(6);
+
+    let art = ArtTile::new(TILE_ART_SIZE, tile.golden, &tile.card_id);
+
+    let overlay = Overlay::new();
+    overlay.set_child(Some(art.as_widget()));
+    overlay.add_overlay(&attack_label);
+    overlay.add_overlay(&health_label);
+    tile_box.append(&overlay);
+
+    // Keyword pips ('T','D','P',…) in display order; hidden when none apply.
+    let pips_label = Label::new(Some(&tile.keyword_codes));
+    pips_label.add_css_class("tile-pips");
+    pips_label.set_visible(!tile.keyword_codes.is_empty());
+    tile_box.append(&pips_label);
+
+    // Caption: card name via the shared card DB (cheap cached read), else
+    // the raw card id. Visible until art arrives; stays as the readable
+    // text fallback when art is unavailable.
+    let caption_text = resolve_card_name(&tile.card_id).unwrap_or_else(|| tile.card_id.clone());
+    let caption = Label::new(Some(&caption_text));
+    caption.add_css_class("tile-caption");
+    caption.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+    caption.set_width_chars(10);
+    caption.set_max_width_chars(10);
+    tile_box.append(&caption);
+
+    // Async art load: tiles render immediately; when the fetch delivers a
+    // cached JPG, repaint the disc and drop the caption. Never blocks
+    // popup open on network.
+    spawn_art_load(
+        Rc::clone(&art),
+        Arc::clone(card_art),
+        tile.card_id.clone(),
+        Some(caption),
+    );
+
+    tile_box.upcast()
+}
+
+// ---------------------------------------------------------------------------
+// Popup window
+// ---------------------------------------------------------------------------
+
 pub struct OpponentBoardPopup {
     window: Window,
-    picture: Picture,
     name_label: Label,
-    turn_label: Label,
-    no_screenshot_label: Label,
+    hp_label: Label,
+    staleness_label: Label,
+    hero_orb: Rc<ArtTile>,
+    board_box: GtkBox,
+    no_board_label: Label,
+    /// Snapshot currently rendered (for checks / callers).
+    shown_snapshot: RefCell<Option<BoardSnapshot>>,
+    card_art: Arc<CardArtService>,
+    name_db_started: Cell<bool>,
     /// Game window geometry for top-center positioning.
     game_geometry: Cell<Option<GameGeometry>>,
 }
@@ -38,16 +403,16 @@ pub struct OpponentBoardPopup {
 impl OpponentBoardPopup {
     /// Creates a new opponent board popup.
     ///
-    /// The popup starts hidden and should be shown via `show()` when needed.
-    pub fn new() -> Self {
+    /// `card_art` is the shared fetch/cache service. The popup starts
+    /// hidden and shows snapshots via `show()` on hover.
+    pub fn new(card_art: Arc<CardArtService>) -> Self {
         // Create window with gtk4-layer-shell to ensure it appears above the game
         let window = Window::builder()
             .title("Opponent Board")
             .decorated(false)
             .resizable(false)
             .modal(false)
-            .default_width(1343) // 1327px screenshot + 16px padding
-            .default_height(320) // 269px screenshot + ~50px for header/padding
+            .default_width(640)
             .build();
 
         // Initialize layer shell for Wayland overlay support
@@ -70,121 +435,125 @@ impl OpponentBoardPopup {
         window.add_css_class("opponent-board-popup");
 
         // Main container
-        let container = GtkBox::new(Orientation::Vertical, 8);
-        container.set_margin_top(8);
-        container.set_margin_bottom(8);
-        container.set_margin_start(8);
-        container.set_margin_end(8);
+        let container = GtkBox::new(Orientation::Vertical, 6);
+        container.set_margin_top(10);
+        container.set_margin_bottom(10);
+        container.set_margin_start(10);
+        container.set_margin_end(10);
 
-        // Header with opponent name and turn info
+        // Header: hero orb + name + hpLeft + staleness label
         let header = GtkBox::new(Orientation::Horizontal, 8);
+
+        let hero_orb = ArtTile::new(HERO_SIZE, false, "hero");
+        header.append(hero_orb.as_widget());
 
         let name_label = Label::new(Some("Opponent"));
         name_label.add_css_class("opponent-name");
         name_label.set_hexpand(true);
         name_label.set_halign(gtk4::Align::Start);
+        name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
-        let turn_label = Label::new(Some("Turn: --"));
-        turn_label.add_css_class("opponent-turn");
+        let hp_label = Label::new(None::<&str>);
+        hp_label.add_css_class("opponent-turn");
+
+        let staleness_label = Label::new(None::<&str>);
+        staleness_label.add_css_class("opponent-turn");
 
         header.append(&name_label);
-        header.append(&turn_label);
+        header.append(&hp_label);
+        header.append(&staleness_label);
 
-        // Picture widget for screenshot (GTK4 4.12+ preferred over Image)
-        let picture = Picture::new();
-        picture.add_css_class("opponent-board-image");
-        picture.set_size_request(1327, 269); // Match actual screenshot dimensions
-        picture.set_can_shrink(true);
-        // Note: set_keep_aspect_ratio deprecated in GTK 4.8, use content-fit property instead
-        picture.set_content_fit(gtk4::ContentFit::Contain);
+        // Grid of minion tiles (wrapped rows)
+        let board_box = GtkBox::new(Orientation::Vertical, 4);
+        board_box.add_css_class("board-grid");
 
-        // Placeholder for when no screenshot is available
-        let no_screenshot_label = Label::new(Some("No screenshot available"));
-        no_screenshot_label.add_css_class("no-screenshot");
-        no_screenshot_label.set_visible(false);
+        // Placeholder for when no snapshot was ever seen for this player
+        let no_board_label = Label::new(Some("No board seen yet"));
+        no_board_label.add_css_class("no-screenshot");
+        no_board_label.set_visible(false);
 
         container.append(&header);
-        container.append(&picture);
-        container.append(&no_screenshot_label);
+        container.append(&board_box);
+        container.append(&no_board_label);
 
         window.set_child(Some(&container));
         window.set_visible(false);
 
         Self {
             window,
-            picture,
             name_label,
-            turn_label,
-            no_screenshot_label,
+            hp_label,
+            staleness_label,
+            hero_orb,
+            board_box,
+            no_board_label,
+            shown_snapshot: RefCell::new(None),
+            card_art,
+            name_db_started: Cell::new(false),
             game_geometry: Cell::new(None),
         }
     }
 
-    /// Shows the popup with the specified opponent's board screenshot.
+    /// Shows the popup with the given opponent's board snapshot.
     ///
-    /// The popup is positioned at the top-center of the game window (if geometry is set),
-    /// otherwise falls back to using cursor coordinates.
+    /// The popup is positioned at the top-center of the game window (if
+    /// geometry is set), otherwise at the top-center of the primary
+    /// monitor.
     ///
     /// # Arguments
-    /// * `player_name` - The name of the opponent.
-    /// * `screenshot_path` - Path to the screenshot file, or None if no screenshot available.
-    /// * `turn` - The turn number when the screenshot was captured.
-    /// * `_x` - X position (legacy, ignored - popup uses game window center).
-    /// * `_y` - Y position (legacy, ignored - popup uses game window top).
-    pub fn show(
-        &self,
-        player_name: &str,
-        screenshot_path: Option<&Path>,
-        turn: Option<u32>,
-        _x: i32,
-        _y: i32,
-    ) {
+    /// * `player_name` - The opponent's display name (resolved hero name
+    ///   from the opponent list).
+    /// * `snapshot` - The last-seen board snapshot for that player. `None`
+    ///   renders the "No board seen yet" placeholder; `Some` always shows
+    ///   with the staleness label — the stale-fallback promise (mid-combat
+    ///   the current board may not exist yet and the previous board still
+    ///   shows, clearly labeled).
+    /// * `_x`, `_y` - Legacy cursor coordinates (ignored; the popup pins
+    ///   top-center of the game window).
+    pub fn show(&self, player_name: &str, snapshot: Option<&BoardSnapshot>, _x: i32, _y: i32) {
         debug!(
-            "Showing opponent board popup for {} at top-center of game window",
-            player_name
+            "Showing opponent board popup for {} (snapshot: {})",
+            player_name,
+            snapshot.is_some()
         );
 
-        // Update labels
         self.name_label.set_text(player_name);
+        Self::clear_board(&self.board_box);
 
-        if let Some(turn) = turn {
-            self.turn_label.set_text(&format!("Turn: {}", turn));
-            self.turn_label.set_visible(true);
-        } else {
-            self.turn_label.set_visible(false);
-        }
-
-        // Load and display screenshot
-        match screenshot_path {
-            Some(path) => {
-                if path.exists() {
-                    match self.load_screenshot(path) {
-                        Ok(()) => {
-                            self.picture.set_visible(true);
-                            self.no_screenshot_label.set_visible(false);
-                        }
-                        Err(e) => {
-                            warn!("Failed to load screenshot: {}", e);
-                            self.picture.set_visible(false);
-                            self.no_screenshot_label.set_visible(true);
-                        }
-                    }
-                } else {
-                    debug!("Screenshot file does not exist: {}", path.display());
-                    self.picture.set_visible(false);
-                    self.no_screenshot_label.set_visible(true);
-                }
-            }
+        match snapshot {
             None => {
-                self.picture.set_visible(false);
-                self.no_screenshot_label.set_visible(true);
+                *self.shown_snapshot.borrow_mut() = None;
+                self.staleness_label.set_visible(false);
+                self.hp_label.set_visible(false);
+                self.no_board_label.set_visible(true);
+                warn!("No board snapshot available for opponent {player_name}");
+            }
+            Some(snapshot) => {
+                *self.shown_snapshot.borrow_mut() = Some(snapshot.clone());
+                let spec = build_board_spec(snapshot);
+                self.staleness_label.set_text(&spec.staleness);
+                self.staleness_label.set_visible(true);
+                self.hp_label.set_text(&format!("{} hp", spec.hp_left));
+                self.hp_label.set_visible(true);
+                self.no_board_label.set_visible(false);
+                let minion_count = spec.tiles.len();
+                self.render_board(&spec);
+                info!(
+                    "Opponent board popup: {player_name} ({}), {minion_count} minions",
+                    spec.staleness
+                );
             }
         }
+
+        // Kick a one-time background load of the shared card-name cache so
+        // later popup opens (or later tiles) resolve minion display names.
+        ensure_name_db_started(&self.name_db_started);
 
         // Position the popup at top-center of game window
         self.position_at_top_center();
 
-        // Show the window using present() - avoid set_visible() due to gtk4-layer-shell issues
+        // Show the window using present() - avoid set_visible() due to
+        // gtk4-layer-shell issues:
         // See: https://github.com/wmww/gtk4-layer-shell/issues/23
         info!(
             "Popup window presenting (was_visible={}, realized={})",
@@ -202,19 +571,12 @@ impl OpponentBoardPopup {
     /// Hides the popup.
     pub fn hide(&self) {
         debug!("Hiding opponent board popup");
-        // Use set_visible(false) for hiding - this should work even with layer-shell
         self.window.set_visible(false);
     }
 
     /// Set the game window geometry for top-center positioning.
     ///
     /// This should be called whenever the game window moves or resizes.
-    ///
-    /// # Arguments
-    /// * `game_x` - X coordinate of the game window
-    /// * `game_y` - Y coordinate of the game window
-    /// * `game_width` - Width of the game window
-    /// * `game_height` - Height of the game window
     pub fn set_game_geometry(&self, game_x: i32, game_y: i32, game_width: u32, game_height: u32) {
         self.game_geometry
             .set(Some((game_x, game_y, game_width, game_height)));
@@ -224,13 +586,33 @@ impl OpponentBoardPopup {
         );
     }
 
+    /// Remove the previously rendered tiles (popup re-shows rebuild).
+    fn clear_board(board_box: &GtkBox) {
+        while let Some(child) = board_box.first_child() {
+            board_box.remove(&child);
+        }
+    }
+
+    /// Build the minion tile grid from a spec: rows wrap at
+    /// [`TILES_PER_ROW`], preserving board order left → right.
+    fn render_board(&self, spec: &BoardSpec) {
+        for chunk in spec.tiles.chunks(TILES_PER_ROW) {
+            let row = GtkBox::new(Orientation::Horizontal, 6);
+            for tile in chunk {
+                row.append(&build_tile(tile, &self.card_art));
+            }
+            self.board_box.append(&row);
+        }
+        // Hero orb in the header: circular art of the hero card, same
+        // async pattern as minion tiles.
+        self.hero_orb.set_fallback_text(&spec.hero_card_id);
+        self.hero_orb.load_art(&self.card_art, &spec.hero_card_id);
+    }
+
     /// Position the popup at the top-center of the game window.
-    ///
-    /// Uses the stored game geometry to calculate the position.
-    /// Falls back to screen center if no game geometry is available.
     fn position_at_top_center(&self) {
-        // Popup dimensions (approximate - actual size may vary)
-        let popup_width: i32 = 1343;
+        // Popup width: tiles define the width; approximate for centering.
+        let popup_width: i32 = 640;
         let margin_from_top: i32 = 15;
 
         let Some(display) = gdk4::Display::default() else {
@@ -290,108 +672,6 @@ impl OpponentBoardPopup {
         }
     }
 
-    /// Updates the popup position using layer-shell margins (legacy method).
-    ///
-    /// Note: This method is kept for backwards compatibility but the popup
-    /// now positions itself at top-center of the game window by default.
-    ///
-    /// # Arguments
-    /// * `x` - X position (screen coordinates).
-    /// * `y` - Y position (screen coordinates).
-    #[allow(dead_code)]
-    pub fn update_position(&self, x: i32, y: i32) {
-        // Find the monitor containing this position and calculate relative coordinates
-        let (monitor, rel_x, rel_y) = Self::find_monitor_for_position(x, y);
-
-        if let Some(mon) = monitor {
-            self.window.set_monitor(&mon);
-            let mon_geom = mon.geometry();
-            debug!(
-                "Popup positioned on monitor {}x{} at ({}, {}) -> margin ({}, {})",
-                mon_geom.width(),
-                mon_geom.height(),
-                x,
-                y,
-                rel_x,
-                rel_y
-            );
-        } else {
-            debug!(
-                "No monitor found for position ({}, {}), using raw coordinates",
-                x, y
-            );
-        }
-
-        // Offset the popup slightly to the right/below the cursor so it doesn't
-        // immediately disappear when the mouse enters it
-        let popup_offset_x = 20;
-        let popup_offset_y = 10;
-
-        // Set margins to position the popup (anchored to top-left)
-        self.window.set_margin(Edge::Left, rel_x + popup_offset_x);
-        self.window.set_margin(Edge::Top, rel_y + popup_offset_y);
-    }
-
-    /// Find the monitor containing the given screen coordinates and return
-    /// relative coordinates within that monitor.
-    fn find_monitor_for_position(x: i32, y: i32) -> (Option<gdk4::Monitor>, i32, i32) {
-        let display = match gdk4::Display::default() {
-            Some(d) => d,
-            None => {
-                warn!("No default display, using original coordinates");
-                return (None, x, y);
-            }
-        };
-
-        let monitors = display.monitors();
-        let n_monitors = monitors.n_items();
-
-        // Find the monitor that contains this point
-        for i in 0..n_monitors {
-            if let Some(item) = monitors.item(i)
-                && let Ok(monitor) = item.downcast::<gdk4::Monitor>()
-            {
-                let mon_geom = monitor.geometry();
-
-                // Check if the point is within this monitor
-                let in_x = x >= mon_geom.x() && x < mon_geom.x() + mon_geom.width();
-                let in_y = y >= mon_geom.y() && y < mon_geom.y() + mon_geom.height();
-
-                if in_x && in_y {
-                    // Found the monitor! Calculate relative coordinates
-                    let rel_x = x - mon_geom.x();
-                    let rel_y = y - mon_geom.y();
-
-                    info!(
-                        "Popup cursor at ({},{}) on monitor {} -> relative ({},{})",
-                        x, y, i, rel_x, rel_y
-                    );
-
-                    return (Some(monitor), rel_x, rel_y);
-                }
-            }
-        }
-
-        warn!(
-            "No monitor found containing ({}, {}), using original coordinates",
-            x, y
-        );
-        (None, x, y)
-    }
-
-    /// Loads a screenshot from a file into the picture widget.
-    fn load_screenshot(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        // Use GFile for loading which is the GTK4 way
-        let file = gtk4::gio::File::for_path(path);
-
-        // Load texture from file (GTK4 4.12+ preferred method)
-        let texture = Texture::from_file(&file)?;
-
-        // Picture handles scaling automatically via keep_aspect_ratio
-        self.picture.set_paintable(Some(&texture));
-        Ok(())
-    }
-
     /// Returns whether the popup is currently visible.
     pub fn is_visible(&self) -> bool {
         self.window.is_visible()
@@ -402,67 +682,194 @@ impl OpponentBoardPopup {
         &self.window
     }
 
+    /// Snapshot currently rendered (for widget-level checks).
+    pub fn shown_snapshot(&self) -> Option<BoardSnapshot> {
+        self.shown_snapshot.borrow().clone()
+    }
+
     /// Applies CSS styling to the popup.
     pub fn apply_css() -> String {
-        r#"
-        .opponent-board-popup {
-            background-color: rgba(30, 30, 40, 0.95);
-            border-radius: 8px;
-            border: 2px solid rgba(100, 100, 120, 0.8);
-        }
-
-        .opponent-name {
-            font-size: 14px;
-            font-weight: bold;
-            color: #ffffff;
-        }
-
-        .opponent-turn {
-            font-size: 12px;
-            color: #aaaaaa;
-        }
-
-        .opponent-board-image {
-            border-radius: 4px;
-            background-color: rgba(0, 0, 0, 0.3);
-        }
-
-        .no-screenshot {
-            font-size: 12px;
-            color: #888888;
-            font-style: italic;
-            padding: 60px 20px;
-        }
-        "#
-        .to_string()
+        BOARD_POPUP_CSS.to_string()
     }
 }
 
 impl Default for OpponentBoardPopup {
     fn default() -> Self {
-        Self::new()
+        // Default constructor (tests/docs): offline-first service with
+        // default paths; safe without network.
+        Self::new(Arc::new(CardArtService::new()))
     }
+}
+
+/// CSS stylesheet fragment for the popup, tiles and captions (applied from
+/// main alongside the rest of the overlay CSS).
+pub const BOARD_POPUP_CSS: &str = r#"
+.opponent-board-popup {
+    background-color: rgba(30, 30, 40, 0.95);
+    border-radius: 8px;
+    border: 2px solid rgba(100, 100, 120, 0.8);
+}
+
+.opponent-name {
+    font-size: 14px;
+    font-weight: bold;
+    color: #ffffff;
+}
+
+.opponent-turn {
+    font-size: 12px;
+    color: #aaaaaa;
+}
+
+.board-grid {
+    margin-top: 4px;
+}
+
+.tile-stat {
+    font-size: 12px;
+    font-weight: bold;
+    text-shadow: 0 1px 1px rgba(0,0,0,0.8);
+}
+
+.tile-attack { color: #ffd27f; }
+.tile-health { color: #ff8f7a; }
+
+.tile-pips {
+    font-size: 10px;
+    color: #9ad2ff;
+    font-weight: bold;
+}
+
+.tile-caption {
+    font-size: 9px;
+    color: #999999;
+}
+
+.no-screenshot {
+    font-size: 12px;
+    color: #888888;
+    font-style: italic;
+    padding: 30px 20px;
+}
+"#;
+
+// ---------------------------------------------------------------------------
+// Card-name database (lazy, shared, read-only)
+// ---------------------------------------------------------------------------
+
+/// Shared card-name database slot used by every tile.
+/// Shared card-name database slot: see top-of-file resolver.
+fn ensure_name_db_started(started: &Cell<bool>) {
+    if started.replace(true) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut db = CardDatabase::new();
+        match db.load_cached() {
+            Ok(true) => {
+                let slot = NAME_DB.get_or_init(|| RwLock::new(None));
+                if let Ok(mut write) = slot.write() {
+                    *write = Some(db);
+                }
+            }
+            other => debug!("Popup card-name cache load ok: {}", other.is_ok()),
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::opponent_board::MinionSnapshot;
 
-    // Note: GTK widget tests require GTK to be initialized,
-    // which isn't always available in test environments.
-    // These tests focus on non-widget functionality.
-
-    #[test]
-    fn test_popup_css_generation() {
-        let css = OpponentBoardPopup::apply_css();
-        assert!(css.contains(".opponent-board-popup"));
-        assert!(css.contains(".opponent-name"));
-        assert!(css.contains(".opponent-turn"));
-        assert!(css.contains(".no-screenshot"));
+    fn minion(card_id: &str, atk: i64, hp: i64, taunt: bool, divine: bool) -> MinionSnapshot {
+        MinionSnapshot {
+            card_id: card_id.to_owned(),
+            attack: atk,
+            health: hp,
+            golden: taunt,
+            taunt,
+            divine_shield: divine,
+            poisonous: false,
+            venomous: false,
+            windfury: false,
+            reborn: false,
+            cleave: false,
+            stealth: false,
+            board_position: 0,
+        }
     }
 
     #[test]
-    fn test_popup_panel_id() {
+    fn staleness_label_includes_last_seen() {
+        assert_eq!(staleness_label(7), "Turn 7 (last seen)");
+        assert_eq!(staleness_label(0), "Turn 0 (last seen)");
+    }
+
+    #[test]
+    fn board_spec_maps_snapshot_in_order() {
+        let snapshot = BoardSnapshot {
+            game_id: "g".into(),
+            player_number: 3,
+            hero_card_id: "TB_BaconShop_HERO_22".into(),
+            hp_left: 33,
+            turn: 9,
+            minions: vec![
+                minion("M_A", 3, 2, true, false),
+                minion("M_B", 1, 7, false, true),
+            ],
+            captured_at: chrono::Utc::now(),
+        };
+
+        let spec = build_board_spec(&snapshot);
+        assert_eq!(spec.hero_card_id, "TB_BaconShop_HERO_22");
+        assert_eq!(spec.hp_left, 33);
+        assert_eq!(spec.staleness, "Turn 9 (last seen)");
+        assert_eq!(spec.tiles.len(), 2);
+        assert_eq!(spec.tiles[0].card_id, "M_A");
+        assert_eq!((spec.tiles[0].attack, spec.tiles[0].health), (3, 2));
+        assert_eq!(spec.tiles[0].keyword_codes, "T");
+        assert!(spec.tiles[0].golden, "golden flag honored");
+        assert_eq!(spec.tiles[1].keyword_codes, "D");
+    }
+
+    #[test]
+    fn board_spec_keyword_full_and_empty() {
+        let mut m = minion("M_ALL", 5, 5, false, false);
+        m.taunt = true;
+        m.divine_shield = true;
+        m.poisonous = false;
+        m.venomous = true;
+        m.windfury = true;
+        m.reborn = true;
+        m.cleave = true;
+        m.stealth = true;
+        let snapshot = BoardSnapshot {
+            game_id: "g".into(),
+            player_number: 1,
+            hero_card_id: "H".into(),
+            hp_left: 1,
+            turn: 3,
+            minions: vec![m, minion("M_NONE", 1, 1, false, false)],
+            captured_at: chrono::Utc::now(),
+        };
+        let spec = build_board_spec(&snapshot);
+        assert_eq!(spec.tiles[0].keyword_codes, "TDVWRCS");
+        assert_eq!(spec.tiles[1].keyword_codes, "");
+    }
+
+    #[test]
+    fn css_contains_grid_and_tile_classes() {
+        let css = OpponentBoardPopup::apply_css();
+        assert!(css.contains(".opponent-board-popup"));
+        assert!(css.contains(".opponent-name"));
+        assert!(css.contains(".tile-stat"));
+        assert!(css.contains(".tile-pips"));
+        assert!(css.contains(".board-grid"));
+    }
+
+    #[test]
+    fn panel_id_unchanged() {
         assert_eq!(OPPONENT_BOARD_POPUP_ID, "opponent_board_popup");
     }
 }

@@ -5,11 +5,11 @@
 
 pub mod api;
 pub mod card_art;
+pub mod game_id;
 pub mod hover_detector;
 pub mod log_parser;
 pub mod log_watcher;
 pub mod opponent_board;
-pub mod screen_capture;
 pub mod sim_mapper;
 pub mod simulator;
 pub mod window_detector;

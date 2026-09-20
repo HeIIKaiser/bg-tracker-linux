@@ -121,13 +121,6 @@ pub enum OpponentCommand {
     },
     /// Cursor left all opponent portraits.
     HoverLeave,
-    /// Capture screenshot of opponent's board at combat start.
-    CaptureBoard {
-        /// The opponent player's ID whose board should be captured.
-        player_id: i32,
-        /// Current turn number when capture was triggered.
-        turn: u32,
-    },
 }
 
 /// Composition guides panel events.

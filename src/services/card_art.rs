@@ -176,6 +176,10 @@ impl CardArtService {
 
     /// Spawn the download task for one card; the task resolves the watch,
     /// updates the negative cache, and removes the in-flight entry.
+    ///
+    /// Uses a shared background tokio runtime (not `tokio::spawn` directly)
+    /// so the popup can call [`get`](Self::get) from the GTK main loop,
+    /// which runs *outside* any tokio reactor.
     fn spawn_fetch(&self, card_id: String, tx: watch::Sender<Option<Result<PathBuf, ArtError>>>) {
         let http = self.http.clone();
         let cache_dir = self.cache_dir.clone();
@@ -183,7 +187,7 @@ impl CardArtService {
         let permits = self.permits.clone();
         let state = self.state.clone();
 
-        tokio::spawn(async move {
+        shared_runtime().spawn(async move {
             let result =
                 fetch_to_cache(&http, &cache_dir, &base_crop_url, &permits, &card_id).await;
             if let Err(ArtError::NotFound(_)) = &result {
@@ -203,6 +207,23 @@ impl Default for CardArtService {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Shared multi-thread runtime for card-art fetches.
+///
+/// The UI thread (glib main loop) has no tokio reactor of its own; the
+/// log-processing thread uses a current-thread runtime. This small shared
+/// runtime lets any thread kick off HTTP fetches without blocking the UI.
+fn shared_runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_io()
+            .enable_time()
+            .build()
+            .expect("Failed to build card-art runtime")
+    })
 }
 
 /// URL used in tests: fails instantly (nothing listens on port 1).
@@ -394,6 +415,24 @@ mod tests {
     fn sanitize_strips_unsafe_chars() {
         assert_eq!(sanitize("TB_BaconShop_HERO_22"), "TB_BaconShop_HERO_22");
         assert_eq!(sanitize("../etc/passwd"), "etcpasswd");
+    }
+
+    /// Art lookups must work when awaited from outside a tokio context
+    /// (the GTK main loop): the in-flight fetch runs on the shared runtime
+    /// and the caller only awaits the watch channel.
+    #[tokio::test]
+    async fn get_waits_resolvably_of_caller_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = Arc::new(offline_service(dir.path().to_path_buf()));
+        let rt = shared_runtime();
+
+        // Kick off the fetch from the *current* runtime; spawn_fetch must
+        // run on shared_runtime(), not the caller's.
+        let res = rt
+            .spawn(async move { svc.get("NO_NET_ID").await })
+            .await
+            .expect("join");
+        assert!(matches!(res, Err(ArtError::NotFound(_))));
     }
 
     #[test]

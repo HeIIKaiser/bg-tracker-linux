@@ -30,8 +30,10 @@ use battlegrounds_tracker::services::card_art::CardArtService;
 use battlegrounds_tracker::services::log_parser::{HeroChoice, LogParser};
 use battlegrounds_tracker::services::log_watcher::LogWatcher;
 
+use battlegrounds_tracker::services::game_id::{
+    generate_game_id, get_current_date, parse_game_id_from_log_timestamp,
+};
 use battlegrounds_tracker::services::opponent_board::{OpponentBoards, record_opponent_board};
-use battlegrounds_tracker::services::screen_capture::ScreenshotStorage;
 use battlegrounds_tracker::services::sim_mapper::{
     DEFAULT_SIMS, build_battle_input, is_dispatch_ready, sim_input_summary,
 };
@@ -170,10 +172,6 @@ struct CombatSimWiring {
     game_id: Option<String>,
     /// Log-derived opponent board memory with SQLite write-through.
     boards: Arc<OpponentBoards>,
-    /// Card-art fetch/cache for the upcoming opponent-board popup
-    /// (wired into UI in a later step; kept warm so startup cost is zero).
-    #[allow(dead_code)]
-    card_art: Arc<CardArtService>,
 }
 
 /// Run one retry attempt for a pending combat simulation.
@@ -332,16 +330,16 @@ fn main() -> glib::ExitCode {
         .with(file_layer)
         .init();
 
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     info!("Battlegrounds Tracker starting...");
 
-    // Cleanup stale screenshot folders from previous sessions (e.g., tracker crash, system shutdown)
-    let stale_cleaned = ScreenshotStorage::cleanup_stale_folders(24);
-    if stale_cleaned > 0 {
-        info!(
-            "Cleaned up {} stale screenshot folders at startup",
-            stale_cleaned
-        );
-    }
+    // Opponent board memory (SQLite write-through, in-memory fallback) plus
+    // the card-art fetch/cache service — created once, shared between the
+    // log loop (writer) and the UI popup (reader).
+    let opponent_boards = OpponentBoards::open_shared(&tracker_data_dir().join("tracker.db"));
+    let card_art = Arc::new(CardArtService::new());
 
     // Determine log path from args or use default
     let log_path = std::env::args()
@@ -371,6 +369,10 @@ fn main() -> glib::ExitCode {
     // (HearthstoneRunning/Stopped), checked by the combat-sim retry loop so
     // pending retries can never dispatch without the game running (Fix 5).
     let hs_running_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    // Clone the shared board memory for the log loop (the UI keeps its own
+    // Arc for the popup's hover reads).
+    let boards_for_log = Arc::clone(&opponent_boards);
 
     // Spawn tokio runtime on a background thread
     let _bg_thread = thread::spawn(move || {
@@ -440,7 +442,9 @@ fn main() -> glib::ExitCode {
 
             // Run log watcher as independent task
             let log_watcher = tokio::spawn(async move {
-                if let Err(e) = run_log_watcher(log_path, tx, hs_running_for_log).await {
+                if let Err(e) =
+                    run_log_watcher(log_path, tx, hs_running_for_log, boards_for_log).await
+                {
                     warn!("Log watcher error: {}", e);
                 }
             });
@@ -566,36 +570,29 @@ fn main() -> glib::ExitCode {
         );
         // Overlay starts hidden - will be shown when BG game starts (via CatchupComplete or GameStarted)
 
-        // Screenshot capture infrastructure for opponent board tracking
-        // Using Rc<RefCell<>> to allow delayed captures via glib::timeout
-        use std::cell::RefCell;
-        use std::rc::Rc;
-        let screenshot_storage: Rc<RefCell<Option<ScreenshotStorage>>> =
-            Rc::new(RefCell::new(None));
         let current_geometry: Rc<
             RefCell<Option<battlegrounds_tracker::services::x11_geometry::WindowGeometry>>,
         > = Rc::new(RefCell::new(None));
 
-        // Opponent board popup and list window for hover-to-view screenshots
-        let opponent_popup = Rc::new(OpponentBoardPopup::new());
+        // Opponent board popup and list window for hover-to-view boards
+        let opponent_popup = Rc::new(OpponentBoardPopup::new(Arc::clone(&card_art)));
         let opponent_list = Rc::new(OpponentListWindow::new());
 
-        // Wire up hover callback: when hovering over opponent in list, show popup
+        // Wire up hover callback: when hovering over an opponent in the
+        // list, show the popup with the last-seen board snapshot from the
+        // log-derived board memory (stale fallback included — the popup
+        // itself labels the staleness).
         {
             let popup_clone = Rc::clone(&opponent_popup);
+            let boards_clone = Arc::clone(&opponent_boards);
             opponent_list.set_hover_callback(move |hover_info, x, y| match hover_info {
-                Some((opp, screenshot_path, screenshot_turn)) => {
+                Some(opp) => {
                     debug!(
                         "Opponent list hover: {} at ({}, {})",
                         opp.display_name, x, y
                     );
-                    popup_clone.show(
-                        &opp.display_name,
-                        screenshot_path.map(|p| p.as_path()),
-                        screenshot_turn,
-                        x,
-                        y,
-                    );
+                    let snapshot = boards_clone.current_snapshot(opp.player_number);
+                    popup_clone.show(&opp.display_name, snapshot.as_ref(), x, y);
                 }
                 None => {
                     popup_clone.hide();
@@ -616,7 +613,7 @@ fn main() -> glib::ExitCode {
             Arc::clone(&activate_hero_vm),
             Arc::clone(&activate_composition_vm),
             Arc::clone(&odds_viewmodel),
-            Rc::clone(&screenshot_storage),
+            Arc::clone(&opponent_boards),
             Rc::clone(&current_geometry),
             hs_running_initial,
         ));
@@ -854,6 +851,7 @@ async fn run_log_watcher(
     log_path: PathBuf,
     tx: async_channel::Sender<UiMessage>,
     hs_running: Arc<std::sync::atomic::AtomicBool>,
+    opponent_boards: Arc<OpponentBoards>,
 ) -> Result<()> {
     info!("Starting log watcher for: {:?}", log_path);
 
@@ -891,19 +889,14 @@ async fn run_log_watcher(
     let simulator: Arc<tokio::sync::Mutex<SimulatorService>> =
         Arc::new(tokio::sync::Mutex::new(SimulatorService::default()));
 
-    // Opponent board memory (log-derived) with SQLite write-through. DB
-    // unavailability degrades to in-memory operation only.
-    let boards = OpponentBoards::open_shared(&tracker_data_dir().join("tracker.db"));
-
-    // Combat-odds dispatch wiring (sidecar + snapshot-retry state).
+    // Combat-odds dispatch wiring (sidecar + snapshot-retry state). The
+    // board memory was created on the main thread and cloned in here (the
+    // log loop writes snapshots; the UI popup reads them).
     let mut sim_wiring = CombatSimWiring {
         simulator,
         pending: None,
         game_id: None,
-        boards,
-        // Artifact service for the opponent-board popup (next step); unused
-        // for now beyond existence so the Arc is ready to pass into the UI.
-        card_art: Arc::new(CardArtService::new()),
+        boards: opponent_boards,
     };
 
     info!("Watching for log changes... Press Ctrl+C to exit.");
@@ -912,7 +905,7 @@ async fn run_log_watcher(
     let mut events_parsed = 0u64;
     let mut last_report = std::time::Instant::now();
 
-    // Track game_id from CREATE_GAME log line for screenshot persistence
+    // Track game_id from CREATE_GAME log line (keys the opaque SQLite history)
     let mut pending_game_id: Option<String> = None;
 
     loop {
@@ -958,7 +951,7 @@ async fn run_log_watcher(
                 controller.state().phase()
             );
             controller.set_catchup(false); // Switch to real-time mode
-            // Send CatchupComplete to UI with current state and game_id for screenshot recovery
+            // Send CatchupComplete to UI with current state and game_id
             let turn = u32::try_from(controller.state().bg_turn()).unwrap_or(0);
             let is_active = controller.state().phase().is_in_game();
             // Take pending_game_id - it was captured during catchup when CREATE_GAME was parsed
@@ -998,9 +991,8 @@ async fn run_log_watcher(
         // Check for CREATE_GAME in raw log line to extract stable game_id
         // This happens before parsing so we have access to the raw timestamp
         if line.contains("CREATE_GAME") {
-            let date = ScreenshotStorage::get_current_date();
-            if let Some(game_id) = ScreenshotStorage::parse_game_id_from_log_timestamp(&line, &date)
-            {
+            let date = get_current_date();
+            if let Some(game_id) = parse_game_id_from_log_timestamp(&line, &date) {
                 info!("Parsed game_id from CREATE_GAME line: {}", game_id);
                 pending_game_id = Some(game_id);
             } else {
@@ -1044,8 +1036,8 @@ async fn run_log_watcher(
 /// Special handling:
 /// - `HeroChoicesAvailable`: Spawns async API fetch for hero stats
 /// - `LocalPlayerIdentified`: Sets up HSReplay client with account IDs
-/// - `CombatStarted`: Triggers screenshot capture (not during catchup)
-/// - `GameStarted`: Uses pending_game_id if available for screenshot persistence
+/// - `CombatStarted`: Records the opponent board snapshot + dispatches combat odds
+/// - `GameStarted`: Uses pending_game_id if available (from CREATE_GAME timestamp)
 fn process_and_dispatch(
     controller: &mut GameController,
     event: LogEvent,
@@ -1078,7 +1070,7 @@ fn process_and_dispatch(
                 // Use the pending game_id from CREATE_GAME log line, or generate fallback
                 let game_id = pending_game_id.take().unwrap_or_else(|| {
                     warn!("No pending game_id from log timestamp, using fallback");
-                    ScreenshotStorage::generate_game_id()
+                    generate_game_id()
                 });
                 // A new game invalidates any simulation pending from the previous one.
                 sim_wiring.pending = None;
@@ -1123,21 +1115,11 @@ fn process_and_dispatch(
             StateChange::CombatStarted { next_opponent_id } => {
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::CombatStarted));
 
-                // Trigger screenshot capture for opponent board
                 // Only if we have the opponent ID and we're not in catchup mode
                 if !controller.is_catchup()
                     && let Some(opponent_id) = next_opponent_id
                 {
                     let turn = controller.state().bg_turn().max(0) as u32;
-                    info!(
-                        "Triggering screenshot capture for opponent {} (turn {})",
-                        opponent_id, turn
-                    );
-                    let _ =
-                        ui_tx.send_blocking(UiCommand::Opponent(OpponentCommand::CaptureBoard {
-                            player_id: opponent_id,
-                            turn,
-                        }));
 
                     // Snapshot the game state for combat simulation. The
                     // controller state is exclusively owned here (no lock),

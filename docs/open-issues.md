@@ -98,6 +98,8 @@ Added all STEP enum values to `parse_value()`, simplified turn logic.
 **Discovered:** Feb 15 2026  
 **Description:** Screenshots being saved but popup displayed "No screenshot available".
 **Root Cause:** Player ID mismatch between screenshot capture and opponent list lookup.
+**Update (Session C):** The entire screenshot pipeline (screen capture, 4 s timer, temp-folder storage) was REMOVED and replaced by log-derived board snapshots; no screenshot issues can recur.
+
 
 ---
 

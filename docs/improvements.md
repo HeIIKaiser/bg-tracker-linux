@@ -7,7 +7,7 @@ Tracking enhancements and improvements to existing functionality for the Battleg
 ## Open Improvements
 
 ### 12. New Temp Folder Created on Each Restart
-**Status:** Open  
+**Status:** OBSOLETE — closed by the log-based opponent board (Session C). The `ScreenshotStorage` temp-folder model was removed entirely; boards are log-derived now (SQLite history), so there is nothing to recover via temp folders.  
 **Priority:** LOW  
 **Discovered:** Feb 15 2026  
 **Description:** `ScreenshotStorage` creates a new temporary folder each time the tracker starts, meaning screenshots cannot be recovered after a crash or restart.
@@ -29,7 +29,7 @@ Tracking enhancements and improvements to existing functionality for the Battleg
 ---
 
 ### 14. Screenshot Popup Should Scale Based on Game Window Size
-**Status:** Open  
+**Status:** REPLACED — the screenshot picture was replaced by a log-derived card-tile grid (Session C). Tile sizing is intrinsic (fixed 64px discs, 7 per row); no screenshot scaling needed. Superseded, not applicable as originally worded.  
 **Priority:** LOW  
 **Discovered:** Feb 15 2026  
 **Description:** The screenshot popup currently uses fixed dimensions (1616x500 window, 1600x450 picture) which works for 1080p but won't adapt to different game window sizes.
@@ -58,7 +58,7 @@ Tracking enhancements and improvements to existing functionality for the Battleg
 ---
 
 ### 18. Screenshot Folder Cleanup
-**Status:** Open  
+**Status:** OBSOLETE — closed by the log-based opponent board (Session C). Screenshot folders no longer exist; stale-temp cleanup (`cleanup_stale_folders`) was removed with `screen_capture.rs`.  
 **Priority:** LOW  
 **Discovered:** Feb 16 2026  
 **Description:** Screenshot folders are never cleaned up. While they are in /tmp and will eventually be cleared by the system, explicit cleanup would be better hygiene.
@@ -81,7 +81,7 @@ Tracking enhancements and improvements to existing functionality for the Battleg
 ---
 
 ### 19. Screenshot Folder Persistence Across Restarts
-**Status:** Open  
+**Status:** OBSOLETE — superseded by the log-based opponent board (Session C). Board snapshots persist in SQLite (`opponent_boards` table) keyed by game id; no screenshot folders to persist.  
 **Priority:** MEDIUM  
 **Discovered:** Feb 16 2026  
 **Description:** Related to Issue #12. Currently, a new screenshot folder is created per game AND per tracker restart. If the tracker crashes mid-game and is restarted, screenshots from before the crash are lost/inaccessible.

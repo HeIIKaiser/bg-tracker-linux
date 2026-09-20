@@ -1,16 +1,15 @@
-//! Opponent list window showing all opponents with hover-to-view screenshots.
+//! Opponent list window showing all opponents with hover-to-view boards.
 //!
 //! This is a standalone layer-shell window (not part of the main overlay) that
 //! displays a list of opponents during combat/recruit phases.
-//! When the user hovers over an opponent in the list, their board screenshot
-//! is shown in a popup.
+//! When the user hovers over an opponent in the list, their last-seen board
+//! snapshot (log-derived) is shown in the opponent board popup.
 
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, EventControllerMotion, Label, Orientation, Window};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 use tracing::{debug, info};
 
@@ -26,10 +25,9 @@ pub struct OpponentInfo {
     pub display_name: String,
     /// Hero card ID (for resolving to proper name).
     pub hero_card_id: Option<String>,
-    /// Path to board screenshot, if available.
-    pub screenshot_path: Option<PathBuf>,
-    /// Turn when screenshot was captured.
-    pub screenshot_turn: Option<u32>,
+    /// Whether at least one board snapshot was recorded this game
+    /// (log-derived; drives the popup-available indicator).
+    pub has_snapshot: bool,
     /// Current leaderboard position (1-8).
     pub leaderboard_place: i32,
     /// Whether the player is eliminated (dead).
@@ -37,14 +35,13 @@ pub struct OpponentInfo {
 }
 
 /// Callback type for hover events.
-/// Parameters: Option<(opponent_info, screenshot_path, screenshot_turn)>, cursor_x, cursor_y
-pub type HoverCallback =
-    Box<dyn Fn(Option<(&OpponentInfo, Option<&PathBuf>, Option<u32>)>, i32, i32) + 'static>;
+/// Parameters: Option<(opponents_info, …)>, cursor_x, cursor_y
+pub type HoverCallback = Box<dyn Fn(Option<OpponentInfo>, i32, i32) + 'static>;
 
 /// Game window geometry: (x, y, width, height).
 pub type GameGeometry = Option<(i32, i32, u32, u32)>;
 
-/// Standalone window displaying the list of opponents with hover-to-view screenshots.
+/// Standalone window displaying the list of opponents with hover-to-view board popups.
 ///
 /// Uses layer-shell to appear above the game window. Unlike the main overlay,
 /// this window is NOT click-through - users can hover over items.
@@ -183,67 +180,37 @@ impl OpponentListWindow {
     /// Set the callback for hover events.
     ///
     /// The callback receives:
-    /// - `Some((opponent_info, screenshot_path, screenshot_turn))` when hovering over an opponent
+    /// - `Some((opponent_info,))` when hovering over an opponent (the popup
+    ///   resolves the board snapshot itself, via player number)
     /// - `None` when leaving all opponents
-    /// - Cursor x, y coordinates (screen coordinates for positioning popup)
+    /// - Cursor x, y coordinates (legacy; the popup positions top-center)
     pub fn set_hover_callback<F>(&self, callback: F)
     where
-        F: Fn(Option<(&OpponentInfo, Option<&PathBuf>, Option<u32>)>, i32, i32) + 'static,
+        F: Fn(Option<OpponentInfo>, i32, i32) + 'static,
     {
         *self.hover_callback.borrow_mut() = Some(Box::new(callback));
     }
 
     /// Update the opponent list.
     ///
-    /// Called when opponent data changes (leaderboard updates, eliminations, etc.).
-    /// Preserves existing screenshot paths that were set via `update_screenshot()`.
+    /// Called when opponent data changes (leaderboard updates, eliminations,
+    /// etc.). Snapshot availability comes from `has_snapshot` computed by the
+    /// caller from the log-derived board memory.
     pub fn update_opponents(&self, opponents: Vec<OpponentInfo>) {
         info!("Updating opponent list with {} opponents", opponents.len());
 
-        // Update stored opponents, preserving existing screenshot data
-        let updated_opponents: Vec<OpponentInfo> = {
+        // Update stored opponents (fresh data wins; snapshots live in the
+        // board memory, not here).
+        {
             let mut stored = self.opponents.borrow_mut();
-
-            // Build updated list, preserving screenshot paths from existing entries
-            let updated: Vec<OpponentInfo> = opponents
-                .into_iter()
-                .map(|mut opp| {
-                    // If we already have screenshot data for this player, preserve it
-                    if let Some(existing) = stored.get(&opp.player_number)
-                        && opp.screenshot_path.is_none()
-                        && existing.screenshot_path.is_some()
-                    {
-                        opp.screenshot_path = existing.screenshot_path.clone();
-                        opp.screenshot_turn = existing.screenshot_turn;
-                    }
-                    opp
-                })
-                .collect();
-
-            // Replace stored opponents with updated list
             stored.clear();
-            for opp in &updated {
+            for opp in &opponents {
                 stored.insert(opp.player_number, opp.clone());
             }
-
-            updated
-        };
+        }
 
         // Rebuild the UI list
-        self.rebuild_list(&updated_opponents);
-    }
-
-    /// Update screenshot info for a specific opponent.
-    pub fn update_screenshot(&self, player_number: i32, path: PathBuf, turn: u32) {
-        debug!(
-            "Updating screenshot for player {}: {:?} (turn {})",
-            player_number, path, turn
-        );
-        let mut stored = self.opponents.borrow_mut();
-        if let Some(opp) = stored.get_mut(&player_number) {
-            opp.screenshot_path = Some(path);
-            opp.screenshot_turn = Some(turn);
-        }
+        self.rebuild_list(&opponents);
     }
 
     /// Clear the opponent list (e.g., on game end).
@@ -380,14 +347,14 @@ impl OpponentListWindow {
         name_label.set_max_width_chars(18);
         row.append(&name_label);
 
-        // Screenshot indicator
-        let screenshot_indicator = if opp.screenshot_path.is_some() {
-            Label::new(Some("📷"))
+        // Board snapshot indicator (log-derived memory)
+        let board_indicator = if opp.has_snapshot {
+            Label::new(Some("🪶"))
         } else {
             Label::new(Some("  "))
         };
-        screenshot_indicator.add_css_class("screenshot-indicator");
-        row.append(&screenshot_indicator);
+        board_indicator.add_css_class("screenshot-indicator");
+        row.append(&board_indicator);
 
         // Style eliminated players differently
         if opp.is_eliminated {
@@ -413,11 +380,7 @@ impl OpponentListWindow {
                     // Get popup position: top-center of the game window
                     let game_geom = *game_geometry_clone.borrow();
                     let (popup_x, popup_y) = Self::get_popup_position(game_geom, &window_clone);
-                    callback(
-                        Some((opp, opp.screenshot_path.as_ref(), opp.screenshot_turn)),
-                        popup_x,
-                        popup_y,
-                    );
+                    callback(Some(opp.clone()), popup_x, popup_y);
                 }
             }
         });
@@ -452,7 +415,7 @@ impl OpponentListWindow {
         game_geometry: Option<(i32, i32, u32, u32)>,
         window: &Window,
     ) -> (i32, i32) {
-        // Popup is ~1343px wide (1327px screenshot + padding)
+        // Popup is about as wide as the game window; use the same approximation
         let popup_width = 1343;
 
         // Prefer game window geometry for positioning
@@ -627,8 +590,7 @@ mod tests {
             player_number: 1,
             display_name: "Test Hero".to_string(),
             hero_card_id: Some("BG_TEST_HERO".to_string()),
-            screenshot_path: None,
-            screenshot_turn: None,
+            has_snapshot: false,
             leaderboard_place: 1,
             is_eliminated: false,
         };

@@ -26,6 +26,40 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (STEP-BOARD3, Session C — popup UI rebuild + screenshot removal)
+
+**Feature: log-based opponent board — final step.**
+- Popup rebuilt (`src/ui/panels/opponent_board_popup.rs`): card-tile grid of the hovered
+  opponent's last-seen board snapshot (from `OpponentBoards`). Circular art crops via cairo
+  circular clip (`DrawingArea` draw-func + `set_source_pixbuf`), attack/health gems overlaid
+  at bottom corners, keyword letter pips (T/D/P/V/W/R/C/S), golden tint ring.
+  Header: hero orb + name + hpLeft + **"Turn N (last seen)" staleness label**.
+  Stale-fallback: while the current combat's snapshot isn't captured yet the popup shows the
+  previous board with its staleness label (feature's core promise).
+  Text-stat fallback when art is unavailable (offline/CDN miss/negative cache): dark disc with
+  cardId text + caption from the shared cards.json cache (lazily loaded in a background
+  thread); art loads async via glib spawn + shared tokio runtime in `CardArtService` (new
+  `shared_runtime`), never blocking popup open on network.
+- Hover wiring (`opponent_list.rs`, `main.rs`): hover passes player number; the popup resolves
+  `board.current_snapshot(player_number)`. `OpponentInfo` lost screenshot fields, gained
+  `has_snapshot` (🪶 indicator). `HoverCallback` simplified to `Option<OpponentInfo>`.
+- **Screenshot pipeline removed:** `src/services/screen_capture.rs` deleted; `xcap` +
+  `image` crate dependencies removed; `OpponentCommand::CaptureBoard` variant removed; the
+  CombatStarted screenshot hook and the 4 s timed-capture path (`message_handler.rs`) removed;
+  stale screenshot-folder cleanup removed from startup. Nothing else used the screenshot
+  infra (grep-verified before deletion), so it was deleted whole. Game-id helpers
+  (`generate_game_id`, `parse_game_id_from_log_timestamp`, `get_current_date`) were extracted
+  into a new `src/services/game_id.rs` (parsing rules + tests unchanged) — they now serve the
+  SQLite opponent-board history keying, not screenshots.
+- Docs: improvements #12/#14/#18/#19 marked OBSOLETE/REPLACED (status lines updated, entries
+  kept per instruction); feature #17 marked OBSOLETE; open-issue #11 annotated. Session-window
+  screenshots: none exist anywhere else — nothing else depended on the screenshot infra.
+- Tests: game-id unit tests ported into `services/game_id.rs`; popup model tests
+  (staleness label, board spec order/keywords, CSS). `cargo test --all-targets` green
+  (363 tests; pre-existing parallel env-var flake in `log_watcher::test_env_override_with_file_path`
+  — passes with `--test-threads=1`, fails identically on HEAD before this change).
+  Clippy --all-targets 0 warnings; `cargo fmt` clean.
+
 ### Recent Changes (STEP-BOARD2, Session B — card art fetch/cache service)
 
 **Card-art service for the upcoming opponent-board popup (no UI changes yet) — COMPLETE**

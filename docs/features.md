@@ -33,7 +33,7 @@ Tracking new features to be implemented for the Battlegrounds Tracker Linux port
 ---
 
 ### 17. Screenshot Timing - Multiple Screenshots with Board Detection
-**Status:** Open  
+**Status:** OBSOLETE — superseded by the log-based opponent board (Session C, 2026). Screenshots are no longer captured or displayed; the popup shows log-derived board snapshots with exact stats, so "transition frame" selection is not applicable.  
 **Priority:** LOW  
 **Discovered:** Feb 16 2026  
 **Description:** Sometimes screenshots are taken too early, before minions are fully visible on the board. A more robust approach would capture multiple screenshots and use board detection to select the best one.

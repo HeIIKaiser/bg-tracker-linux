@@ -24,7 +24,7 @@ use std::sync::{Arc, RwLock};
 
 use tracing::{debug, info, warn};
 
-use crate::services::screen_capture::{BoardRegion, ScreenCapture, ScreenshotStorage};
+use crate::services::opponent_board::OpponentBoards;
 use crate::services::x11_geometry::WindowGeometry;
 use crate::ui::panels::CompositionGuidesWindow;
 use crate::ui::panels::control_bar::ControlBarWindow;
@@ -70,9 +70,12 @@ pub struct UiMessageHandler {
     composition_viewmodel: Arc<RwLock<CompositionGuidesViewModel>>,
     odds_viewmodel: Arc<RwLock<OddsViewModel>>,
 
-    // Screenshot infrastructure
-    screenshot_storage: Rc<RefCell<Option<ScreenshotStorage>>>,
+    // Current game window geometry (for any popups that need it)
     current_geometry: Rc<RefCell<Option<WindowGeometry>>>,
+
+    // Log-derived opponent board memory (shared with the log loop); the
+    // popup reads snapshots from here on hover.
+    opponent_boards: Arc<OpponentBoards>,
 
     // Visibility state
     hs_running: Cell<bool>,
@@ -94,7 +97,7 @@ impl UiMessageHandler {
         hero_viewmodel: Arc<RwLock<HeroPickingViewModel>>,
         composition_viewmodel: Arc<RwLock<CompositionGuidesViewModel>>,
         odds_viewmodel: Arc<RwLock<OddsViewModel>>,
-        screenshot_storage: Rc<RefCell<Option<ScreenshotStorage>>>,
+        opponent_boards: Arc<OpponentBoards>,
         current_geometry: Rc<RefCell<Option<WindowGeometry>>>,
         hs_running_initial: bool,
     ) -> Self {
@@ -110,7 +113,7 @@ impl UiMessageHandler {
             hero_viewmodel,
             composition_viewmodel,
             odds_viewmodel,
-            screenshot_storage,
+            opponent_boards,
             current_geometry,
             hs_running: Cell::new(hs_running_initial),
             bg_active: Cell::new(false),
@@ -180,7 +183,7 @@ impl UiMessageHandler {
                 // Always update geometry (even when hidden) so it's ready when we show
                 self.overlay.update_geometry(Some(*geometry));
 
-                // Track geometry for screenshot capture
+                // Track final game window geometry for panel/popup positioning
                 *self.current_geometry.borrow_mut() = Some(*geometry);
 
                 // Update all window positions to match game window
@@ -308,39 +311,12 @@ impl UiMessageHandler {
                 if self.hs_running.get() {
                     self.odds_window.show();
                 }
-
-                // Initialize screenshot storage for this game session
-                if self.screenshot_storage.borrow().is_none() {
-                    match ScreenshotStorage::new(game_id) {
-                        Ok(storage) => {
-                            info!(
-                                "Screenshot storage initialized: {}",
-                                storage.game_dir().display()
-                            );
-                            *self.screenshot_storage.borrow_mut() = Some(storage);
-                        }
-                        Err(e) => {
-                            warn!("Failed to create screenshot storage: {}", e);
-                        }
-                    }
-                } else {
-                    debug!(
-                        "Screenshot storage already initialized, skipping (game_id={})",
-                        game_id
-                    );
-                }
             }
             GameCommand::Ended => {
                 info!("BG game ended - hiding overlay");
                 self.bg_active.set(false);
                 self.overlay.hide();
                 self.control_bar.hide();
-
-                // Clean up screenshot storage
-                if let Some(mut storage) = self.screenshot_storage.borrow_mut().take() {
-                    info!("Cleaning up screenshot storage");
-                    storage.cleanup();
-                }
 
                 // Hide all game-related UI
                 self.opponent_popup.hide();
@@ -382,25 +358,6 @@ impl UiMessageHandler {
                     }
                     if self.hs_running.get() {
                         self.odds_window.show();
-                    }
-
-                    // Initialize screenshot storage for mid-game catchup
-                    if self.screenshot_storage.borrow().is_none() {
-                        let storage_game_id = game_id
-                            .clone()
-                            .unwrap_or_else(ScreenshotStorage::generate_game_id);
-                        match ScreenshotStorage::new(&storage_game_id) {
-                            Ok(storage) => {
-                                info!(
-                                    "Screenshot storage initialized (catchup): {}",
-                                    storage.game_dir().display()
-                                );
-                                *self.screenshot_storage.borrow_mut() = Some(storage);
-                            }
-                            Err(e) => {
-                                warn!("Failed to create screenshot storage: {}", e);
-                            }
-                        }
                     }
                 }
             }
@@ -464,38 +421,12 @@ impl UiMessageHandler {
     /// Handle opponent tracking commands.
     fn handle_opponent(&self, cmd: &OpponentCommand) {
         match cmd {
-            OpponentCommand::CaptureBoard { player_id, turn } => {
-                let storage_clone = Rc::clone(&self.screenshot_storage);
-                let geometry_clone = Rc::clone(&self.current_geometry);
-                let opponent_list_clone = Rc::clone(&self.opponent_list);
-                let player_id = *player_id;
-                let turn = *turn;
-
-                info!(
-                    "Scheduling screenshot capture for opponent {} in 4 seconds",
-                    player_id
-                );
-
-                gtk4::glib::timeout_add_local_once(
-                    std::time::Duration::from_millis(4000),
-                    move || {
-                        Self::capture_opponent_board(
-                            storage_clone,
-                            geometry_clone,
-                            opponent_list_clone,
-                            player_id,
-                            turn,
-                        );
-                    },
-                );
-            }
             OpponentCommand::ListUpdated {
                 player_numbers,
                 player_names,
             } => {
                 debug!("Opponent list updated: {:?}", player_numbers);
 
-                let storage_guard = self.screenshot_storage.borrow();
                 let opponents: Vec<OpponentInfo> = player_numbers
                     .iter()
                     .enumerate()
@@ -505,28 +436,19 @@ impl UiMessageHandler {
                             .cloned()
                             .unwrap_or_else(|| format!("Player {}", player_num));
 
-                        let (screenshot_path, screenshot_turn) = storage_guard
-                            .as_ref()
-                            .map(|s| {
-                                (
-                                    s.get_opponent_board_path(player_num),
-                                    s.get_capture_turn(player_num),
-                                )
-                            })
-                            .unwrap_or((None, None));
+                        let has_snapshot =
+                            self.opponent_boards.current_snapshot(player_num).is_some();
 
                         OpponentInfo {
                             player_number: player_num,
                             display_name: name,
                             hero_card_id: None,
-                            screenshot_path,
-                            screenshot_turn,
+                            has_snapshot,
                             leaderboard_place: (idx + 1) as i32,
                             is_eliminated: false,
                         }
                     })
                     .collect();
-                drop(storage_guard);
 
                 self.opponent_list.update_opponents(opponents);
 
@@ -578,60 +500,6 @@ impl UiMessageHandler {
         }
     }
 
-    /// Capture a screenshot of an opponent's board.
-    ///
-    /// This is called from a glib timeout after combat starts.
-    fn capture_opponent_board(
-        storage: Rc<RefCell<Option<ScreenshotStorage>>>,
-        geometry: Rc<RefCell<Option<WindowGeometry>>>,
-        opponent_list: Rc<OpponentListWindow>,
-        player_id: i32,
-        turn: u32,
-    ) {
-        let geometry_guard = geometry.borrow();
-        let mut storage_guard = storage.borrow_mut();
-
-        if let (Some(storage), Some(geometry)) = (storage_guard.as_mut(), geometry_guard.as_ref()) {
-            let region = BoardRegion::calculate_opponent_board_region(
-                geometry.x,
-                geometry.y,
-                geometry.width,
-                geometry.height,
-            );
-            info!(
-                "Capturing opponent {} board: region ({},{}) {}x{}",
-                player_id, region.x, region.y, region.width, region.height
-            );
-
-            let screen_capture = ScreenCapture::new();
-            match screen_capture.capture_region(&region) {
-                Ok(image) => match storage.save_opponent_board(player_id, &image, turn) {
-                    Ok(path) => {
-                        info!(
-                            "Saved opponent {} screenshot to {}",
-                            player_id,
-                            path.display()
-                        );
-                        opponent_list.update_screenshot(player_id, path, turn);
-                    }
-                    Err(e) => {
-                        warn!("Failed to save opponent {} screenshot: {}", player_id, e);
-                    }
-                },
-                Err(e) => {
-                    warn!("Failed to capture opponent {} board: {}", player_id, e);
-                }
-            }
-        } else {
-            if storage_guard.is_none() {
-                warn!("Screenshot capture requested but storage not initialized");
-            }
-            if geometry_guard.is_none() {
-                warn!("Screenshot capture requested but window geometry unknown");
-            }
-        }
-    }
-
     /// Get whether Hearthstone is currently running.
     pub fn is_hs_running(&self) -> bool {
         self.hs_running.get()
@@ -650,11 +518,6 @@ impl UiMessageHandler {
     /// Get whether a BG game is currently active.
     pub fn is_bg_active(&self) -> bool {
         self.bg_active.get()
-    }
-
-    /// Get access to the screenshot storage (for polling timers).
-    pub fn screenshot_storage(&self) -> &Rc<RefCell<Option<ScreenshotStorage>>> {
-        &self.screenshot_storage
     }
 
     /// Get access to the opponent list window (for polling timers).
