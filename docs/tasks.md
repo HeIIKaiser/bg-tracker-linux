@@ -16,6 +16,8 @@ composition-guides minimize pattern).
 05 RESOLVED (architecture: snapshot in main.rs CombatStarted arm, persistent lazy sidecar
 owned by simulator.rs service, own JSON-lines sidecar, UiMessage→OddsViewModel,
 once-per-combat, 80% timeout budget).
+06 RESOLVED (packaging: system nodejs required, npm packages vendored into AppImage,
+sim version pinned per release, offline sim path; AppImage 18→~45 MB).
 
 ### Recent Changes (Feb 21 2026)
 
