@@ -581,3 +581,25 @@ against the actual outcome (hero hp deltas between CombatStarted and the
 next RecruitStarted) and reports the session hit rate. Gap categories above
 fund future accuracy work (v2 sim input: player tags + enchantment merge +
 trinket/hero-power effects).
+
+### Fix 10 — enchantment merge shipped, remaining v1 gaps unchanged (2026-09-21)
+
+The Sep-21 18:41Z session (hero Threeeggs/Persistent Poet, user report:
+"odds always say I'm losing but I'm not really losing all the time") was
+audited with new `examples/diag_fix10.rs`. Findings and what shipped:
+
+- The mapper now merges ATTACHED-enchantment stats and ships an
+  `enchantments` pass-through (see docs/tasks.md FIX10). This reaches both
+  the sim dispatch and the popup tiles (shared `battle_input`).
+- Empirically, at every dispatchable combat of this session the 87 attached
+  enchantments carried **0** ATK/HEALTH stats (the game had already tagged
+  the growth onto the minions' own tags via PTL TAG_CHANGEs before each
+  dispatch) — so the merge is a correctness mechanism for the general case
+  (buffs lingering on enchantments only, e.g. mid-shop waxed/token states)
+  and a no-op for this session's dispatch snapshots.
+- Still unmapped, and the probable source of the user-reported pessimism in
+  *this* session: dispatch happens at combat start while BG spell-scaling
+  (e.g. Fire-forged Evoker token growth at 20:46:10Z) happened during the
+  combat itself; plus turn-13/15 "W100% actually LOST" replay misses, whose
+  outcome extraction against a Duos/odd multi-combat log needs a better
+  ground truth than hp deltas.

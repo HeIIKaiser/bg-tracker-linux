@@ -3,8 +3,16 @@
 //! Converts the tracker's [`GameState`] (entity/tag store) into the
 //! `BgsBattleInfo` JSON shape the node sidecar expects. Only fields we
 //! actually track are emitted — anything the logs don't carry
-//! (enchantments, hand, trinkets, `globalInfo`, `validTribes`, hero powers)
-//! is omitted rather than guessed; the sidecar's sanitizer fills defaults.
+//! (hand, trinkets, `globalInfo`, `validTribes`, hero powers) is omitted
+//! rather than guessed; the sidecar's sanitizer fills defaults.
+//!
+//! Attached enchantments ARE mapped (FIX10):
+//! - An attached stat-carrying enchantment's ATK/HEALTH tags are merged into
+//!   the minion's mapped attack/health (persistent-token/player-enchant
+//!   buffs can live only on the enchantment entity at dispatch time).
+//! - Every attached enchantment is additionally passed through as a
+//!   `enchantments` entry (card id + script data) so the simulator's
+//!   per-card enchantment semantics can apply combat behaviors.
 //!
 //! Snapshot rules:
 //! - Board order is preserved: minions are ordered by `ZonePosition`
@@ -28,6 +36,9 @@ const ZONE_PLAY: i32 = 1;
 
 /// Hearthstone `CARDTYPE` enum value for minions.
 const CARDTYPE_MINION: i32 = 4;
+
+/// Hearthstone `CARDTYPE` enum value for enchantments.
+const CARDTYPE_ENCHANTMENT: i32 = 6;
 
 /// Errors from mapping [`GameState`] into sidecar input.
 #[derive(Debug, Error, PartialEq)]
@@ -64,19 +75,93 @@ fn controller_id(state: &GameState, player: &BgPlayer) -> Option<i32> {
         .or((player.entity_id > 0).then_some(player.entity_id))
 }
 
+/// A stat contribution carried by an enchantment entity attached to a minion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EnchantContribution {
+    atk: i32,
+    health: i32,
+}
+
+impl EnchantContribution {
+    fn zero() -> Self {
+        Self { atk: 0, health: 0 }
+    }
+}
+
+/// Sum the stat contributions of all enchantment entities attached to
+/// `minion_id` (entities with CARDTYPE ENCHANTMENT and ATTACHED == minion id).
+///
+/// Deliberate design note: the sum is added to, not substituted for, the
+/// minion's own tags — the enchantment entity is the authoritative carrier
+/// for persistent-stat buffs that have not been tagged onto the minion yet
+/// at dispatch time.
+fn enchant_contribution(state: &GameState, minion_id: i32) -> EnchantContribution {
+    let mut sum = EnchantContribution::zero();
+    for e in state.entities().find(|e| {
+        e.get_tag(GameTag::CardId) == Some(CARDTYPE_ENCHANTMENT)
+            && e.get_tag(GameTag::Attached) == Some(minion_id)
+    }) {
+        sum.atk += e.get_tag(GameTag::Atk).unwrap_or(0);
+        sum.health += e.get_tag(GameTag::Health).unwrap_or(0);
+    }
+    sum
+}
+
+/// Emit the sidecar `enchantments` payload for every enchantment entity
+/// attached to `host_id`. Per-card semantics live in the simulator; we only
+/// transport card id + script data. Stat-carrying enchantments without
+/// script tags (e.g. Wax Warband's `+X/+Y` carrier) expose their bonus via
+/// ATK/HEALTH tags, mirrored into the script slots like the reference
+/// tracker's `SetBloodGemStats` path.
+fn enchantments_payload(state: &GameState, host_id: i32) -> Vec<serde_json::Value> {
+    state
+        .entities()
+        .find(|e| {
+            e.get_tag(GameTag::CardId) == Some(CARDTYPE_ENCHANTMENT)
+                && e.get_tag(GameTag::Attached) == Some(host_id)
+        })
+        .map(|e| {
+            serde_json::json!({
+                "cardId": e.card_id().unwrap_or(""),
+                "tagScriptDataNum1": first_nonzero(
+                    e.get_tag(GameTag::ScriptDataNum1),
+                    e.get_tag(GameTag::Atk),
+                ),
+                "tagScriptDataNum2": first_nonzero(
+                    e.get_tag(GameTag::ScriptDataNum2),
+                    e.get_tag(GameTag::Health),
+                ),
+                "timing": 0,
+            })
+        })
+        .collect()
+}
+
+fn first_nonzero(a: Option<i32>, b: Option<i32>) -> i32 {
+    a.filter(|v| *v > 0)
+        .or_else(|| b.filter(|v| *v > 0))
+        .unwrap_or(0)
+}
+
 /// Serialize one minion entity into the sidecar `BoardEntity` shape.
 ///
 /// Returns `None` for entities we cannot represent (no card id, no health
 /// tag) — omitted rather than guessed.
-fn minion_value(entity: &Entity) -> Option<serde_json::Value> {
+fn minion_value(entity: &Entity, enchant: EnchantContribution) -> Option<serde_json::Value> {
     let card_id = entity.card_id()?;
     let health = entity.get_tag(GameTag::Health)?;
     let damage = entity.get_tag(GameTag::Damage).unwrap_or(0);
+    // Attached enchantments can carry stat contributions the minion's own
+    // ATK/HEALTH tags have not received yet at dispatch time (e.g.
+    // Persistent Poet / Wax Warband style persistent-token buffs). Merge
+    // them; the entity's own tags remain authoritative for damage.
+    let attack = entity.attack() + enchant.atk;
+    let health = (health + enchant.health - damage).max(0);
     Some(serde_json::json!({
         "entityId": entity.id(),
         "cardId": card_id,
-        "attack": entity.attack(),
-        "health": (health - damage).max(0),
+        "attack": attack,
+        "health": health,
         "golden": entity.is_golden(),
         "taunt": entity.has_tag(GameTag::Taunt),
         "divineShield": entity.has_tag(GameTag::DivineShield),
@@ -143,7 +228,16 @@ fn board_info(
 
     let board: Vec<serde_json::Value> = minions
         .iter()
-        .filter_map(|(_, e)| minion_value(e))
+        .filter_map(|(_, e)| {
+            let ench = enchant_contribution(state, e.id());
+            minion_value(e, ench).map(|mut m| {
+                let payload = enchantments_payload(state, e.id());
+                if !payload.is_empty() {
+                    m["enchantments"] = serde_json::Value::Array(payload);
+                }
+                m
+            })
+        })
         .collect();
 
     Ok(serde_json::json!({
@@ -631,5 +725,99 @@ mod tests {
         let board = input["playerBoard"]["board"].as_array().unwrap();
         assert_eq!(board.len(), 1, "missing-health minion omitted, not guessed");
         assert_eq!(board[0]["cardId"], "BG_MINION_A");
+    }
+
+    // ---- enchantment merge (FIX10) ---------------------------------------
+
+    /// Synthesizes the enchantment-entity shape seen in real Power.log
+    /// sessions: an entity with CARDTYPE ENCHANTMENT, ATTACHED = host entity
+    /// id, and (for stat-carrying kinds like Wax Warband / Persistent Poet
+    /// player enchants) ATK/HEALTH tags holding the pending stat bonus.
+    fn add_enchantment(
+        state: &mut GameState,
+        id: i32,
+        card: &str,
+        attached: i32,
+        atk: i32,
+        hp: i32,
+    ) {
+        let entities = state.entities_mut();
+        let ench = entities.get_or_create(id);
+        ench.set_card_id(card);
+        ench.set_tag(GameTag::CardId, CARDTYPE_ENCHANTMENT);
+        ench.set_tag(GameTag::Attached, attached);
+        if atk > 0 {
+            ench.set_tag(GameTag::Atk, atk);
+        }
+        if hp > 0 {
+            ench.set_tag(GameTag::Health, hp);
+        }
+    }
+
+    #[test]
+    fn attached_enchantment_stats_merge_into_minion() {
+        let mut state = fixture();
+        // Real-log shape: stat-carrying enchantment attached to minion 101
+        // whose own tags are still at base stats.
+        add_enchantment(&mut state, 302, "TB_BaconShop_HP_037te2", 101, 2, 3);
+
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        let board = input["playerBoard"]["board"].as_array().unwrap();
+        let ma = &board[1];
+        assert_eq!(ma["cardId"], "BG_MINION_B");
+        // 2/3 base + enchant 2/3 = 4/6
+        assert_eq!(ma["attack"], 4);
+        assert_eq!(ma["health"], 6);
+        // Minions without attached enchants keep their own tags.
+        assert_eq!(board[0]["attack"], 4);
+        assert_eq!(board[0]["health"], 3);
+    }
+
+    #[test]
+    fn plain_enchantments_add_nothing() {
+        let mut state = fixture();
+        // Keyword-only enchant attachment (no ATK/HEALTH tags, e.g. hero
+        // player enchants like TB_BaconShopBadsongE): must not distort stats.
+        add_enchantment(&mut state, 303, "TB_BaconShopBadsongE", 100, 0, 0);
+
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        let board = input["playerBoard"]["board"].as_array().unwrap();
+        assert_eq!(board[0]["attack"], 4);
+        assert_eq!(board[0]["health"], 3);
+        // Payload is still shipped so the simulator's per-card semantics apply.
+        let ench = board[0]["enchantments"].as_array().expect("enchantments");
+        assert_eq!(ench.len(), 1);
+        assert_eq!(ench[0]["cardId"], "TB_BaconShopBadsongE");
+    }
+
+    #[test]
+    fn enchantments_are_excluded_from_the_board() {
+        let mut state = fixture();
+        add_enchantment(&mut state, 304, "BG29_813e", 101, 5, 5);
+        // Even a HEALTH-carrying enchantment must never become a board minion.
+        state
+            .entities_mut()
+            .get_mut(304)
+            .expect("enchant")
+            .set_tag(GameTag::Health, 5);
+
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        let board = input["playerBoard"]["board"].as_array().unwrap();
+        assert_eq!(board.len(), 2, "enchantment entity is not a board minion");
+        for m in board {
+            assert_ne!(m["cardId"], "BG29_813e");
+            assert_ne!(m["cardId"], "ENCHANT_CARD");
+        }
+    }
+
+    #[test]
+    fn opposite_side_enchantments_do_not_leak() {
+        let mut state = fixture();
+        add_enchantment(&mut state, 305, "BG_BUFF_e", 200, 7, 7);
+
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        let local = input["playerBoard"]["board"].as_array().unwrap();
+        assert_eq!(local[0]["attack"], 4);
+        assert_eq!(local[0]["health"], 3);
     }
 }

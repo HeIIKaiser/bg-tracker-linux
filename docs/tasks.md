@@ -26,6 +26,45 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (FIX10 — attached-enchantment stat merge into sim inputs, Sep 21 2026)
+
+**User session (18:41:20Z, Power.log Hearthstone_2026_09_21_20_08_53): odds
+systematically pessimistic ("I'm always losing, but I'm not really losing
+all the time"). Session log saturated with Persistent Poet Player Enchant
+[DNT] and Wax Warband stat-carrying enchantment entities that the mapper
+ignored (mapped from minion tags only).**
+
+Fix:
+- `src/core/game_tag.rs`: added named tags `ATTACHED` (id 1256) and
+  `TAG_SCRIPT_DATA_NUM_1/2` (previously silently stored as opaque
+  Unknown(...) names, invisible to consumers).
+- `src/services/sim_mapper.rs`: for each board minion (and each side's
+  `board_info`), all attached enchantment entities (CARDTYPE ENCHANTMENT,
+  ATTACHED = host entity id) are now:
+  1. **stat-merged**: their ATK/HEALTH tags are added to the minion's mapped
+     attack/health (covers persistent-token/player-enchant buffs that live
+     only on the enchantment at dispatch time), and
+  2. **pass-through**: shipped as a sidecar `enchantments` array
+     (`{cardId, tagScriptDataNum1/2, timing}` — script data with ATK/HEALTH
+     fallback like the reference tracker's `SetBloodGemStats`) so the
+     simulator's per-card enchantment semantics apply combat behaviors.
+  `record_opponent_board` reuses the same `battle_input`, so popup tiles get
+  the merged stats automatically.
+- New diag `examples/diag_fix10.rs` (replay + ATTACHED audit).
+
+Verification: `cargo test --all-targets` green (new merge unit tests with
+synthetic log-shaped enchant entities; 379 total), clippy 0 warnings, fmt.
+Replay harness (`diag_fix4`, 10 dispatched combats incl. this session):
+identical predictions/hit-rate before/after — the honest finding, via
+`diag_fix10`, is that at dispatch time of this session's dispatchable
+combats all 87 attached enchantments carried 0 ATK/HEALTH (growth was
+already tagged on the minions themselves), so the pessimism from the user
+dispatch summaries traces largely to combat-time scaling gaps (dispatch at
+combat start vs. effects applied during the fight) and remaining
+trinkets/hero-power/globalInfo gaps, not to this dispatch-time merge. The
+merge still fixes the general dispatch-time-lag class and popup tiles.
+Remaining gaps documented in docs/tech-debt.md (Fix 10 section).
+
 ### Recent Changes (FIX9 batch — mid-game restart: game_id wiring, catchup snapshot deferrals, odds panel gate)
 
 **User session log (18:21:13Z, post-fix-8 build): catchup combat snapshots

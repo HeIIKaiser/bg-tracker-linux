@@ -80,6 +80,13 @@ pub enum GameTag {
     Venomous,
     /// Enchantment attachment (links enchantment entity to its parent)
     Attachment,
+    /// Enchantment attached to: the entity id this enchantment applies to
+    /// (the ATTACHED tag on the enchantment entity).
+    Attached,
+    /// TAG_SCRIPT_DATA_NUM_1 (per-card script parameter, e.g. buff value)
+    ScriptDataNum1,
+    /// TAG_SCRIPT_DATA_NUM_2 (per-card script parameter, e.g. buff value)
+    ScriptDataNum2,
     /// Unrecognized tag, carrying the raw tag name (or numeric ID as string)
     /// so distinct unknown tags don't collide in entity tag maps.
     Unknown(Box<str>),
@@ -124,6 +131,9 @@ impl GameTag {
             "STEALTH" => Self::Stealth,
             "VENOMOUS" => Self::Venomous,
             "ATTACHMENT" => Self::Attachment,
+            "ATTACHED" => Self::Attached,
+            "TAG_SCRIPT_DATA_NUM_1" => Self::ScriptDataNum1,
+            "TAG_SCRIPT_DATA_NUM_2" => Self::ScriptDataNum2,
             _ => {
                 // Numeric tag names are parsed by ID (logs sometimes emit raw ids)
                 if let Ok(id) = name.parse::<i32>() {
@@ -168,6 +178,7 @@ impl GameTag {
             191 => Self::Stealth,
             397 => Self::Venomous,
             324 => Self::Attachment,
+            1256 => Self::Attached,
             _ => Self::Unknown(id.to_string().into()),
         }
     }
@@ -234,6 +245,8 @@ mod tests {
         assert_eq!(GameTag::from_name("STEALTH"), GameTag::Stealth);
         assert_eq!(GameTag::from_name("VENOMOUS"), GameTag::Venomous);
         assert_eq!(GameTag::from_name("ATTACHMENT"), GameTag::Attachment);
+        assert_eq!(GameTag::from_name("ATTACHED"), GameTag::Attached);
+        assert_eq!(GameTag::from_id(1256), GameTag::Attached);
         assert_eq!(GameTag::from_id(334), GameTag::Cleave);
         assert_eq!(GameTag::from_id(191), GameTag::Stealth);
         assert_eq!(GameTag::from_id(397), GameTag::Venomous);
