@@ -26,6 +26,79 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (FIX9 batch — mid-game restart: game_id wiring, catchup snapshot deferrals, odds panel gate)
+
+**User session log (18:21:13Z, post-fix-8 build): catchup combat snapshots
+deferred ×7 and never fulfilled (popup "No board seen yet" everywhere);
+live combats warned "No game_id at combat start — opponent board not
+recorded"; odds were computed and delivered (Odds Computed in the log) but
+the odds panel never appeared.**
+
+**Fix 9.1 — sim wiring never got the game_id on a mid-game restart.** The
+game_id parsed from `CREATE_GAME` was only attached to `sim_wiring.game_id`
+on the real-time `StateChange::GameStarted` path, which catch-up replay
+skips (`controller.rs` suppresses GameStarted in catch-up mode). At the
+catchup-complete marker the parsed id was consumed via
+`pending_game_id.take()` and discarded — so every live combat after a
+mid-game restart dispatched sims but silently skipped the opponent-board
+recording. Meanwhile `try_catchup_snapshot` treats a missing game_id as
+`Captured` (without recording), which silently dropped the catchup
+snapshots too. Root cause spans two code paths:
+- `src/main.rs` (log loop): the parsed game_id is now attached to the sim
+  wiring as soon as `CREATE_GAME` is parsed (with `boards.new_game()` like
+  `GameStarted` does); the marker handler is now idempotent (attaches only
+  when it actually changed). The real-time `GameStarted` handler no longer
+  clobbers a catch-up-attached game_id with a fallback id.
+- `try_catchup_snapshot` no longer lies: no game_id ⇒ `Incomplete`, so the
+  capture stays pending and is fulfilable once the id exists.
+
+**Fix 9.2 — catchup deferred captures were dropped, never fulfilled.**
+`deferred_catchup_captures` was declared as a LOCAL `Vec` inside
+`process_and_dispatch`, so every pending capture evaporated after each
+log event — the "retry on every subsequent catch-up event" promised by the
+doc comment never happened, and any leftovers were dropped at catchup end.
+Fix:
+- The pending list now lives in `run_log_watcher`'s loop scope (survives
+  across events) and is threaded through `process_and_dispatch`.
+- New `retry_deferred_catchup_captures()` (per-event retry, catch-up only)
+  and `fulfill_pending_catchup_captures()`:
+- At the catchup-complete marker, before the list is cleared, a **final
+  capture pass** attempts every still-pending snapshot against the
+  post-catchup state — by then every opponent's player number/hero is
+  resolved, so each pending capture becomes the "last seen" board the popup
+  needs. One info line per fulfilled snapshot, warn for stragglers.
+
+**Fix 9.3 (odds panel never showed despite Computed being delivered).**
+`OddsPanelWindow`'s poll timer renders/hides exclusively via the
+viewmodel's `should_show_panel()`, which requires the overlay gate
+(`set_overlay_visible`). `update_odds_gate()` was only ever called in
+`WindowCommand::HearthstoneStopped` — never where `hs_running` or
+`bg_active` are SET (HearthstoneRunning, `GameCommand::Started`,
+`GameCommand::Ended`, `GameCommand::CatchupComplete`). On a mid-game
+restart, `CatchupComplete` set `bg_active=true`, but the viewmodel gate
+stayed `false` forever; the panel's own `show()` was immediately reversed
+by the poll timer's `sync_visibility()` (target = Hidden), and the panel
+never appeared even with a fresh result. Fix: `update_odds_gate()` is now
+called at all four gate-input mutation sites.
+
+- Tests (all in `src/main.rs`):
+  - `catchup_deferred_capture_survives_and_fulfills_when_player_id_arrives`
+    — deferred capture survives across events and fulfils once PLAYER_ID
+    resolves.
+  - `catchup_complete_final_pass_fulfills_every_pending_snapshot` — the
+    final pass captures every pending snapshot at catchup completion.
+  - `replay_mid_game_fixture_every_opponent_has_snapshot_after_catchup`
+    replays `tests/fixtures/mid_game_catchup_turn7.log` through
+    `process_and_dispatch` (CREATE_GAME game_id attach + final capture
+    pass mirroring the log loop) and asserts `current_snapshot(n)` is
+    `Some` for every opponent.
+  - `odds_panel_visible_throughout_mid_game_catchup_combat_sequence` —
+    regression for the exact UI sequence: CatchupComplete (gate opens) →
+    CombatStarted → Computed → WatchedCombatEnded (stale-dim, still
+    visible) → CombatStarted (panel never hidden).
+- Verification: `cargo test --all-targets` green (373+ tests incl. these
+  4), `cargo fmt` clean, `cargo clippy --all-targets` 0 warnings.
+
 ### Recent Changes (FIX batch — odds panel vanishes during watched combat + no snapshots after mid-game restart)
 
 **Fix 8 (user report): the odds panel "vanished in each combat phase" — the odds

@@ -199,16 +199,64 @@ fn try_catchup_snapshot(
         Ok(battle_input) => {
             if let Some(game_id) = wiring.game_id.as_deref() {
                 record_opponent_board(&wiring.boards, &battle_input, game_id, opponent_id, turn);
-                debug!("Catchup opponent board captured vs {opponent_id} (turn {turn})");
+                info!("Catchup opponent board captured vs {opponent_id} (turn {turn})");
+                CatchupSnapshotOutcome::Captured
             } else {
+                // Unrecordable (no game id yet) — keep the capture pending so
+                // later attempts can still record it (Bug 1: this used to
+                // return Captured, silently dropping the snapshot).
                 debug!(
-                    "No game_id during catchup — opponent board for player {opponent_id} not recorded"
+                    "No game_id during catchup — opponent board for player {opponent_id} deferred"
                 );
+                CatchupSnapshotOutcome::Incomplete("no game_id".to_string())
             }
-            CatchupSnapshotOutcome::Captured
         }
         Err(e) => CatchupSnapshotOutcome::Incomplete(e.to_string()),
     }
+}
+
+/// Retry every pending deferred catch-up snapshot capture against the given
+/// (refreshed) game state. Successful captures are removed from the pending
+/// list; incomplete ones stay deferred until a later attempt succeeds.
+pub(crate) fn retry_deferred_catchup_captures(
+    state: &GameState,
+    wiring: &CombatSimWiring,
+    deferred: &mut Vec<(i32, u32)>,
+) {
+    deferred.retain(|(opponent_id, turn)| {
+        !matches!(
+            try_catchup_snapshot(state, wiring, *opponent_id, *turn),
+            CatchupSnapshotOutcome::Captured
+        )
+    });
+}
+
+/// Final capture pass at catch-up completion: attempt every still-pending
+/// deferred snapshot once against the fully reconstructed post-catchup state.
+/// By then every opponent's player number and hero are resolved, so each
+/// pending capture should be fulfillable; unresolved ones are logged loudly.
+pub(crate) fn fulfill_pending_catchup_captures(
+    state: &GameState,
+    wiring: &CombatSimWiring,
+    deferred: &[(i32, u32)],
+) -> usize {
+    let mut captured = 0;
+    for &(opponent_id, turn) in deferred {
+        match try_catchup_snapshot(state, wiring, opponent_id, turn) {
+            CatchupSnapshotOutcome::Captured => {
+                captured += 1;
+                info!(
+                    "CatchupComplete: fulfilled pending opponent board snapshot vs {opponent_id} (turn {turn})"
+                );
+            }
+            CatchupSnapshotOutcome::Incomplete(e) => {
+                warn!(
+                    "CatchupComplete: opponent board snapshot vs {opponent_id} (turn {turn}) still incomplete: {e}"
+                );
+            }
+        }
+    }
+    captured
 }
 
 /// Run one retry attempt for a pending combat simulation.
@@ -953,6 +1001,14 @@ async fn run_log_watcher(
     // Track game_id from CREATE_GAME log line (keys the opaque SQLite history)
     let mut pending_game_id: Option<String> = None;
 
+    // Deferred catch-up snapshot captures: opponent-side state (PLAYER_ID,
+    // hero, minions) often arrives a few log lines after the replayed phase
+    // flip. Pending captures must survive ACROSS log events, so this list
+    // lives in the log-processing loop scope — a per-event local would be
+    // dropped after every event and the capture would never be fulfilled
+    // (Fix 2).
+    let mut deferred_catchup_captures: Vec<(i32, u32)> = Vec::new();
+
     loop {
         // While a combat simulation is pending, interleave log reading with
         // the retry schedule: wait until the next retry deadline OR the next
@@ -996,12 +1052,40 @@ async fn run_log_watcher(
                 controller.state().phase()
             );
             controller.set_catchup(false); // Switch to real-time mode
-            // Send CatchupComplete to UI with current state and game_id
-            let turn = u32::try_from(controller.state().bg_turn()).unwrap_or(0);
-            let is_active = controller.state().phase().is_in_game();
+            // Fix (Bug 1): catch-up skips the real-time `GameStarted` path
+            // that normally attaches the parsed game_id to the sim wiring —
+            // on a mid-game restart nothing else consumes pending_game_id,
+            // so attach it to the wiring here, before any live combat can
+            // dispatch and warn "No game_id at combat start".
             // Take pending_game_id - it was captured during catchup when CREATE_GAME was parsed
             let game_id = pending_game_id.take();
-            info!("CatchupComplete with game_id: {:?}", game_id);
+            if let Some(ref game_id) = game_id
+                && sim_wiring.game_id.as_deref() != Some(game_id.as_str())
+            {
+                sim_wiring.game_id = Some(game_id.clone());
+                // New game (mid-game restart into a fresh game): invalidate
+                // the boards from any previous session, like GameStarted does.
+                sim_wiring.boards.new_game();
+            }
+            info!("CatchupComplete with game_id: {:?}", sim_wiring.game_id);
+
+            // Final capture pass before the deferred list goes away: the
+            // post-catchup state has every player's number and hero
+            // resolved, so every still-pending snapshot must be fulfillable
+            // HERE — dropping the list would silently lose the "last seen"
+            // boards the opponent popup needs (Fix 2).
+            let captured = fulfill_pending_catchup_captures(
+                controller.state(),
+                &sim_wiring,
+                &deferred_catchup_captures,
+            );
+            deferred_catchup_captures.clear();
+            if captured > 0 {
+                info!("CatchupComplete: fulfilled {captured} deferred opponent snapshots");
+            }
+
+            let turn = u32::try_from(controller.state().bg_turn()).unwrap_or(0);
+            let is_active = controller.state().phase().is_in_game();
             let _ = tx.send_blocking(UiCommand::Game(GameCommand::CatchupComplete {
                 turn,
                 is_game_active: is_active,
@@ -1039,6 +1123,14 @@ async fn run_log_watcher(
             let date = get_current_date();
             if let Some(game_id) = parse_game_id_from_log_timestamp(&line, &date) {
                 info!("Parsed game_id from CREATE_GAME line: {}", game_id);
+                // Fix (Bug 1): attach the game_id to the sim wiring as soon
+                // as it is parsed, not only on the real-time GameStarted path
+                // — a mid-game catch-up has no real-time GameStarted, and
+                // catch-up combat snapshots need a game_id to be recordable.
+                if sim_wiring.game_id.as_deref() != Some(game_id.as_str()) {
+                    sim_wiring.game_id = Some(game_id.clone());
+                    sim_wiring.boards.new_game();
+                }
                 pending_game_id = Some(game_id);
             } else {
                 warn!("Failed to parse game_id from CREATE_GAME line, will use fallback");
@@ -1057,6 +1149,7 @@ async fn run_log_watcher(
                 Arc::clone(&hsreplay_client),
                 &mut pending_game_id,
                 &mut sim_wiring,
+                &mut deferred_catchup_captures,
             );
         }
 
@@ -1083,6 +1176,7 @@ async fn run_log_watcher(
 /// - `LocalPlayerIdentified`: Sets up HSReplay client with account IDs
 /// - `CombatStarted`: Records the opponent board snapshot + dispatches combat odds
 /// - `GameStarted`: Uses pending_game_id if available (from CREATE_GAME timestamp)
+#[allow(clippy::too_many_arguments)]
 fn process_and_dispatch(
     controller: &mut GameController,
     event: LogEvent,
@@ -1091,6 +1185,7 @@ fn process_and_dispatch(
     hsreplay_client: Arc<HSReplayClient>,
     pending_game_id: &mut Option<String>,
     sim_wiring: &mut CombatSimWiring,
+    deferred_catchup_captures: &mut Vec<(i32, u32)>,
 ) {
     use battlegrounds_tracker::services::log_parser::PlayerEvent;
 
@@ -1105,12 +1200,9 @@ fn process_and_dispatch(
     let hero_name_resolver =
         move |card_id: &str| -> Option<String> { card_db_ref.hero_name(card_id).map(String::from) };
 
-    // Deferred catch-up snapshot captures: opponent-side state (PLAYER_ID,
-    // hero, minions) often arrives a few log lines after the replayed phase
-    // flip. Keep an attempt pending and retry on every subsequent catch-up
-    // event until the board can be built. No timers — catch-up replay is
-    // synchronous and a timer would read the WRONG (current) board state.
-    let mut deferred_catchup_captures: Vec<(i32, u32)> = Vec::new();
+    // Deferred catch-up snapshot captures live in the log-processing loop
+    // scope so they survive across events (see run_log_loop). The retry on
+    // every subsequent catch-up event happens in the tail block below.
 
     // Process event through controller
     let state_changes = controller.process_event(event, Some(&hero_name_resolver));
@@ -1119,15 +1211,26 @@ fn process_and_dispatch(
     for change in state_changes {
         match change {
             StateChange::GameStarted => {
-                // Use the pending game_id from CREATE_GAME log line, or generate fallback
-                let game_id = pending_game_id.take().unwrap_or_else(|| {
-                    warn!("No pending game_id from log timestamp, using fallback");
-                    generate_game_id()
-                });
-                // A new game invalidates any simulation pending from the previous one.
-                sim_wiring.pending = None;
-                sim_wiring.game_id = Some(game_id.clone());
-                sim_wiring.boards.new_game();
+                // Use the pending game_id from CREATE_GAME log line, or a
+                // fallback — but never clobber a game_id the catch-up path
+                // already attached to the wiring (mid-game restart with no
+                // fresh CREATE_GAME in the real-time stream).
+                let (game_id, fresh) = match pending_game_id.take() {
+                    Some(gid) => (gid, true),
+                    None => match sim_wiring.game_id.clone() {
+                        Some(gid) => (gid, false),
+                        None => {
+                            warn!("No pending game_id from log timestamp, using fallback");
+                            (generate_game_id(), true)
+                        }
+                    },
+                };
+                if fresh {
+                    // A new game invalidates any simulation pending from the previous one.
+                    sim_wiring.pending = None;
+                    sim_wiring.game_id = Some(game_id.clone());
+                    sim_wiring.boards.new_game();
+                }
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::Started { game_id }));
             }
 
@@ -1348,12 +1451,7 @@ fn process_and_dispatch(
         // Retry deferred catch-up snapshot captures with the fresher
         // (historical) state — opponent-side tags arrive a few lines late.
         // Incomplete boards stay deferred until they resolve; silent.
-        deferred_catchup_captures.retain(|(opponent_id, turn)| {
-            !matches!(
-                try_catchup_snapshot(controller.state(), sim_wiring, *opponent_id, *turn),
-                CatchupSnapshotOutcome::Captured
-            )
-        });
+        retry_deferred_catchup_captures(controller.state(), sim_wiring, deferred_catchup_captures);
     } else {
         // Post-catch-up: stale deferred attempts would snapshot the CURRENT
         // (wrong-turn) boards; drop them.
@@ -1569,5 +1667,208 @@ mod tests {
         let state = state_before_player_id();
         let err = build_battle_input(&state, Some(5)).unwrap_err();
         assert_eq!(err, SimMapperError::OpponentNotFound(5));
+    }
+
+    // =====================================================================
+    // Fix 2: catchup deferred captures must survive across events and be
+    // fulfilled at CatchupComplete (previously the pending list was a
+    // function-local Vec dropped after every log event).
+    // =====================================================================
+
+    fn in_memory_wiring() -> (
+        CombatSimWiring,
+        Arc<battlegrounds_tracker::services::opponent_board::OpponentBoards>,
+    ) {
+        let boards =
+            Arc::new(battlegrounds_tracker::services::opponent_board::OpponentBoards::new(None));
+        let wiring = CombatSimWiring {
+            simulator: Arc::new(tokio::sync::Mutex::new(SimulatorService::default())),
+            pending: None,
+            game_id: Some("game_test".into()),
+            boards: Arc::clone(&boards),
+        };
+        (wiring, boards)
+    }
+
+    #[test]
+    fn catchup_deferred_capture_survives_and_fulfills_when_player_id_arrives() {
+        let (wiring, boards) = in_memory_wiring();
+        let state = state_before_player_id();
+        let mut deferred: Vec<(i32, u32)> = Vec::new();
+
+        // Catchup combat vs player number 5 — unmapped yet (placeholder 607).
+        match try_catchup_snapshot(&state, &wiring, 5, 1) {
+            CatchupSnapshotOutcome::Incomplete(_) => deferred.push((5, 1)),
+            CatchupSnapshotOutcome::Captured => panic!("must not capture yet"),
+        }
+
+        // A later catchup event replays the PLAYER_ID tag: the per-event
+        // retry (with a shared pending list) must fulfil the capture.
+        let state = player_id_arrives(state);
+        retry_deferred_catchup_captures(&state, &wiring, &mut deferred);
+
+        assert!(
+            deferred.is_empty(),
+            "capture must be fulfilled, got {deferred:?}"
+        );
+        assert!(
+            boards.current_snapshot(5).is_some(),
+            "player 5 has a snapshot"
+        );
+        assert_eq!(boards.current_snapshot(5).unwrap().turn, 1);
+    }
+
+    #[test]
+    fn catchup_complete_final_pass_fulfills_every_pending_snapshot() {
+        let (wiring, boards) = in_memory_wiring();
+        let state = state_before_player_id();
+        let mut deferred: Vec<(i32, u32)> = Vec::new();
+
+        // Both combat snapshots deferred early (player number unmapped).
+        assert!(matches!(
+            try_catchup_snapshot(&state, &wiring, 5, 2),
+            CatchupSnapshotOutcome::Incomplete(_)
+        ));
+        deferred.push((5, 2));
+
+        // At catchup completion every player number is resolved — the
+        // final capture pass must fulfil every pending snapshot.
+        let state = player_id_arrives(state);
+        let captured = fulfill_pending_catchup_captures(&state, &wiring, &deferred);
+        assert_eq!(captured, 1);
+        assert!(boards.current_snapshot(5).is_some());
+        assert_eq!(boards.current_snapshot(5).unwrap().turn, 2);
+    }
+
+    // =====================================================================
+    // Replay-style regression test: replay the mid-game fixture exactly the
+    // way run_log_loop does (CREATE_GAME pickup + per-event dispatch with a
+    // SHARED deferred list), then emulate CatchupComplete's final capture
+    // pass. After catchup, every opponent must have a board snapshot.
+    // =====================================================================
+    #[test]
+    fn replay_mid_game_fixture_every_opponent_has_snapshot_after_catchup() {
+        use tokio::runtime::Runtime;
+        Runtime::new().unwrap().block_on(async {
+            use battlegrounds_tracker::services::log_parser::LogParser;
+            use std::fs::File;
+            use std::io::BufRead;
+
+            let path = "tests/fixtures/mid_game_catchup_turn7.log";
+            let (tx, _rx) = async_channel::unbounded();
+            let mut controller = GameController::new(true);
+            let card_db = Arc::new(CardDatabase::new());
+            let client = Arc::new(HSReplayClient::new());
+            let (mut wiring, boards) = in_memory_wiring();
+            wiring.game_id = None; // only attached at CatchupComplete, like mid-game restart
+            let mut pending_game_id = None;
+            let mut deferred_catchup_captures: Vec<(i32, u32)> = Vec::new();
+
+            let file = File::open(path).expect("fixture exists");
+            let mut parser = LogParser::new();
+            for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+                if line.contains("CREATE_GAME") {
+                    let date = get_current_date();
+                    if let Some(game_id) = parse_game_id_from_log_timestamp(&line, &date) {
+                        // Mirror the fixed log loop: attach the game_id to the
+                        // wiring the moment CREATE_GAME is parsed.
+                        wiring.game_id = Some(game_id.clone());
+                        wiring.boards.new_game();
+                        pending_game_id = Some(game_id);
+                    }
+                }
+                if let Some(event) = parser.parse_line(&line) {
+                    process_and_dispatch(
+                        &mut controller,
+                        event,
+                        &tx,
+                        Arc::clone(&card_db),
+                        Arc::clone(&client),
+                        &mut pending_game_id,
+                        &mut wiring,
+                        &mut deferred_catchup_captures,
+                    );
+                }
+            }
+
+            // Emulate the CatchupComplete marker tail: attach pending game_id,
+            // final capture pass, clear.
+            // NOTE: depending on the fixture's PLAYER_ID ordering, snapshots may
+            // be captured immediately or deferred-then-fulfilled (the deferred
+            // path has dedicated unit tests above). Either way, after the final
+            // capture pass every opponent must have a snapshot.
+            if let Some(game_id) = pending_game_id.take()
+                && wiring.game_id.as_deref() != Some(game_id.as_str())
+            {
+                wiring.game_id = Some(game_id);
+                wiring.boards.new_game();
+            }
+            fulfill_pending_catchup_captures(
+                controller.state(),
+                &wiring,
+                &deferred_catchup_captures,
+            );
+            deferred_catchup_captures.clear();
+
+            let opponents = controller.state().opponent_player_numbers_by_leaderboard();
+            assert!(
+                opponents.len() >= 2,
+                "fixture must have multiple opponents, got {opponents:?}"
+            );
+            for &n in &opponents {
+                assert!(
+                    boards.current_snapshot(n).is_some(),
+                    "opponent {n} must have a snapshot after catchup"
+                );
+            }
+        });
+    }
+
+    // =====================================================================
+    // Fix 3 regression: odds panel must be visible throughout a mid-game
+    // catchup → combat → recruit → combat sequence once the overlay gate is
+    // properly synced on CatchupComplete. Drives the OddsViewModel state
+    // machine in the same order the UI message handler does.
+    // =====================================================================
+    #[test]
+    fn odds_panel_visible_throughout_mid_game_catchup_combat_sequence() {
+        use battlegrounds_tracker::ui::odds_viewmodel::{
+            OddsDisplayState, OddsPhase, OddsViewModel,
+        };
+
+        let mut vm = OddsViewModel::new();
+
+        // Mid-game restart: Hearthstone is running (gate inputs are
+        // hs_running=true, bg_active=false) — panel hidden, that's correct.
+        vm.set_overlay_visible(false);
+        assert!(!vm.should_show_panel());
+
+        // CatchupComplete with is_game_active=true → message handler sets
+        // bg_active=true and (Bug 3 fix) calls update_odds_gate() + on_game_started().
+        vm.set_overlay_visible(true);
+        vm.on_game_started();
+        assert!(vm.should_show_panel(), "visible after CatchupComplete");
+
+        // Live CombatStarted → on_combat_started(): Pending in Combat phase.
+        vm.on_combat_started();
+        assert_eq!(vm.display_state(), &OddsDisplayState::Pending);
+        assert!(vm.should_show_panel(), "visible during live combat");
+
+        // Simulation result arrives via Computed.
+        vm.set_result("Mister Clocksworth", 86.5, 11.8, 1.7, 1000);
+        assert!(vm.should_show_panel(), "visible with computed odds");
+        assert!(!vm.is_stale());
+
+        // WatchedCombatEnded (PowerTaskList flip) — result goes stale-dim,
+        // the panel stays shown (dimmed), never hidden.
+        vm.on_watched_combat_ended();
+        assert_eq!(*vm.phase(), OddsPhase::Recruit);
+        assert!(vm.should_show_panel(), "stale-dim does not hide the panel");
+        assert!(vm.is_stale());
+
+        // Next combat starts: fresh Pending again, visible.
+        vm.on_combat_started();
+        assert!(vm.should_show_panel(), "visible for the next combat");
+        assert_eq!(vm.display_state(), &OddsDisplayState::Pending);
     }
 }

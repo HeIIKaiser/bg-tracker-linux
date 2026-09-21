@@ -145,6 +145,11 @@ impl UiMessageHandler {
             WindowCommand::HearthstoneRunning => {
                 self.hs_running.set(true);
                 info!("Hearthstone detected");
+                // Keep the odds viewmodel's overlay gate in sync (Bug 3: it
+                // was only updated on HearthstoneStopped, so the gate stayed
+                // closed forever on mid-game restarts and the panel's
+                // visibility poll hid it behind its own gate).
+                self.update_odds_gate();
 
                 // Only show overlay if BG game is already active (mid-game tracker start)
                 if self.bg_active.get() {
@@ -294,6 +299,7 @@ impl UiMessageHandler {
             GameCommand::Started { game_id } => {
                 info!("BG game started (game_id={})", game_id);
                 self.bg_active.set(true);
+                self.update_odds_gate();
 
                 // Reset control bar to default (no guide visible until user toggles)
                 self.control_bar.reset_to_default();
@@ -315,6 +321,7 @@ impl UiMessageHandler {
             GameCommand::Ended => {
                 info!("BG game ended - hiding overlay");
                 self.bg_active.set(false);
+                self.update_odds_gate();
                 self.overlay.hide();
                 self.control_bar.hide();
 
@@ -344,6 +351,11 @@ impl UiMessageHandler {
 
                 if *is_game_active {
                     self.bg_active.set(true);
+                    // Reopen the odds panel's overlay gate: CatchupComplete
+                    // is the only place bg_active becomes true on a mid-game
+                    // restart, and without this the gate stayed closed for
+                    // the whole session (Bug 3).
+                    self.update_odds_gate();
                     self.control_bar.reset_to_default();
 
                     if self.hs_running.get() {
