@@ -69,8 +69,16 @@ impl OddsViewModel {
         self.clear_result();
     }
 
-    /// Recruit (shop) phase: keep showing the last result, dimmed.
+    /// Recruit/shop phase result arrived via the phase machine: dim only
+    /// from here forward (kept for compatibility / tests).
     pub fn on_recruit_started(&mut self) {
+        self.phase = OddsPhase::Recruit;
+    }
+
+    /// The player stopped watching the combat (PowerTaskList stream flipped
+    /// back to the shop): odds result goes stale-dim now, several seconds
+    /// after the GameState flip.
+    pub fn on_watched_combat_ended(&mut self) {
         self.phase = OddsPhase::Recruit;
     }
 

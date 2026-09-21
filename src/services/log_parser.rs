@@ -70,6 +70,20 @@ pub enum EntityEvent {
         tag: GameTag,
         value: i32,
     },
+
+    /// A `BOARD_VISUAL_STATE` tag change on the game entity, tagged by its
+    /// source stream.
+    ///
+    /// Both `GameState` and `PowerTaskList` debug streams emit this tag; the
+    /// `GameState` stream is the state authority (server-resolved fight) while
+    /// `PowerTaskList` flips back to the shop only when the player stops
+    /// watching the combat (client animation queue). The controller uses the
+    /// distinction to build the odds panel's separate UI combat window.
+    BoardVisualStateTag {
+        value: i32,
+        /// Came from `PowerTaskList.DebugPrintPower` (vs `GameState`).
+        power_task_list: bool,
+    },
 }
 
 /// Player events - player creation and hero selection.
@@ -201,7 +215,7 @@ lazy_static! {
 #[derive(Debug, Default)]
 pub struct LogParser {
     /// Lines accumulated for multi-line entities.
-    pending_lines: Vec<String>,
+    pending_lines: Vec<(String, bool)>,
     /// Current entity being built (for multi-line parsing).
     current_entity: Option<PendingEntity>,
     /// Hero choices being accumulated during mulligan.
@@ -286,11 +300,12 @@ impl LogParser {
                 };
 
                 // Also parse the current line
-                if self.parse_content(content).is_some() {
+                if self.parse_content(content, is_power_task_list).is_some() {
                     // We have two events; emit the first one, store the second
                     // For simplicity, we'll just return the entity event
                     // The next call will re-parse this line
-                    self.pending_lines.push(content.to_string());
+                    self.pending_lines
+                        .push((content.to_string(), is_power_task_list));
                 }
 
                 return Some(event);
@@ -304,16 +319,17 @@ impl LogParser {
         // FULL_ENTITY blocks — e.g. the local hero — and with them the
         // entity's CONTROLLER tag).
         if !self.pending_lines.is_empty() {
-            let pending = self.pending_lines.remove(0);
-            if let Some(event) = self.parse_content(&pending) {
-                if self.parse_content(content).is_some() {
-                    self.pending_lines.push(content.to_string());
+            let (pending, pending_ptl) = self.pending_lines.remove(0);
+            if let Some(event) = self.parse_content(&pending, pending_ptl) {
+                if self.parse_content(content, is_power_task_list).is_some() {
+                    self.pending_lines
+                        .push((content.to_string(), is_power_task_list));
                 }
                 return Some(event);
             }
         }
 
-        self.parse_content(content)
+        self.parse_content(content, is_power_task_list)
     }
 
     fn extract_content(line: &str) -> Option<&str> {
@@ -341,7 +357,7 @@ impl LogParser {
         None
     }
 
-    fn parse_content(&mut self, content: &str) -> Option<LogEvent> {
+    fn parse_content(&mut self, content: &str, power_task_list: bool) -> Option<LogEvent> {
         // Try each pattern in order of likelihood
 
         // TAG_CHANGE (most common)
@@ -356,6 +372,13 @@ impl LogParser {
             let value_str = caps.get(4)?.as_str();
             let value = Self::parse_value(value_str);
             let tag = GameTag::from_name(tag_name);
+
+            if tag_name == "BOARD_VISUAL_STATE" {
+                return Some(LogEvent::Entity(EntityEvent::BoardVisualStateTag {
+                    value,
+                    power_task_list,
+                }));
+            }
 
             return Some(LogEvent::Entity(EntityEvent::TagChange {
                 entity_id,
@@ -721,16 +744,22 @@ mod game_entity_tests {
         let event = parser.parse_line(line);
 
         match event {
-            Some(LogEvent::Entity(EntityEvent::TagChange {
-                entity_id,
-                tag,
-                value,
-            })) => {
-                assert_eq!(entity_id, 1, "GameEntity should map to entity_id 1");
-                assert_eq!(tag, GameTag::BoardVisualState);
-                assert_eq!(value, 2);
-            }
-            other => panic!("Expected TagChange, got {:?}", other),
+            Some(LogEvent::Entity(EntityEvent::BoardVisualStateTag {
+                value: 2,
+                power_task_list: true,
+            })) => {}
+            other => panic!("Expected BoardVisualStateTag, got {:?}", other),
+        }
+
+        let line = "D 20:46:57.5953666 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=BOARD_VISUAL_STATE value=1";
+        let event = parser.parse_line(line);
+
+        match event {
+            Some(LogEvent::Entity(EntityEvent::BoardVisualStateTag {
+                value: 1,
+                power_task_list: false,
+            })) => {}
+            other => panic!("Expected GameState BoardVisualStateTag, got {:?}", other),
         }
     }
 }

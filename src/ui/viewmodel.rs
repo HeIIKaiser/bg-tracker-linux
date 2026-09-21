@@ -35,6 +35,9 @@ pub enum GameCommand {
     CombatStarted,
     /// Recruit phase started.
     RecruitStarted,
+    /// The player stopped watching the combat (PowerTaskList animation
+    /// queue finished) — the odds panel's flip-back point.
+    WatchedCombatEnded,
     /// Mid-game catchup has completed.
     /// Sent after all historical events have been processed and before tail mode begins.
     CatchupComplete {
@@ -253,7 +256,8 @@ impl GameViewModel {
                 }
                 GameCommand::HeroSelectionStarted
                 | GameCommand::CombatStarted
-                | GameCommand::RecruitStarted => {
+                | GameCommand::RecruitStarted
+                | GameCommand::WatchedCombatEnded => {
                     // Phase changes don't affect current state fields
                     // These are handled by their respective UI components
                 }

@@ -26,6 +26,62 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (FIX batch — odds panel vanishes during watched combat + no snapshots after mid-game restart)
+
+**Fix 8 (user report): the odds panel "vanished in each combat phase" — the odds
+panel flipped to its stale/shop styling ~1.3 s after combat start, while the fight
+was still on screen. Root cause: the panel followed GameState's
+`BOARD_VISUAL_STATE = 1` flip, which lands as soon as the server resolves the
+fight — not when the player stops watching it (session `tracker.log`, turn 12:
+combat start 20:55:10.99Z, GameState flip back at 20:55:12.33Z, while the
+PowerTaskList client-side flip only landed at 20:55:53.38Z, ~41 s later).**
+- `src/services/log_parser.rs`:
+  - `BOARD_VISUAL_STATE` TAG_CHANGE lines are now emitted as a dedicated
+    `EntityEvent::BoardVisualStateTag { value, power_task_list }`, tagged by
+    which debug stream (`GameState` vs `PowerTaskList.DebugPrintPower`) the
+    line came from. The stream source is threaded through `parse_content`
+    (and the `pending_lines` queue now carries `(content, stream)` tuples).
+- `src/controller.rs`:
+  - GameState stays the phase authority (snapshots, sim dispatch, turn
+    machine — unchanged).
+  - New odds-panel-only UI combat window: opens at live `CombatStarted`,
+    closes at the **PowerTaskList** stream's `BOARD_VISUAL_STATE 2→1` flip,
+    emitting a new `StateChange::WatchedCombatEnded`. The GameState flip no
+    longer closes the window. Catch-up replay neither opens nor closes the
+    window.
+- `src/ui/`: `GameCommand::WatchedCombatEnded` routes to
+  `OddsViewModel::on_watched_combat_ended()` — stale-dim now starts when the
+  player stops watching (the panel keeps live styling, opacity 0.75, for the
+  whole watched combat). `GameCommand::RecruitStarted` no longer flips the
+  odds panel.
+
+**Fix 9 (user report, confirmed from the same session log): after a mid-game
+restart the catch-up replay skipped all 12 `CombatStarted` events
+(`Skipping CombatStarted during catchup`), leaving `OpponentBoards` empty;
+the board popup showed "No board seen yet" for every opponent until a live
+combat happened.**
+- `src/controller.rs`: catch-up `CombatStarted` events are no longer
+  suppressed — they are emitted as
+  `StateChange::CombatStarted { next_opponent_id, is_catchup: true }`.
+- `src/main.rs`: catch-up `CombatStarted` routes ONLY to the opponent-board
+  capture (data layer from e10a773): `try_catchup_snapshot()` records the
+  snapshot into `OpponentBoards` with the historical combat turn — the
+  simulator is never dispatched and no UI combat flip is sent during catch-up.
+  Because opponent-side tags (PLAYER_ID, minions) arrive a few log lines after
+  the replayed phase flip, failed attempts are deferred and retried on each
+  subsequent catch-up event (no timers — a timer would snapshot the WRONG,
+  current board); leftovers are dropped when catch-up mode ends.
+- Result: immediately after a mid-game restart, hovering an opponent shows
+  their board from their last replayed combat, with the "Turn N (last seen)"
+  staleness label. Post-elimination ghosts get displayed via the existing
+  ghost resolution (0128a9e).
+- Tests: `test_watched_combat_window_outlasts_state_phase_flip` (controller),
+  `test_catchup_combat_started_is_tagged` (controller),
+  `test_parse_board_visual_state` (parser stream tagging),
+  `test_catchup_captures_opponent_board_snapshots` (end-to-end from the real
+  mid-game replay fixture: one snapshot per replayed combat, none run sims).
+  `cargo test --all-targets` green (371 tests), clippy clean.
+
 ### Recent Changes (UI fix — ghost hero resolution for dead opponents in board popup)
 
 **Fix 7 (user report): hovering a DEAD opponent showed “Kel'Thuzad” in the board popup

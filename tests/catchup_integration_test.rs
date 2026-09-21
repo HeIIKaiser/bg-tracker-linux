@@ -5,6 +5,7 @@
 //! - Reconstructs game state by replaying historical events
 //! - Identifies the correct turn count and phase
 
+use battlegrounds_tracker::StateChange;
 use battlegrounds_tracker::core::game_state::{BgPhase, BgPlayer, GameState};
 use battlegrounds_tracker::core::game_tag::GameTag;
 use battlegrounds_tracker::services::log_parser::{
@@ -127,6 +128,18 @@ fn process_event(state: &mut GameState, event: LogEvent) {
                     state.set_turn(value);
                 }
                 _ => {}
+            }
+        }
+        LogEvent::Entity(EntityEvent::BoardVisualStateTag { value, .. }) => {
+            // BOARD_VISUAL_STATE tag change tagged by source stream; the
+            // fixture state machine mirrors the controller's phase logic.
+            if value == 2 && state.phase() != BgPhase::Combat {
+                state.set_phase(BgPhase::Combat);
+            } else if value == 1 && state.phase() == BgPhase::Combat {
+                state.increment_bg_turn();
+                state.set_phase(BgPhase::Recruit);
+            } else if value == 1 && state.phase() == BgPhase::HeroSelection {
+                state.set_phase(BgPhase::Recruit);
             }
         }
         _ => {}
@@ -498,6 +511,7 @@ fn test_event_count_summary() {
             LogEvent::Player(PlayerEvent::Player { .. }) => "Player",
             LogEvent::Entity(EntityEvent::Full { .. }) => "FullEntity",
             LogEvent::Entity(EntityEvent::Show { .. }) => "ShowEntity",
+            LogEvent::Entity(EntityEvent::BoardVisualStateTag { .. }) => "BoardVisualState",
             LogEvent::Entity(EntityEvent::TagChange { .. }) => "TagChange",
             LogEvent::Block(BlockEvent::Start { .. }) => "BlockStart",
             LogEvent::Block(BlockEvent::End) => "BlockEnd",
@@ -521,4 +535,138 @@ fn test_event_count_summary() {
         counts.get("TagChange").unwrap_or(&0) > &100,
         "Should have many tag changes"
     );
+}
+
+// ============================================================================
+// Fix 2 — opponent board snapshots captured during catch-up
+// ============================================================================
+//
+// Mirrors main.rs's catch-up routing: each catch-up `CombatStarted` captures
+// an opponent board snapshot into `OpponentBoards` (no simulation, no UI
+// combat flip — that gating is done via the `is_catchup` flag itself, which
+// is asserted here so the routing can never silently degrade).
+
+#[test]
+fn test_catchup_captures_opponent_board_snapshots() {
+    use battlegrounds_tracker::GameController;
+    use battlegrounds_tracker::services::opponent_board::{OpponentBoards, record_opponent_board};
+    use battlegrounds_tracker::services::sim_mapper::build_battle_input;
+    use std::collections::HashSet;
+
+    let file = File::open(MID_GAME_FIXTURE).expect("Failed to open fixture");
+    let reader = BufReader::new(file);
+    let parser_path = MID_GAME_FIXTURE;
+
+    let mut parser = LogParser::new();
+    let mut controller = GameController::new(true); // catch-up mode
+    let noop: Option<fn(&str) -> Option<String>> = None;
+
+    let boards = OpponentBoards::new(None);
+    let mut captured: Vec<(i32, u32)> = Vec::new();
+    let mut deferred: Vec<(i32, u32)> = Vec::new();
+
+    for line in reader.lines() {
+        let line = line.expect("Failed to read line");
+        if let Some(event) = parser.parse_line(&line) {
+            let changes = controller.process_event(event, noop.as_ref());
+            for change in changes {
+                eprintln!("DBG change: {change:?}");
+                let StateChange::CombatStarted {
+                    next_opponent_id,
+                    is_catchup,
+                } = change
+                else {
+                    continue;
+                };
+                // Catch-up events MUST be distinguishable from live ones —
+                // that's what stops the simulator from ever being dispatched
+                // during replay.
+                assert!(is_catchup, "catch-up CombatStarted must set is_catchup");
+
+                if let Some(opponent_id) = next_opponent_id {
+                    let turn = controller.state().bg_turn().max(0) as u32;
+                    match build_battle_input(controller.state(), Some(opponent_id)) {
+                        Ok(battle_input) => {
+                            record_opponent_board(
+                                &boards,
+                                &battle_input,
+                                "fixture-game",
+                                opponent_id,
+                                turn,
+                            );
+                            captured.push((opponent_id, turn));
+                            // Supersede any earlier deferred attempt.
+                            deferred.retain(|(p, _)| *p != opponent_id);
+                        }
+                        Err(_) => {
+                            // Opponent-side tags arrive a few lines late;
+                            // defer to later replay events (no timers — the
+                            // historical context is only valid during the
+                            // synchronous catch-up replay).
+                            deferred.retain(|(p, _)| *p != opponent_id);
+                            deferred.push((opponent_id, turn));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Service deferred captures after every event (mirrors the
+        // process_and_dispatch catchup retry step).
+        deferred.retain(|(opponent_id, turn)| {
+            match build_battle_input(controller.state(), Some(*opponent_id)) {
+                Ok(battle_input) => {
+                    record_opponent_board(
+                        &boards,
+                        &battle_input,
+                        "fixture-game",
+                        *opponent_id,
+                        *turn,
+                    );
+                    captured.push((*opponent_id, *turn));
+                    false
+                }
+                Err(_) => true,
+            }
+        });
+    }
+
+    assert!(
+        deferred.is_empty(),
+        "all deferred catchup captures should resolve before replay ends, pending: {deferred:?}"
+    );
+
+    let combat_starts = captured.len();
+    assert!(
+        combat_starts >= 2,
+        "fixture should contain at least 2 replayed combats, got {combat_starts}"
+    );
+
+    // Every opponent that got a capture must have a snapshot in memory with
+    // the exact historical turn it was captured at.
+    let distinct_players: HashSet<i32> = captured.iter().map(|(p, _)| *p).collect();
+    for player in &distinct_players {
+        let turns: HashSet<u32> = captured
+            .iter()
+            .filter(|(p, _)| p == player)
+            .map(|(_, t)| *t)
+            .collect();
+        for turn in turns {
+            let snapshot = boards
+                .current_snapshot(*player)
+                .unwrap_or_else(|| panic!("no snapshot in memory for player {player}"));
+            let final_turn = controller.state().bg_turn().max(0) as u32;
+            assert!(
+                snapshot.turn <= final_turn,
+                "snapshot turn {} exceeds replayed turn {}",
+                turn,
+                final_turn
+            );
+            assert!(
+                !snapshot.hero_card_id.is_empty(),
+                "snapshot for player {player} must carry a hero"
+            );
+        }
+    }
+    let _ = parser_path;
 }

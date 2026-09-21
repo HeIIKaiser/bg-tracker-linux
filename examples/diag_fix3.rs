@@ -91,6 +91,7 @@ fn main() {
         for change in controller.process_event(event, Some(&noop)) {
             if let StateChange::CombatStarted {
                 next_opponent_id: Some(opp),
+                ..
             } = change
             {
                 combat = Some(opp);

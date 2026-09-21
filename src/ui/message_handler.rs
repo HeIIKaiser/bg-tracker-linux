@@ -370,8 +370,13 @@ impl UiMessageHandler {
                 }
             }
             GameCommand::RecruitStarted => {
+                // GameState flip: nothing for the odds panel — its stale-dim
+                // state must wait until the player stops watching the combat
+                // (WatchedCombatEnded, the PowerTaskList flip).
+            }
+            GameCommand::WatchedCombatEnded => {
                 if let Ok(mut vm) = self.odds_viewmodel.write() {
-                    vm.on_recruit_started();
+                    vm.on_watched_combat_ended();
                 }
             }
         }

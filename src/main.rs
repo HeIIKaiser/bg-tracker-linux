@@ -176,6 +176,41 @@ struct CombatSimWiring {
     boards: Arc<OpponentBoards>,
 }
 
+/// Outcome of a catch-up snapshot capture attempt.
+enum CatchupSnapshotOutcome {
+    /// Snapshot extractable and recorded (or no game id was set — nothing
+    /// further can be done for this attempt either way).
+    Captured,
+    /// Board not buildable from the historical state yet; the caller may
+    /// retry on later catch-up events.
+    Incomplete(String),
+}
+
+/// Capture the opponent's board snapshot for one replayed catch-up combat
+/// into `OpponentBoards`. No simulation, no UI combat flip — this is the
+/// catch-up variant of the live combat-start routing.
+fn try_catchup_snapshot(
+    state: &GameState,
+    wiring: &CombatSimWiring,
+    opponent_id: i32,
+    turn: u32,
+) -> CatchupSnapshotOutcome {
+    match build_battle_input(state, Some(opponent_id)) {
+        Ok(battle_input) => {
+            if let Some(game_id) = wiring.game_id.as_deref() {
+                record_opponent_board(&wiring.boards, &battle_input, game_id, opponent_id, turn);
+                debug!("Catchup opponent board captured vs {opponent_id} (turn {turn})");
+            } else {
+                debug!(
+                    "No game_id during catchup — opponent board for player {opponent_id} not recorded"
+                );
+            }
+            CatchupSnapshotOutcome::Captured
+        }
+        Err(e) => CatchupSnapshotOutcome::Incomplete(e.to_string()),
+    }
+}
+
 /// Run one retry attempt for a pending combat simulation.
 ///
 /// Rebuilds the battle input from the *current* game state (fresh per
@@ -1070,6 +1105,13 @@ fn process_and_dispatch(
     let hero_name_resolver =
         move |card_id: &str| -> Option<String> { card_db_ref.hero_name(card_id).map(String::from) };
 
+    // Deferred catch-up snapshot captures: opponent-side state (PLAYER_ID,
+    // hero, minions) often arrives a few log lines after the replayed phase
+    // flip. Keep an attempt pending and retry on every subsequent catch-up
+    // event until the board can be built. No timers — catch-up replay is
+    // synchronous and a timer would read the WRONG (current) board state.
+    let mut deferred_catchup_captures: Vec<(i32, u32)> = Vec::new();
+
     // Process event through controller
     let state_changes = controller.process_event(event, Some(&hero_name_resolver));
 
@@ -1122,13 +1164,47 @@ fn process_and_dispatch(
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::RecruitStarted));
             }
 
-            StateChange::CombatStarted { next_opponent_id } => {
+            StateChange::WatchedCombatEnded => {
+                let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::WatchedCombatEnded));
+            }
+
+            StateChange::CombatStarted {
+                next_opponent_id,
+                is_catchup,
+            } => {
+                // Catch-up combat: capture the opponent's board snapshot into
+                // memory (data layer) so hovering shows the board from the
+                // last replayed combat — no simulation, no UI combat flip.
+                if is_catchup {
+                    if let Some(opponent_id) = next_opponent_id {
+                        let turn = controller.state().bg_turn().max(0) as u32;
+                        match try_catchup_snapshot(
+                            controller.state(),
+                            sim_wiring,
+                            opponent_id,
+                            turn,
+                        ) {
+                            CatchupSnapshotOutcome::Captured => {
+                                // Supersede any earlier deferred attempt for
+                                // this player (later combat = fresher board).
+                                deferred_catchup_captures.retain(|(p, _)| *p != opponent_id);
+                            }
+                            CatchupSnapshotOutcome::Incomplete(e) => {
+                                debug!(
+                                    "Catchup opponent board incomplete vs {opponent_id} (turn {turn}): {e} — deferred"
+                                );
+                                deferred_catchup_captures.retain(|(p, _)| *p != opponent_id);
+                                deferred_catchup_captures.push((opponent_id, turn));
+                            }
+                        }
+                    }
+                    continue;
+                }
+
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::CombatStarted));
 
-                // Only if we have the opponent ID and we're not in catchup mode
-                if !controller.is_catchup()
-                    && let Some(opponent_id) = next_opponent_id
-                {
+                // Only if we have the opponent ID
+                if let Some(opponent_id) = next_opponent_id {
                     let turn = controller.state().bg_turn().max(0) as u32;
 
                     // Snapshot the game state for combat simulation. The
@@ -1267,6 +1343,22 @@ fn process_and_dispatch(
     // (This is handled above in the StateChange match, but kept here as comment for clarity)
     // The hero_choices capture above is now unused since we get choices from StateChange
     let _ = hero_choices; // Suppress unused warning
+
+    if controller.is_catchup() {
+        // Retry deferred catch-up snapshot captures with the fresher
+        // (historical) state — opponent-side tags arrive a few lines late.
+        // Incomplete boards stay deferred until they resolve; silent.
+        deferred_catchup_captures.retain(|(opponent_id, turn)| {
+            !matches!(
+                try_catchup_snapshot(controller.state(), sim_wiring, *opponent_id, *turn),
+                CatchupSnapshotOutcome::Captured
+            )
+        });
+    } else {
+        // Post-catch-up: stale deferred attempts would snapshot the CURRENT
+        // (wrong-turn) boards; drop them.
+        deferred_catchup_captures.clear();
+    }
 }
 
 #[cfg(test)]

@@ -103,7 +103,9 @@ async fn run(file: std::fs::File) {
 
         for change in controller.process_event(event, Some(&noop)) {
             match change {
-                StateChange::CombatStarted { next_opponent_id } => {
+                StateChange::CombatStarted {
+                    next_opponent_id, ..
+                } => {
                     let Some(opp) = next_opponent_id else {
                         continue;
                     };

@@ -62,7 +62,17 @@ pub enum StateChange {
     CombatStarted {
         /// The next opponent's player ID (for screenshot capture)
         next_opponent_id: Option<i32>,
+        /// Emitted while replaying catch-up history: main.rs captures only
+        /// the opponent-board snapshot (no simulation, no UI combat flip).
+        is_catchup: bool,
     },
+
+    /// The player stopped watching the combat: the `PowerTaskList` stream's
+    /// `BOARD_VISUAL_STATE` flipped back to the shop. Separate from
+    /// `RecruitStarted` (the GameState stream's server-side phase flip, seen
+    /// ~1.3 s after combat start) so the odds panel keeps its live styling
+    /// as long as the client still shows combat animations.
+    WatchedCombatEnded,
 
     /// Heroes are available for selection.
     HeroChoicesAvailable {
@@ -118,6 +128,11 @@ pub struct GameController {
 
     /// When the current game started (for calculating game duration).
     game_started_at: Option<Instant>,
+
+    /// Whether the odds panel's UI combat window is open: it opens at
+    /// `CombatStarted` and closes at the `PowerTaskList` stream's flip back
+    /// to the shop. GameState stays the phase authority for everything else.
+    ui_combat_open: bool,
 }
 
 /// Hearthstone `CARDTYPE` value for hero entities.
@@ -135,6 +150,7 @@ impl GameController {
             state: GameState::new(),
             is_catchup,
             game_started_at: None,
+            ui_combat_open: false,
         }
     }
 
@@ -209,7 +225,26 @@ impl GameController {
                 entity_id,
                 tag,
                 value,
-            }) => self.handle_tag_change(entity_id, tag, value, hero_name_resolver),
+            }) => {
+                if tag == GameTag::BoardVisualState {
+                    self.state
+                        .entities_mut()
+                        .get_or_create(entity_id)
+                        .set_tag(GameTag::BoardVisualState, value);
+                    return self.handle_board_visual_state(value, false);
+                }
+                self.handle_tag_change(entity_id, tag, value, hero_name_resolver)
+            }
+            LogEvent::Entity(EntityEvent::BoardVisualStateTag {
+                value,
+                power_task_list,
+            }) => {
+                self.state
+                    .entities_mut()
+                    .get_or_create(1)
+                    .set_tag(GameTag::BoardVisualState, value);
+                self.handle_board_visual_state(value, power_task_list)
+            }
 
             LogEvent::Entity(EntityEvent::Full {
                 entity_id,
@@ -331,7 +366,7 @@ impl GameController {
                 );
                 vec![]
             }
-            GameTag::BoardVisualState => self.handle_board_visual_state(value),
+            GameTag::BoardVisualState => self.handle_board_visual_state(value, false),
             GameTag::PlayerLeaderboardPlace => {
                 self.handle_leaderboard_place(entity_id, value, hero_name_resolver)
             }
@@ -403,21 +438,47 @@ impl GameController {
         }
     }
 
-    fn handle_board_visual_state(&mut self, value: i32) -> Vec<StateChange> {
+    fn handle_board_visual_state(&mut self, value: i32, power_task_list: bool) -> Vec<StateChange> {
         let mut changes = vec![];
+
+        // UI combat window close: the PowerTaskList stream flipping back to
+        // the shop means the player stopped watching the combat (client-side
+        // animation queue finished). This is the odds panel's flip-back point,
+        // independent of the GameState phase flip above.
+        if power_task_list && value == 1 && self.ui_combat_open {
+            self.ui_combat_open = false;
+            debug!(
+                "Watched combat ended (PowerTaskList flip, phase: {:?})",
+                self.state.phase()
+            );
+            changes.push(StateChange::WatchedCombatEnded);
+        }
 
         if value == 2 && self.state.phase() != BgPhase::Combat {
             // Entering combat phase
             self.state.set_phase(BgPhase::Combat);
             info!("Phase: Combat (Turn {})", self.state.bg_turn());
 
-            // Only emit in real-time mode (for screenshot capture)
+            // Open the odds panel's UI combat window (live only; catch-up
+            // replays history and must not touch panel timing).
+            if !self.is_catchup {
+                self.ui_combat_open = true;
+            }
+
+            // Only emit in real-time mode (for simulation dispatch / UI)
             if !self.is_catchup {
                 changes.push(StateChange::CombatStarted {
                     next_opponent_id: self.state.next_opponent_id(),
+                    is_catchup: false,
                 });
             } else {
-                debug!("Skipping CombatStarted during catchup");
+                // Catch-up must not run sims, but the opponent's board at
+                // each historical combat is still snapshot-worthy for the
+                // hover popup (last-seen model).
+                changes.push(StateChange::CombatStarted {
+                    next_opponent_id: self.state.next_opponent_id(),
+                    is_catchup: true,
+                });
             }
         } else if value == 1 && self.state.phase() == BgPhase::Combat {
             // Combat ended, returning to recruit = increment turn
@@ -1147,7 +1208,8 @@ mod tests {
         assert!(matches!(
             changes[0],
             StateChange::CombatStarted {
-                next_opponent_id: Some(5)
+                next_opponent_id: Some(5),
+                ..
             }
         ));
     }
@@ -1172,6 +1234,102 @@ mod tests {
         assert_eq!(changes.len(), 2);
         assert!(matches!(changes[0], StateChange::TurnAdvanced(2)));
         assert!(matches!(changes[1], StateChange::RecruitStarted));
+    }
+
+    /// The odds panel's UI combat window: opens at the live combat start and
+    /// stays open across the GameState phase flip (server resolved the fight
+    /// while the player is still watching animations), closing only at the
+    /// PowerTaskList stream's flip back to the shop.
+    #[test]
+    fn test_watched_combat_window_outlasts_state_phase_flip() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::Recruit);
+        controller.state_mut().set_bg_turn(1);
+        controller.state_mut().set_next_opponent_id(5);
+
+        // Combat start (GameState stream) opens the window.
+        let bvs = |value, ptl| {
+            LogEvent::Entity(EntityEvent::BoardVisualStateTag {
+                value,
+                power_task_list: ptl,
+            })
+        };
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(bvs(2, false), None);
+        assert!(matches!(
+            changes[0],
+            StateChange::CombatStarted {
+                next_opponent_id: Some(5),
+                is_catchup: false
+            }
+        ));
+
+        // PowerTaskList duplicate of the same "enter combat" flip: no second
+        // CombatStarted, window stays open.
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(bvs(2, true), None);
+        assert!(changes.is_empty());
+
+        // GameState flip back to shop (server resolved the fight, player is
+        // still watching): phase authority flips, window stays open.
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(bvs(1, false), None);
+        assert_eq!(controller.state().phase(), BgPhase::Recruit);
+        assert!(
+            !changes
+                .iter()
+                .any(|c| matches!(c, StateChange::WatchedCombatEnded)),
+            "GameState flip must not close the watched combat window"
+        );
+
+        // PowerTaskList flip (player stopped watching): window closes.
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(bvs(1, true), None);
+        assert_eq!(changes.len(), 1);
+        assert!(matches!(changes[0], StateChange::WatchedCombatEnded));
+
+        // Late duplicate: no second close.
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(bvs(1, true), None);
+        assert!(changes.is_empty());
+    }
+
+    /// During catch-up each CombatStarted is still emitted (main.rs captures
+    /// the opponent board snapshot from it) but tagged `is_catchup: true`.
+    #[test]
+    fn test_catchup_combat_started_is_tagged() {
+        let mut controller = GameController::new(true);
+        controller.state_mut().set_phase(BgPhase::Recruit);
+        controller.state_mut().set_bg_turn(12);
+        controller.state_mut().set_next_opponent_id(7);
+
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::BoardVisualStateTag {
+                value: 2,
+                power_task_list: false,
+            }),
+            None,
+        );
+
+        assert_eq!(controller.state().phase(), BgPhase::Combat);
+        assert_eq!(changes.len(), 1);
+        assert!(matches!(
+            changes[0],
+            StateChange::CombatStarted {
+                next_opponent_id: Some(7),
+                is_catchup: true
+            }
+        ));
+
+        // Catch-up must not open the UI combat window: the PowerTaskList
+        // flip does not emit WatchedCombatEnded while replaying history.
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::BoardVisualStateTag {
+                value: 1,
+                power_task_list: true,
+            }),
+            None,
+        );
+        assert!(
+            !changes
+                .iter()
+                .any(|c| matches!(c, StateChange::WatchedCombatEnded))
+        );
     }
 
     #[test]
