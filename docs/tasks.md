@@ -26,6 +26,44 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (ACC2 — mid-combat odds re-simulation, Sep 22 2026)
+
+Goal: close the last structural accuracy gap — odds were a static pre-combat
+snapshot while the watched fight's in-combat scaling (deaths, token ticks,
+trinket effects) changed the actual outcome odds.
+
+Changes:
+- `src/controller.rs`: debounced rerun scheduler inside the watched-combat
+  window (CombatStarted → WatchedCombatEnded): `Damage`/`Atk`/`Health`/`Zone`
+  tag changes on a combat participant's board minions/attached enchantments
+  (never hero/player entities) pass a 2 s debounce (clock starts at combat
+  start so the opening flood can't fire instantly) + 4-per-combat cap +
+  mid_combat_reruns feature switch, → new `StateChange::OddsRerun`.
+- `src/main.rs`: `OddsRerun` arm rebuilds `build_battle_input` from the
+  CURRENT state (same dispatch gates), dispatches with a NEW generation and
+  a stale-guard (only the newest odds dispatch may deliver `Computed`, so
+  overlapping ids can't mix in the panel); results update the numbers in
+  place; rerun inputs are deliberately NOT recorded into `OpponentBoards`
+  (combat-start "last seen board" semantics preserved); app config switch
+  `mid_combat_reruns` (default ON) gates both controller+dispatcher.
+- `src/services/sim_mapper.rs`: dead minions (mapped health ≤ 0 incl.
+  enchant merge) are excluded from boards generally — no-op at combat start,
+  required for every mid-combat rebuild where dead minions linger in
+  ZONE_PLAY.
+- `src/services/simulator.rs`: test for stale-id result ignoring.
+- `src/data/config.rs`: `mid_combat_reruns` (default ON, forward-compatible).
+- `examples/diag_acc2.rs`: replay harness emulating the rerun cadence and
+  comparing baseline vs final-rerun predictions against actual outcomes.
+
+**Measured (real session logs):** baseline 1/16 → 14/16 predicted-vs-actual;
+the W≈100%-but-lost class: 8 misses closed by reruns in one session alone.
+Details in docs/tech-debt.md ACC2 section.
+
+Tests: 14 new (controller scheduler: debounce/cap/window/switch/scope;
+simulator stale-id; mapper dead-minion; config switch; main.rs generation
+stale-guard + in-place viewmodel updates). `cargo test --all-targets` green
+(24 test crates, 0 failed), clippy clean.
+
 ### Recent Changes (ACC1 — trinkets + globalInfo mapped into sim inputs, Sep 22 2026)
 
 Goal: close the dominant sim-input gap — start-of-combat trinket effects

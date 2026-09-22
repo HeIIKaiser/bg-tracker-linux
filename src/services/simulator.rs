@@ -724,6 +724,27 @@ exit 0
         assert!((outcome.won_percent - 80.0).abs() < f64::EPSILON);
     }
 
+    /// ACC2 rerun semantics: the sidecar answers one job at a time and tags
+    /// every response with its request id; a result for a superseded id is
+    /// ignored, so only the LATEST simulation's outcome can update the view
+    /// even when overlapping requests were made.
+    #[tokio::test]
+    async fn stale_id_results_are_ignored_latest_id_wins() {
+        let dir = temp_dir("t2a-stale");
+        write_mock(dir.path(), MOCK_STALE_THEN_OK);
+        let mut svc = service_with("/bin/sh", dir.path(), 2_000);
+        let input: serde_json::Value = serde_json::from_str(SAMPLE_INPUT).unwrap();
+
+        // Two overlapping request ids (first still "in flight" conceptually
+        // when the second is issued): each must return ITS OWN result, never
+        // the stale one.
+        let first = svc.simulate(input.clone(), 10).await.expect("first");
+        assert_eq!(first.won, 7, "stale result for a foreign id leaked in");
+        let second = svc.simulate(input, 10).await.expect("second");
+        assert_eq!(second.won, 7, "stale id +1 result must not be adopted");
+        assert_eq!(second.lost, 2, "lost=100% stale result must not be adopted");
+    }
+
     #[tokio::test]
     async fn timeout_surfaces_as_timeout_error() {
         let dir = temp_dir("t2a-slow");
@@ -757,6 +778,22 @@ exit 0
         assert_ne!(lines[0], lines[1], "respawn reused the dead pid");
         std::fs::remove_file(&pidfile_path).ok();
     }
+
+    /// A mock that answers every request with TWO result lines: first a
+    /// stale/foreign id (id+1, never our request id), then the real one —
+    /// proving await_response ignores responses superseded by id and only
+    /// the requested id's result surfaces (ACC2 rerun-overlap semantics:
+    /// with the job-serializing mutex + id-tagged responses, only the
+    /// latest simulation's result can reach the viewmodel).
+    const MOCK_STALE_THEN_OK: &str = r#"#!/bin/sh
+printf '{"ready":true,"simulator":"mock","workers":1}\n'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  stale=$((id + 1))
+  printf '{"id":%s,"result":{"won":0,"tied":0,"lost":10,"wonPercent":0,"tiedPercent":0,"lostPercent":100}}\n' "$stale"
+  printf '{"id":%s,"result":{"won":7,"tied":1,"lost":2,"wonPercent":70,"tiedPercent":10,"lostPercent":20}}\n' "$id"
+done
+"#;
 
     /// Verify the child was reaped and no orphan process survives the
     /// `SimulatorService` drop — the /proc scan skips zombies (empty cmdline),

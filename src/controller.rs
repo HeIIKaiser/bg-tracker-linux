@@ -19,11 +19,11 @@
 //! - **Focused**: Single responsibility for game state management
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 
-use crate::core::entity::EntityId;
+use crate::core::entity::{Entity, EntityId};
 use crate::core::game_state::{BgPhase, BgPlayer, GameState};
 use crate::core::game_tag::GameTag;
 use crate::services::log_parser::{
@@ -73,6 +73,19 @@ pub enum StateChange {
     /// ~1.3 s after combat start) so the odds panel keeps its live styling
     /// as long as the client still shows combat animations.
     WatchedCombatEnded,
+
+    /// A mid-combat board-affecting tag change passed the rerun gate
+    /// (watched-combat window open, debounced, under cap, feature enabled).
+    /// The dispatcher rebuilds the sim input from the CURRENT state and
+    /// dispatches it as a NEW sidecar job; the odds panel updates in place
+    /// and ignores superseded results.
+    OddsRerun {
+        /// Player number of the next opponent (rerun dispatch uses it to
+        /// rebuild the battle input).
+        opponent_id: i32,
+        /// Battlegrounds turn the combat belongs to.
+        turn: u32,
+    },
 
     /// Heroes are available for selection.
     HeroChoicesAvailable {
@@ -138,10 +151,31 @@ pub struct GameController {
     /// `GameState.DebugPrintGame()` announcements. Used to resolve the
     /// battle-tag-named `TAG_CHANGE` lines that carry player-entity counters.
     battle_tags: std::collections::HashMap<String, i32>,
+
+    /// Feature switch for mid-combat odds re-simulation (ACC2). Default ON;
+    /// set from the app config ("easy to disable" requirement).
+    mid_combat_reruns: bool,
+    /// When the watched combat window opened (non-catchup combat start).
+    /// `None` outside a watched combat — the sole rerun-window gate.
+    combat_started_at: Option<Instant>,
+    /// When the last rerun trigger fired in the current combat (debounce
+    /// clock; never `None` while `combat_started_at` is set).
+    last_rerun_at: Option<Instant>,
+    /// Rerun triggers already emitted in the current combat (hard cap).
+    reruns_this_combat: u32,
 }
 
 /// Hearthstone `CARDTYPE` value for hero entities.
 const CARDTYPE_HERO: i32 = 3;
+
+/// No more than one mid-combat re-simulation in this window (debounce).
+/// A re-sim runs ≈0.5–0.8 s wall on the sidecar; 2 s batches the combat
+/// during its bursty tag streams while leaving ~4 s of headroom for four
+/// reruns inside a typical watched fight.
+const MIN_RERUN_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Hard cap of mid-combat re-simulations per watched combat.
+const MAX_RERUNS_PER_COMBAT: u32 = 4;
 
 impl GameController {
     /// Creates a new game controller.
@@ -157,7 +191,17 @@ impl GameController {
             game_started_at: None,
             ui_combat_open: false,
             battle_tags: std::collections::HashMap::new(),
+            mid_combat_reruns: true,
+            combat_started_at: None,
+            last_rerun_at: None,
+            reruns_this_combat: 0,
         }
+    }
+
+    /// Enable/disable mid-combat odds re-simulation (ACC2 config switch).
+    /// Disabling mid-combat does not affect the once-per-combat start sim.
+    pub fn set_mid_combat_reruns(&mut self, enabled: bool) {
+        self.mid_combat_reruns = enabled;
     }
 
     /// Returns an immutable reference to the game state.
@@ -367,7 +411,7 @@ impl GameController {
         }
 
         // Handle specific tags
-        let changes = match &tag {
+        let mut changes = match &tag {
             GameTag::Turn => self.handle_turn_tag(value),
             GameTag::Step => self.handle_step_tag(value),
             GameTag::CurrentPlayer => {
@@ -393,11 +437,124 @@ impl GameController {
             _ => vec![],
         };
 
+        // ACC2: a meaningful board-affecting tag change inside the watched
+        // combat window may schedule a debounced mid-combat re-simulation.
+        // Checked BEFORE the tag is consumed by set_tag (the trigger inspects
+        // the tag KIND, not its value) — avoids a clone on every tag change.
+        let mut rerun = self.consider_rerun_trigger(entity_id, &tag);
+        changes.append(&mut rerun);
+
         // Update entity tag (after handlers, which mutably borrow self.state)
         let entity = self.state.entities_mut().get_or_create(entity_id);
         entity.set_tag(tag, value);
 
         changes
+    }
+
+    /// Evaluate a just-applied tag change as a potential mid-combat rerun
+    /// trigger (ACC2).
+    ///
+    /// All gates must pass:
+    /// - mid-combat reruns enabled (config switch)
+    /// - inside the watched-combat window (`combat_started_at` set) — and
+    ///   NOT during catch-up (catch-up never sets the window)
+    /// - the tag plausibly affects the fight: damage/attack/health changes
+    ///   or a summon/despawn (ZONE) on either side's board, plus stat-
+    ///   carrying enchantment updates on those same tags
+    /// - the entity is a minion or enchantment controlled by a combat
+    ///   participant, not a hero/player entity
+    /// - debounce: >= 2 s since combat start AND since the last trigger
+    /// - hard cap: < 4 triggers in this combat
+    fn consider_rerun_trigger(&mut self, entity_id: EntityId, tag: &GameTag) -> Vec<StateChange> {
+        // Trivial gates first (cheap, none allocate).
+        if !self.mid_combat_reruns || self.combat_started_at.is_none() {
+            return vec![];
+        }
+        if !matches!(
+            tag,
+            GameTag::Damage | GameTag::Atk | GameTag::Health | GameTag::Zone
+        ) {
+            return vec![];
+        }
+        let now = Instant::now();
+        if now.duration_since(self.combat_started_at.expect("checked set")) < MIN_RERUN_INTERVAL {
+            return vec![];
+        }
+        if self
+            .last_rerun_at
+            .is_some_and(|last| now.duration_since(last) < MIN_RERUN_INTERVAL)
+        {
+            return vec![];
+        }
+        if self.reruns_this_combat >= MAX_RERUNS_PER_COMBAT {
+            return vec![];
+        }
+        if !self.is_combat_entity(entity_id) {
+            debug!(
+                "Rerun trigger suppressed: entity {} is not a combat-side minion/enchantment",
+                entity_id
+            );
+            return vec![];
+        }
+
+        self.last_rerun_at = Some(now);
+        self.reruns_this_combat += 1;
+        let opponent_id = self.state.next_opponent_id().unwrap_or(0);
+        let turn = u32::try_from(self.state.bg_turn()).unwrap_or(0);
+        info!(
+            "Odds rerun trigger {} (tag {tag:?} on entity {entity_id}, turn {turn})",
+            self.reruns_this_combat
+        );
+        vec![StateChange::OddsRerun { opponent_id, turn }]
+    }
+
+    /// Whether `entity_id` is a board minion or attached enchantment in the
+    /// watched combat's participant scope (either side's controller), and
+    /// not a hero or player entity (hero damage alone does not re-model an
+    /// already-stats-fixed fight).
+    fn is_combat_entity(&self, entity_id: EntityId) -> bool {
+        let Some(entity) = self.state.entities().get(entity_id) else {
+            return false;
+        };
+        let Some(controller) = entity.controller() else {
+            return false;
+        };
+        // Board-affecting kinds only: minions (4) and enchantments (6).
+        let card_type = entity.get_tag(GameTag::CardId);
+        if !matches!(card_type, Some(4) | Some(6)) {
+            return false;
+        }
+        // Hero/player entities of either combat participant never trigger a
+        // rerun (hero damage cannot re-model the already-resolved fight).
+        let local_controller = self.state.local_player().map(|p| p.entity_id).unwrap_or(0);
+        let mut reserved: Vec<i32> = Vec::new();
+        if let Some(p) = self.state.local_player() {
+            reserved.push(p.entity_id);
+            if let Some(h) = p.hero_entity_id {
+                reserved.push(h);
+            }
+        }
+        let Some(opponent_id) = self.state.next_opponent_id() else {
+            return false;
+        };
+        let Some(opp) = self.state.player_by_number(opponent_id) else {
+            return false;
+        };
+        reserved.push(opp.entity_id);
+        if let Some(h) = opp.hero_entity_id {
+            reserved.push(h);
+        }
+        let opp_controller = opp
+            .hero_entity_id
+            .and_then(|id| self.state.entities().get(id))
+            .and_then(Entity::controller);
+        // The entity must belong to one of the two participants: the local
+        // controller, or the controller of the opponent's board (resolved
+        // via the opponent's hero entity).
+        if controller != local_controller && Some(controller) != opp_controller {
+            return false;
+        }
+        !reserved.contains(&entity_id)
     }
 
     /// Resolve a battle-tag-named `TAG_CHANGE` (e.g.
@@ -492,6 +649,11 @@ impl GameController {
         // independent of the GameState phase flip above.
         if power_task_list && value == 1 && self.ui_combat_open {
             self.ui_combat_open = false;
+            // The rerun window is exactly the watched-combat window: no more
+            // triggers once the player is back watching the shop.
+            self.combat_started_at = None;
+            self.last_rerun_at = None;
+            self.reruns_this_combat = 0;
             debug!(
                 "Watched combat ended (PowerTaskList flip, phase: {:?})",
                 self.state.phase()
@@ -508,6 +670,12 @@ impl GameController {
             // replays history and must not touch panel timing).
             if !self.is_catchup {
                 self.ui_combat_open = true;
+                // Arm the mid-combat rerun scheduler (debounce clock starts
+                // at combat start so the opening tag flood cannot fire an
+                // immediate rerun on top of the combat-start sim).
+                self.combat_started_at = Some(Instant::now());
+                self.last_rerun_at = None;
+                self.reruns_this_combat = 0;
             }
 
             // Only emit in real-time mode (for simulation dispatch / UI)
@@ -2019,6 +2187,251 @@ mod tests {
             entity.get_tag(GameTag::from_name("ANOTHER_FUTURE_TAG")),
             Some(9)
         );
+    }
+
+    // =====================================================================
+    // ACC2: mid-combat rerun scheduler (watched window, debounce, cap,
+    // combat-entity scope, config switch).
+    // =====================================================================
+
+    /// Live combat window with players/heroes/boards resolved — the smallest
+    /// state in which a rerun trigger can fire.
+    fn combat_window_controller() -> GameController {
+        let mut controller = GameController::new(false);
+        let state = controller.state_mut();
+        state.set_battlegrounds(true);
+        state.set_phase(BgPhase::Recruit);
+        state.set_bg_turn(3);
+        state.set_next_opponent_id(5);
+        state.add_player(BgPlayer {
+            entity_id: 2,
+            player_number: 1,
+            is_local: true,
+            hero_entity_id: Some(10),
+            hero_card_id: Some("TB_BaconShop_HERO_11".into()),
+            name: "Local".into(),
+            ..Default::default()
+        });
+        state.add_player(BgPlayer {
+            entity_id: 3,
+            player_number: 5,
+            is_local: false,
+            hero_entity_id: Some(20),
+            hero_card_id: Some("TB_BaconShop_HERO_22".into()),
+            name: "Opponent".into(),
+            ..Default::default()
+        });
+        let entities = state.entities_mut();
+        for (id, controller_id) in [(10, 2), (20, 3)] {
+            let hero = entities.get_or_create(id);
+            hero.set_card_id("HERO_CARD");
+            hero.set_tag(GameTag::Zone, 1);
+            hero.set_tag(GameTag::Controller, controller_id);
+            hero.set_tag(GameTag::CardId, 3); // HERO
+        }
+        for (id, controller_id, pos) in [(100, 2, 1), (101, 2, 2), (200, 3, 1)] {
+            let minion = entities.get_or_create(id);
+            minion.set_card_id("BG_MINION");
+            minion.set_tag(GameTag::CardId, 4); // MINION
+            minion.set_tag(GameTag::Zone, 1);
+            minion.set_tag(GameTag::ZonePosition, pos);
+            minion.set_tag(GameTag::Controller, controller_id);
+            minion.set_tag(GameTag::Atk, 3);
+            minion.set_tag(GameTag::Health, 5);
+        }
+        // Open the watched combat window exactly as the live phase machine
+        // does (GameState stream, non-catchup).
+        let combat_start = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::TagChange {
+                entity_id: 1,
+                tag: GameTag::BoardVisualState,
+                value: 2,
+            }),
+            None,
+        );
+        assert!(matches!(
+            combat_start[0],
+            StateChange::CombatStarted {
+                next_opponent_id: Some(5),
+                is_catchup: false,
+            }
+        ));
+        controller
+    }
+
+    fn damage_event(entity_id: i32) -> LogEvent {
+        LogEvent::Entity(EntityEvent::TagChange {
+            entity_id,
+            tag: GameTag::Damage,
+            value: 2,
+        })
+    }
+
+    fn rerun_count(changes: &[StateChange]) -> usize {
+        changes
+            .iter()
+            .filter(|c| matches!(c, StateChange::OddsRerun { .. }))
+            .count()
+    }
+
+    /// Shift the debounce clocks into the past so triggers can fire in
+    /// tests without real sleeps (fields are same-module private).
+    fn age_debounce_clocks(controller: &mut GameController) {
+        controller.combat_started_at =
+            Some(Instant::now() - MIN_RERUN_INTERVAL - Duration::from_millis(100));
+        controller.last_rerun_at = None;
+    }
+
+    #[test]
+    fn rerun_fires_after_debounce_on_board_damage() {
+        let mut controller = combat_window_controller();
+        age_debounce_clocks(&mut controller);
+
+        let changes =
+            controller.process_event::<fn(&str) -> Option<String>>(damage_event(100), None);
+        assert_eq!(rerun_count(&changes), 1, "a debounced trigger must fire");
+        assert!(matches!(
+            changes.last(),
+            Some(StateChange::OddsRerun { opponent_id: 5, .. })
+        ));
+    }
+
+    #[test]
+    fn rerun_debounces_rapid_tag_stream() {
+        let mut controller = combat_window_controller();
+        age_debounce_clocks(&mut controller);
+
+        // First change fires; a second one 0 ms later must be swallowed.
+        controller.process_event::<fn(&str) -> Option<String>>(damage_event(100), None);
+        let second =
+            controller.process_event::<fn(&str) -> Option<String>>(damage_event(200), None);
+        assert_eq!(
+            rerun_count(&second),
+            0,
+            "no rerun within the debounce interval"
+        );
+
+        // After the debounce elapses the NEXT meaningful change fires.
+        controller.last_rerun_at =
+            Some(Instant::now() - MIN_RERUN_INTERVAL - Duration::from_millis(1));
+        let third = controller.process_event::<fn(&str) -> Option<String>>(damage_event(200), None);
+        assert_eq!(rerun_count(&third), 1);
+    }
+
+    #[test]
+    fn rerun_cap_is_four_per_combat() {
+        let mut controller = combat_window_controller();
+        let mut fired = 0;
+        for _ in 0..8 {
+            age_debounce_clocks(&mut controller);
+            let changes =
+                controller.process_event::<fn(&str) -> Option<String>>(damage_event(100), None);
+            fired += rerun_count(&changes);
+        }
+        assert_eq!(fired, 4, "hard cap: no more than 4 reruns per combat");
+    }
+
+    #[test]
+    fn rerun_disabled_via_config_switch() {
+        let mut controller = combat_window_controller();
+        controller.set_mid_combat_reruns(false);
+        age_debounce_clocks(&mut controller);
+
+        let changes =
+            controller.process_event::<fn(&str) -> Option<String>>(damage_event(100), None);
+        assert_eq!(
+            rerun_count(&changes),
+            0,
+            "config OFF suppresses all rerun triggers"
+        );
+    }
+
+    #[test]
+    fn reruns_stop_when_the_watched_window_closes() {
+        let mut controller = combat_window_controller();
+        age_debounce_clocks(&mut controller);
+        controller.process_event::<fn(&str) -> Option<String>>(damage_event(100), None);
+
+        // Player stops watching (PowerTaskList flip): window closes.
+        controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::BoardVisualStateTag {
+                value: 1,
+                power_task_list: true,
+            }),
+            None,
+        );
+
+        let changes =
+            controller.process_event::<fn(&str) -> Option<String>>(damage_event(200), None);
+        assert_eq!(rerun_count(&changes), 0, "no reruns after the window");
+    }
+
+    #[test]
+    fn reruns_continue_through_the_state_phase_flip_into_recruit() {
+        let mut controller = combat_window_controller();
+        age_debounce_clocks(&mut controller);
+
+        // GameState stream flips back to the shop ~1.3 s into combat —
+        // the player is STILL watching, so reruns must keep firing.
+        controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::TagChange {
+                entity_id: 1,
+                tag: GameTag::BoardVisualState,
+                value: 1,
+            }),
+            None,
+        );
+        let changes =
+            controller.process_event::<fn(&str) -> Option<String>>(damage_event(200), None);
+        assert_eq!(
+            rerun_count(&changes),
+            1,
+            "watched window governs, not the GameState phase"
+        );
+    }
+
+    #[test]
+    fn hero_and_player_entities_never_trigger_reruns() {
+        let mut controller = combat_window_controller();
+        age_debounce_clocks(&mut controller);
+
+        // Hero damage (entity 10 = local hero) must not re-model the fight.
+        let changes =
+            controller.process_event::<fn(&str) -> Option<String>>(damage_event(10), None);
+        assert_eq!(rerun_count(&changes), 0);
+        // Player entity damage likewise.
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(damage_event(2), None);
+        assert_eq!(
+            rerun_count(&changes),
+            0,
+            "player entity is not a combat entity"
+        );
+    }
+
+    #[test]
+    fn non_stat_tags_do_not_trigger() {
+        let mut controller = combat_window_controller();
+        age_debounce_clocks(&mut controller);
+
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::TagChange {
+                entity_id: 100,
+                tag: GameTag::Taunt,
+                value: 0,
+            }),
+            None,
+        );
+        assert_eq!(rerun_count(&changes), 0, "TAUNT is not a rerun trigger tag");
+    }
+
+    #[test]
+    fn rerun_debounce_starts_at_combat_start_not_before_it() {
+        let mut controller = combat_window_controller();
+        // combat_started_at is fresh (right now): the tag flood right at
+        // combat start must NOT fire an immediate rerun.
+        let changes =
+            controller.process_event::<fn(&str) -> Option<String>>(damage_event(100), None);
+        assert_eq!(rerun_count(&changes), 0, "debounce starts at combat start");
     }
 
     /// Power.log addresses player entities in TAG_CHANGE lines by battle tag

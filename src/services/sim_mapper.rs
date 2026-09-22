@@ -332,6 +332,17 @@ fn minion_value(entity: &Entity, enchant: EnchantContribution) -> Option<serde_j
     }))
 }
 
+/// The minion's mapped effective health: base HEALTH + attached-enchantment
+/// health contribution − DAMAGE, floored at 0 (same formula as
+/// [`minion_value`]). Deliberately shares the formula so "dead" here means
+/// exactly "would be mapped as 0 health for the simulator".
+fn mapped_health(entity: &Entity, state: &GameState) -> i32 {
+    let ench = enchant_contribution(state, entity.id());
+    (entity.get_tag(GameTag::Health).unwrap_or(0) + ench.health
+        - entity.get_tag(GameTag::Damage).unwrap_or(0))
+    .max(0)
+}
+
 /// Is this entity a board minion of the given player's controller id
 /// (excluding the hero entity itself)?
 fn is_board_minion(entity: &&Entity, controller: i32, hero_entity_id: EntityId) -> bool {
@@ -380,6 +391,10 @@ fn board_info(
         .find(|e| {
             is_board_minion(&e, controller, hero_entity_id) && e.get_tag(GameTag::Health).is_some()
         })
+        // Dead minions must not reach the simulator: at combat start this is
+        // a no-op (nothing is damaged yet); mid-combat (rerun path) dead
+        // minions linger in ZONE_PLAY for a while with DAMAGE >= HEALTH.
+        .filter(|e| mapped_health(e, state) > 0)
         .map(|e| (e.get_tag(GameTag::ZonePosition).unwrap_or(i32::MAX), e))
         .collect();
     minions.sort_by_key(|(pos, _)| *pos);
@@ -741,6 +756,59 @@ mod tests {
             matches!(err, SimMapperError::HeroIncomplete { side: "local", .. }),
             "unexpected: {err:?}"
         );
+    }
+
+    // ---- mid-combat rerun validity (ACC2) --------------------------------
+
+    /// Mid-combat state: dead minions still linger in ZONE PLAY with
+    /// DAMAGE >= HEALTH until their graveyard scrub. They must be excluded
+    /// from mapped boards — at combat start this is a no-op.
+    #[test]
+    fn dead_minions_are_excluded_from_boards() {
+        let mut state = fixture();
+        let entities = state.entities_mut();
+        // Local minion 101: 5 damage on 3 health -> dead, but still PLAY.
+        entities
+            .get_mut(101)
+            .expect("minion 101")
+            .set_tag(GameTag::Damage, 5);
+        // Also prove the merged-health path: minion 200 would only be dead
+        // after the enchant merge is included in the health computation.
+        state
+            .entities_mut()
+            .get_mut(200)
+            .expect("minion 200")
+            .set_tag(GameTag::Damage, 7); // 7 health - 7 damage = 0
+
+        let input = build_battle_input(&state, Some(5)).expect("mapper must succeed");
+        let local = input["playerBoard"]["board"].as_array().unwrap();
+        assert_eq!(
+            local.len(),
+            1,
+            "dead local minion excluded from the rerun board"
+        );
+        assert_eq!(local[0]["cardId"], "BG_MINION_A");
+        let opp = input["opponentBoard"]["board"].as_array().unwrap();
+        assert!(opp.is_empty(), "0-health opponent minion excluded");
+
+        // An all-dead state is not dispatch-ready (reruns are gated).
+        assert!(!is_dispatch_ready(&input));
+    }
+
+    #[test]
+    fn badly_damaged_but_alive_minions_stay_on_the_board() {
+        let mut state = fixture();
+        // Local minion 101: 3 health, 2 damage -> 1 health left, still alive.
+        state
+            .entities_mut()
+            .get_mut(101)
+            .expect("minion 101")
+            .set_tag(GameTag::Damage, 2);
+
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        let local = input["playerBoard"]["board"].as_array().unwrap();
+        assert_eq!(local.len(), 2);
+        assert_eq!(local[1]["health"], 1);
     }
 
     // ---- real-sidecar end-to-end ----------------------------------------

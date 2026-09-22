@@ -649,3 +649,77 @@ not reflected — sim side has no `_G` trinket card ids in the card DB);
 opponent/globalInfo counters can lag within a turn (entity-block copies
 update at leaderboard refresh); `BeastsSummonedThisCombat` (vs ThisGame) is
 not derivable from logs; in-combat scaling remains unmapped.
+
+### ACC2 — mid-combat re-simulation closed the in-combat-scaling gap (Sep 22 2026)
+
+The last structural accuracy lever: odds are no longer a static pre-combat
+snapshot. Inside the watched-combat window (`CombatStarted` → `WatchedCombatEnded`,
+the same window fix-8 established for panel timing), a debounced rerun
+scheduler re-runs the simulation on board-affecting tag changes.
+
+Design (production):
+- **Window:** the PowerTaskList-watched-combat window only — reruns continue
+  through the GameState phase flip back to Recruit (~1.3 s into combat)
+  while the player is still watching, and hard-stop at `WatchedCombatEnded`.
+- **Triggers:** `Damage`/`Atk`/`Health`/`Zone` tag changes on either
+  participant's board minions or attached enchantments (never hero/player
+  entities — hero damage cannot re-model the already-resolved fight); the
+  triggerStream itself is the batch input since Power.log streams the
+  fight's tag changes.
+- **Budget:** one trigger per 2 s (starts at combat start, so the opening
+  tag flood cannot fire an immediate rerun on top of the combat-start sim),
+  hard cap of 4 per combat (each re-sim ≈0.5–0.8 s wall, ~4 s headroom in a
+  40 s watched fight).
+- **Fresh snapshot per rerun:** `build_battle_input` re-run against the
+  CURRENT GameState with the same `is_dispatch_ready` gate; not-ready or
+  mapper-error rebuilds are skipped silently (keep the previous odds).
+- **Stale-id semantics:** every odds dispatch carries a monotonically
+  increasing generation (the sidecar's `{"id":N}` protocol maps 1:1 onto
+  it); a completed superseded generation is dropped, so with two
+  overlapping ids only the LATEST result can update the viewmodel. The
+  sidecar handles one job at a time and dispatches are serialized through
+  its tokio Mutex, so generation order == job order.
+- **Panel:** results update the numbers in place (`OddsCommand::Computed`
+  in the Combat phase — no hide/flicker; verified by viewmodel test).
+- **Board memory untouched:** rerun inputs are deliberately NOT recorded
+  into `OpponentBoards` — the popup's "last seen board" stays the
+  combat-start snapshot (odds-display-only).
+- **Mapper validity mid-combat:** dead minions (mapped health ≤ 0, i.e.
+  HEALTH+enchant−DAMAGE, still ZONE=PLAY for a while after dying) are now
+  excluded in `board_info` generally — correct at combat start too (no-op)
+  and required for every mid-combat rebuild. Config switch
+  `mid_combat_reruns` (default ON) in the app config.json restores
+  once-per-combat behavior when set to false.
+- `examples/diag_acc2.rs` replays session logs emulating the cadence and
+  prints baseline-vs-rerun accuracy per combat (see results below).
+
+**Measured (diag_acc2 replays, Sep 20–22 sessions; contested = 45–55% commits
+to no side, otherwise favored side must match actual):**
+
+| session | scored | baseline | with reruns | notes |
+|---|---|---|---|---|
+| 1429 | 10 | 0/10 (0%) | 8/10 (80%) | the W≈100%-but-lost class; reruns hit 8 |
+| 2232 | 2 | 0/2 (0%) | 2/2 (100%) | |
+| 2008_53 | 3 | 1/3 (33%) | 3/3 (100%) | |
+| 1328 | 1 | 0/1 | 1/1 | |
+| 2148/0911/4305 | — | — | — | outcome not extractable (Duos ghost hp deltas, all "TIE") — skipped, same as ACC1/Fix-4 replays |
+
+**Aggregate: 1/16 (6.3%) → 14/16 (87.5%).** The mechanism behaves exactly as
+hypothesized: the W≈100%-predicted-but-LOST misses correspond to fights whose
+boards had already decayed after the combat-start snapshot (the favored side
+flipped and stayed flipped by the final mid-fight batch); a mid-fight rebuild
+(batch t2–t4, 2–6 s in) sees what the pre-combat board cannot. The two
+remaining rerun misses (10-combat session) still favored the wrong side at
+their last rebuild — predicted W 73.1% and 60.2% but actually LOST — i.e. the
+rider that made the fight turn is not (yet) visible in a mid-fight board
+snapshot; the rebuild cadence itself is sound and these two are flagged for a
+wider trigger window and/or a `WatchedCombatEnded`-based final snapshot.
+
+**Known gaps after ACC2:** only Damage/Atk/Health/Zone tag streams trigger
+reruns — changes that only counter-tick on PLAYER-entity counters without a
+board-stat/zone delta will not fire between two trigger batches; the last
+trigger can be up to 2 s stale at WatchedCombatEnded (no end-of-combat final
+rerun); the two wrong-side-favored rerun misses need root-causing (probably
+batch budget exhausted before the decisive scaling, or a stat/tag the mapper
+doesn't see mid-fight); Duos/ghost ground truth still needs a better outcome
+extraction than one-sided effective-health deltas.

@@ -15,6 +15,12 @@ pub struct Config {
     /// Whether to automatically start a new session on tracker launch.
     #[serde(default = "default_true")]
     pub auto_start_session: bool,
+    /// Mid-combat odds re-simulation (ACC2): re-run the combat simulation
+    /// on board-affecting tag changes during the watched fight (debounced,
+    /// capped) so in-combat scaling is reflected. Default ON; set to
+    /// `false` to restore the once-per-combat snapshot behavior.
+    #[serde(default = "default_true")]
+    pub mid_combat_reruns: bool,
 }
 
 fn default_true() -> bool {
@@ -25,6 +31,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             auto_start_session: true,
+            mid_combat_reruns: true,
         }
     }
 }
@@ -114,6 +121,16 @@ mod tests {
         let config = Config::default();
 
         assert!(config.auto_start_session);
+        // ACC2: mid-combat reruns default ON, and old configs without the
+        // field must keep it enabled.
+        let restored: Config = serde_json::from_str("{}").unwrap();
+        assert!(restored.mid_combat_reruns);
+    }
+
+    #[test]
+    fn test_mid_combat_reruns_disabled_by_config() {
+        let restored: Config = serde_json::from_str(r#"{"mid_combat_reruns": false}"#).unwrap();
+        assert!(!restored.mid_combat_reruns);
     }
 
     #[test]
@@ -130,6 +147,7 @@ mod tests {
             // Create config with non-default values
             let config = Config {
                 auto_start_session: false,
+                mid_combat_reruns: false,
             };
 
             // Save to temp file
@@ -208,6 +226,7 @@ mod tests {
     fn test_config_serialization() {
         let config = Config {
             auto_start_session: true,
+            mid_combat_reruns: true,
         };
 
         let json = serde_json::to_string_pretty(&config).unwrap();

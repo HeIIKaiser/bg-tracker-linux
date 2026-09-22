@@ -17,6 +17,8 @@ use anyhow::Result;
 use gtk4::glib;
 use gtk4::prelude::*;
 use tracing::{debug, info, warn};
+
+use std::sync::atomic::{AtomicU64, Ordering};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -68,6 +70,8 @@ async fn run_simulation_task(
     input: serde_json::Value,
     opponent_name: String,
     ui_tx: async_channel::Sender<UiMessage>,
+    generation: u64,
+    latest_odds_generation: Arc<AtomicU64>,
 ) {
     let outcome = {
         let mut sidecar = simulator.lock().await;
@@ -75,6 +79,12 @@ async fn run_simulation_task(
     };
     match outcome {
         Ok(o) => {
+            if !odds_result_is_current(generation, &latest_odds_generation) {
+                // Superseded id: a newer snapshot was dispatched after this
+                // one; only the latest result may update the viewmodel.
+                debug!("Odds result generation {generation} superseded — not showing");
+                return;
+            }
             info!(
                 "Combat odds vs {}: W {:.1}% / T {:.1}% / L {:.1}% ({} sims)",
                 opponent_name, o.won_percent, o.tied_percent, o.lost_percent, DEFAULT_SIMS
@@ -104,6 +114,15 @@ async fn run_simulation_task(
             }
         }
     }
+}
+
+/// Should this completed simulation still deliver its result to the
+/// viewmodel? Only the NEWEST dispatch (highest generation) may: a later
+/// dispatch always carries a fresher snapshot, so a superseded result is
+/// dropped instead of overwriting newer odds (ACC2 stale-id guard).
+#[must_use]
+fn odds_result_is_current(generation: u64, latest: &AtomicU64) -> bool {
+    latest.load(Ordering::SeqCst) == generation
 }
 
 /// How long after a failed combat-simulation snapshot attempt to wait
@@ -148,6 +167,36 @@ enum CombatSimAttempt {
     GiveUp,
 }
 
+/// Dispatch one odds simulation task with a fresh dispatch generation
+/// (used by combat start, pending retries, and mid-combat reruns).
+/// The generation-based stale guard guarantees only the newest dispatched
+/// odds result can reach the viewmodel.
+fn dispatch_odds_sim(
+    wiring: &mut CombatSimWiring,
+    battle_input: serde_json::Value,
+    opponent_name: String,
+    ui_tx: &async_channel::Sender<UiMessage>,
+) {
+    let generation = wiring.next_odds_generation();
+    tokio::spawn(run_simulation_task(
+        Arc::clone(&wiring.simulator),
+        battle_input,
+        opponent_name,
+        ui_tx.clone(),
+        generation,
+        Arc::clone(&wiring.latest_odds_generation),
+    ));
+}
+
+impl CombatSimWiring {
+    /// Define and return the next odds dispatch generation.
+    fn next_odds_generation(&self) -> u64 {
+        let next = self.latest_odds_generation.load(Ordering::SeqCst) + 1;
+        self.latest_odds_generation.store(next, Ordering::SeqCst);
+        next
+    }
+}
+
 /// Resolve the tracker's data directory (XDG data dir, falling back to
 /// `~/.local/share/battlegrounds-tracker`), where the opponent-board
 /// SQLite store lives.
@@ -174,6 +223,14 @@ struct CombatSimWiring {
     game_id: Option<String>,
     /// Log-derived opponent board memory with SQLite write-through.
     boards: Arc<OpponentBoards>,
+    /// Mid-combat odds reruns enabled (config switch, ACC2). The controller
+    /// still emits `OddsRerun` triggers with its own copy of the switch;
+    /// this is the dispatcher-side double gate.
+    reruns_enabled: bool,
+    /// Monotonic generation of odds dispatches; each dispatch increments it,
+    /// and only the newest generation's result reaches the viewmodel
+    /// (stale-id guard — two overlapping ids never mix in the panel).
+    latest_odds_generation: Arc<AtomicU64>,
 }
 
 /// Outcome of a catch-up snapshot capture attempt.
@@ -334,10 +391,14 @@ fn service_pending_combat_sim(
     state: &GameState,
     ui_tx: &async_channel::Sender<UiMessage>,
 ) {
-    let Some(p) = wiring.pending.as_mut() else {
+    // Take the pending entry out so the mutation-heavy arms are free of the
+    // `&mut wiring.pending` borrow; it is put back (or replaced with None)
+    // in every arm. The generation is only bumped on Dispatch — a RetryIn
+    // must NOT invalidate a possibly-still-latest prior dispatch.
+    let Some(p) = wiring.pending.take() else {
         return;
     };
-    match attempt_pending_combat_sim(p, state) {
+    match attempt_pending_combat_sim(&p, state) {
         CombatSimAttempt::Dispatch(battle_input, opponent_name) => {
             info!(
                 "Dispatching combat simulation vs {} (turn {}, retry {})",
@@ -355,6 +416,8 @@ fn service_pending_combat_sim(
                 battle_input.clone(),
                 opponent_name.clone(),
                 ui_tx.clone(),
+                wiring.next_odds_generation(),
+                Arc::clone(&wiring.latest_odds_generation),
             ));
             // Same reuse point as the combat-start path: whatever the
             // simulator finally dispatched also feeds the opponent memory.
@@ -367,17 +430,18 @@ fn service_pending_combat_sim(
                     p.turn,
                 );
             }
-            wiring.pending = None;
         }
         CombatSimAttempt::RetryIn(delay) => {
-            p.failed_retries += 1;
-            p.next_retry_at = Instant::now() + delay;
+            wiring.pending = Some(PendingCombatSim {
+                failed_retries: p.failed_retries + 1,
+                next_retry_at: Instant::now() + delay,
+                ..p
+            });
         }
         CombatSimAttempt::GiveUp => {
             let _ = ui_tx.send_blocking(UiCommand::Odds(OddsCommand::TransientFailed {
                 opponent_name: String::new(),
             }));
-            wiring.pending = None;
         }
     }
 }
@@ -985,12 +1049,16 @@ async fn run_log_watcher(
     // Combat-odds dispatch wiring (sidecar + snapshot-retry state). The
     // board memory was created on the main thread and cloned in here (the
     // log loop writes snapshots; the UI popup reads them).
+    let config = Config::load();
     let mut sim_wiring = CombatSimWiring {
         simulator,
         pending: None,
         game_id: None,
         boards: opponent_boards,
+        reruns_enabled: config.mid_combat_reruns,
+        latest_odds_generation: Arc::new(AtomicU64::new(0)),
     };
+    controller.set_mid_combat_reruns(config.mid_combat_reruns);
 
     info!("Watching for log changes... Press Ctrl+C to exit.");
 
@@ -1271,6 +1339,56 @@ fn process_and_dispatch(
                 let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::WatchedCombatEnded));
             }
 
+            StateChange::OddsRerun { opponent_id, turn } => {
+                // Dispatcher-side double gate (controller emits its own):
+                // disabled or an unresolved opponent → nothing to rebuild.
+                if !sim_wiring.reruns_enabled || opponent_id <= 0 {
+                    debug!(
+                        "Rerun trigger ignored (enabled {}, opponent {opponent_id})",
+                        sim_wiring.reruns_enabled
+                    );
+                    continue;
+                }
+                let opponent_name = controller
+                    .state()
+                    .display_name_for(opponent_id)
+                    .unwrap_or_else(|| format!("player {opponent_id}"));
+                match build_battle_input(controller.state(), Some(opponent_id)) {
+                    Ok(rerun_input) if is_dispatch_ready(&rerun_input) => {
+                        info!(
+                            "Dispatching mid-combat odds rerun vs {} (turn {}): {}",
+                            opponent_name,
+                            turn,
+                            sim_input_summary(&rerun_input)
+                        );
+                        tokio::spawn(run_simulation_task(
+                            Arc::clone(&sim_wiring.simulator),
+                            rerun_input,
+                            opponent_name.clone(),
+                            ui_tx.clone(),
+                            sim_wiring.next_odds_generation(),
+                            Arc::clone(&sim_wiring.latest_odds_generation),
+                        ));
+                        // Deliberately NOT a board-memory capture: reruns
+                        // are odds-display-only, the OpponentBoards "last
+                        // seen board" stays the combat-start snapshot.
+                    }
+                    Ok(incomplete) => {
+                        debug!(
+                            "Mid-combat rerun skipped vs {} (not dispatch-ready): {}",
+                            opponent_name,
+                            sim_input_summary(&incomplete)
+                        );
+                    }
+                    Err(e) => {
+                        debug!(
+                            "Mid-combat rerun skipped vs {} (turn {}): {e}",
+                            opponent_name, turn
+                        );
+                    }
+                }
+            }
+
             StateChange::CombatStarted {
                 next_opponent_id,
                 is_catchup,
@@ -1344,12 +1462,12 @@ fn process_and_dispatch(
                                 opponent_name,
                                 sim_input_summary(&battle_input)
                             );
-                            tokio::spawn(run_simulation_task(
-                                Arc::clone(&sim_wiring.simulator),
+                            dispatch_odds_sim(
+                                sim_wiring,
                                 battle_input.clone(),
                                 opponent_name.clone(),
-                                ui_tx.clone(),
-                            ));
+                                ui_tx,
+                            );
                             // Record the opponent side of the SAME battle input the
                             // simulator just received (reuse, don't re-parse).
                             if let Some(game_id) = sim_wiring.game_id.as_deref() {
@@ -1636,10 +1754,15 @@ mod tests {
             panic!("expected final-attempt dispatch, got {outcome:?}")
         };
         // Ships whatever exists, still a well-formed input, even though the
-        // boards are not dispatch-ready (zero-attack/zero-health minions).
+        // boards are not dispatch-ready. ACC2: the 0-health minion is now
+        // treated as dead and EXCLUDED from the mapped board (a zero-stat
+        // minion cannot leak into the simulator anymore).
         assert!(battle_input.get("playerBoard").is_some());
         let opp_board = battle_input["opponentBoard"]["board"].as_array().unwrap();
-        assert!(!opp_board.is_empty(), "the zero-stat minion still maps");
+        assert!(
+            opp_board.is_empty(),
+            "dead (0-health) minions are excluded from mapped boards"
+        );
     }
 
     #[test]
@@ -1670,6 +1793,59 @@ mod tests {
     }
 
     // =====================================================================
+    // ACC2: stale-id guard — with overlapping dispatch generations only the
+    // NEWEST result may update the odds viewmodel; the old test's double-
+    // apply path led to a mixed panel.
+    // =====================================================================
+
+    #[test]
+    fn superseded_generation_results_are_dropped_latest_wins() {
+        use std::sync::atomic::AtomicU64;
+        let latest = AtomicU64::new(0);
+        latest.store(1, Ordering::SeqCst);
+        assert!(odds_result_is_current(1, &latest));
+        latest.store(2, Ordering::SeqCst);
+        assert!(odds_result_is_current(2, &latest));
+        // Generation 1 finished after generation 2 was dispatched: stale.
+        assert!(!odds_result_is_current(1, &latest));
+    }
+
+    #[test]
+    fn generation_monotonicity_over_overlapping_dispatches() {
+        let (wiring, _boards) = in_memory_wiring();
+        assert_eq!(wiring.next_odds_generation(), 1);
+        assert_eq!(wiring.next_odds_generation(), 2);
+        // Two overlapping "ids": re-sending the old one must fail the guard;
+        // only the newest can reach the viewmodel.
+        assert!(!odds_result_is_current(1, &wiring.latest_odds_generation));
+        assert!(odds_result_is_current(2, &wiring.latest_odds_generation));
+    }
+
+    #[test]
+    fn viewmodel_overlapping_results_last_written_wins_in_place() {
+        use battlegrounds_tracker::ui::odds_viewmodel::OddsViewModel;
+        let mut vm = OddsViewModel::new();
+        vm.set_overlay_visible(true);
+        vm.on_combat_started();
+        // Two rerun results arriving in dispatch order (older first):
+        vm.set_result("Rhokk", 95.0, 0.0, 5.0, 8_000);
+        vm.set_result("Rhokk", 60.0, 5.0, 35.0, 8_000);
+        assert_eq!(vm.win_pct(), Some(60.0));
+        assert_eq!(vm.tie_pct(), Some(5.0));
+        assert_eq!(vm.loss_pct(), Some(35.0));
+        // In-place update, no hide/flicker: still a live Result in Combat.
+        assert!(vm.has_result());
+        assert!(!vm.is_stale());
+        assert!(vm.should_show_panel());
+        // Hash changed so the panel's render loop picks up the new numbers.
+        let before = vm.state_hash();
+        vm.set_result("Rhokk", 60.0, 5.0, 35.0, 8_000);
+        assert_eq!(before, vm.state_hash());
+        vm.set_result("Rhokk", 61.0, 5.0, 34.0, 8_000);
+        assert_ne!(before, vm.state_hash());
+    }
+
+    // =====================================================================
     // Fix 2: catchup deferred captures must survive across events and be
     // fulfilled at CatchupComplete (previously the pending list was a
     // function-local Vec dropped after every log event).
@@ -1686,6 +1862,8 @@ mod tests {
             pending: None,
             game_id: Some("game_test".into()),
             boards: Arc::clone(&boards),
+            reruns_enabled: true,
+            latest_odds_generation: Arc::new(AtomicU64::new(0)),
         };
         (wiring, boards)
     }
