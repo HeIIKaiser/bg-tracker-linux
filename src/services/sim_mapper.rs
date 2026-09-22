@@ -14,6 +14,19 @@
 //!   `enchantments` entry (card id + script data) so the simulator's
 //!   per-card enchantment semantics can apply combat behaviors.
 //!
+//! Trinkets and `globalInfo` are mapped (ACC1):
+//! - Equipped trinkets (CARDTYPE BATTLEGROUND_TRINKET entities in PLAY) are
+//!   shipped as the player's `trinkets` array (card id + script data) so the
+//!   simulator applies start-of-combat trinket effects (e.g. "All Will
+//!   Burn!" +2 ATK to all minions). The `BG30_Trinket_1st/2nd` placeholder
+//!   dummies carried before trinket pickup are excluded: they have no card
+//!   semantics in the simulator and would only be noise.
+//! - Player-entity counters (gold spent, pirates summoned, spells cast,
+//!   tavern spell buffs, ...) arrive as named/numeric tags on the PLAYER
+//!   entity and are mapped into the `globalInfo` object. Only counters the
+//!   log demonstrably carries are emitted; everything else stays omitted
+//!   (never guessed).
+//!
 //! Snapshot rules:
 //! - Board order is preserved: minions are ordered by `ZonePosition`
 //!   (left → right, matching the on-screen board).
@@ -39,6 +52,96 @@ const CARDTYPE_MINION: i32 = 4;
 
 /// Hearthstone `CARDTYPE` enum value for enchantments.
 const CARDTYPE_ENCHANTMENT: i32 = 6;
+
+/// Hearthstone `CARDTYPE` enum value for battlegrounds trinkets.
+const CARDTYPE_TRINKET: i32 = 44;
+
+/// Trinket placeholder dummies present on the player entity from game start
+/// until trinket pickup (turn 6/9). They have no simulator semantics.
+const TRINKET_PLACEHOLDERS: [&str; 2] = ["BG30_Trinket_1st", "BG30_Trinket_2nd"];
+
+/// Player-entity counters mapped into the simulator `globalInfo` object:
+/// `(numeric tag id, log tag name, simulator field)`.
+///
+/// Power.log writes these tags either numerically (`tag=3685`) or by name
+/// (`tag=NUM_SPELLS_PLAYED_THIS_GAME`), and our entity store keeps both
+/// forms as distinct `GameTag::Unknown` keys, so both are looked up.
+/// Only entries the log actually carries produce output; the table itself
+/// is verified against the sidecar's `BgsPlayerGlobalInfo` type (ticket 01).
+const GLOBAL_INFO_COUNTERS: &[(&str, &str, &str)] = &[
+    ("1844", "BACON_BLOODGEMBUFFATKVALUE", "BloodGemAttackBonus"),
+    (
+        "2827",
+        "BACON_BLOODGEMBUFFHEALTHVALUE",
+        "BloodGemHealthBonus",
+    ),
+    ("4567", "BACON_PIRATE_BUFFATKVALUE", "PirateAttackBonus"),
+    ("4568", "BACON_PIRATE_BUFFHEALTHVALUE", "PirateHealthBuff"),
+    (
+        "4002",
+        "BACON_ELEMENTAL_BUFFATKVALUE",
+        "ElementalAttackBuff",
+    ),
+    (
+        "4001",
+        "BACON_ELEMENTAL_BUFFHEALTHVALUE",
+        "ElementalHealthBuff",
+    ),
+    ("4468", "BACON_VOLUMIZER_ATTACK_BUFF", "VolumizerAttackBuff"),
+    ("4469", "BACON_VOLUMIZER_HEALTH_BUFF", "VolumizerHealthBuff"),
+    (
+        "3962",
+        "BACON_BEASTS_SUMMONED_THIS_GAME",
+        "BeastsSummonedThisGame",
+    ),
+    (
+        "3685",
+        "BACON_PIRATES_SUMMONED_THIS_GAME",
+        "PiratesSummonedThisGame",
+    ),
+    (
+        "2358",
+        "BACON_PIRATES_PLAYED_THIS_GAME",
+        "PiratesPlayedThisGame",
+    ),
+    (
+        "3670",
+        "BACON_NUM_MAGNETIZE_THIS_GAME",
+        "MagnetizedThisGame",
+    ),
+    ("4212", "BACON_GOLD_SPENT_THIS_GAME", "GoldSpentThisGame"),
+    (
+        "4652",
+        "BACON_MRRGLTON_PLAYED_THIS_GAME",
+        "MrrgltonsPlayedThisGame",
+    ),
+    (
+        "4665",
+        "BACON_BACK_TO_BACK_CAST_THIS_GAME",
+        "BackToBackCastThisGame",
+    ),
+    ("1780", "NUM_SPELLS_PLAYED_THIS_GAME", "SpellsCastThisGame"),
+    (
+        "3989",
+        "TAVERN_SPELL_ATTACK_INCREASE",
+        "TavernSpellAttackBuff",
+    ),
+    (
+        "3990",
+        "TAVERN_SPELL_HEALTH_INCREASE",
+        "TavernSpellHealthBuff",
+    ),
+    (
+        "4639",
+        "DEATHRATTLES_TRIGGERED_THIS_GAME",
+        "DeathrattlesTriggeredThisGame",
+    ),
+    (
+        "3873",
+        "BATTLECRIES_TRIGGERED_THIS_GAME",
+        "BattlecriesTriggeredThisGame",
+    ),
+];
 
 /// Errors from mapping [`GameState`] into sidecar input.
 #[derive(Debug, Error, PartialEq)]
@@ -141,6 +244,61 @@ fn first_nonzero(a: Option<i32>, b: Option<i32>) -> i32 {
     a.filter(|v| *v > 0)
         .or_else(|| b.filter(|v| *v > 0))
         .unwrap_or(0)
+}
+
+/// Look up a possibly-unknown tag on an entity by its raw numeric id and
+/// log name (the two forms Power.log uses; both are stored as distinct
+/// `GameTag::Unknown` keys).
+fn unknown_tag(entity: &Entity, numeric_id: &str, name: &str) -> Option<i32> {
+    entity
+        .get_tag(GameTag::Unknown(numeric_id.into()))
+        .or_else(|| entity.get_tag(GameTag::Unknown(name.into())))
+}
+
+/// Serialize the equipped trinkets of one player into the sidecar
+/// `trinkets` payload: CARDTYPE BATTLEGROUND_TRINKET entities in PLAY
+/// controlled by this player. Placeholder dummies (`BG30_Trinket_1st/2nd`)
+/// are excluded; entities without a card id are skipped. Script data slots
+/// are shipped when present (`TAG_SCRIPT_DATA_NUM_1/2/6`).
+fn trinkets_payload(state: &GameState, controller: i32) -> Vec<serde_json::Value> {
+    state
+        .entities()
+        .find(|e| {
+            e.zone() == Some(ZONE_PLAY)
+                && e.controller() == Some(controller)
+                && e.get_tag(GameTag::CardId) == Some(CARDTYPE_TRINKET)
+                && e.card_id()
+                    .is_some_and(|c| !TRINKET_PLACEHOLDERS.contains(&c))
+        })
+        .filter_map(|e| {
+            let card_id = e.card_id()?;
+            let mut trinket = serde_json::json!({
+                "cardId": card_id,
+                "entityId": e.id(),
+                "scriptDataNum1": e.get_tag(GameTag::ScriptDataNum1).unwrap_or(0),
+                "scriptDataNum2": e.get_tag(GameTag::ScriptDataNum2).unwrap_or(0),
+            });
+            if let Some(num6) = e.get_tag(GameTag::Unknown("TAG_SCRIPT_DATA_NUM_6".into())) {
+                trinket["scriptDataNum6"] = serde_json::json!(num6);
+            }
+            Some(trinket)
+        })
+        .collect()
+}
+
+/// Build the `globalInfo` object for one player from the counters carried
+/// on its PLAYER entity (see [`GLOBAL_INFO_COUNTERS`]). Returns `None` when
+/// the log carries none of them (the key stays omitted, never an empty
+/// guess).
+fn global_info(state: &GameState, player_entity_id: EntityId) -> Option<serde_json::Value> {
+    let entity = state.entities().get(player_entity_id)?;
+    let mut info = serde_json::Map::new();
+    for (numeric_id, name, field) in GLOBAL_INFO_COUNTERS {
+        if let Some(value) = unknown_tag(entity, numeric_id, name).filter(|v| *v != 0) {
+            info.insert((*field).to_string(), serde_json::json!(value));
+        }
+    }
+    (!info.is_empty()).then_some(serde_json::Value::Object(info))
 }
 
 /// Serialize one minion entity into the sidecar `BoardEntity` shape.
@@ -252,6 +410,16 @@ fn board_info(
         },
         "board": board,
     }))
+    .map(|mut value| {
+        let trinkets = trinkets_payload(state, controller);
+        if !trinkets.is_empty() {
+            value["player"]["trinkets"] = serde_json::Value::Array(trinkets);
+        }
+        if let Some(global) = global_info(state, player.entity_id) {
+            value["player"]["globalInfo"] = global;
+        }
+        value
+    })
 }
 
 /// Build the full `BgsBattleInfo` input for the simulator sidecar.
@@ -281,7 +449,8 @@ pub fn build_battle_input(
 
 /// Compact one-line summary of a built sim input for the dispatch debug
 /// line. Makes live mismatch reports diagnosable from the tracker log alone:
-/// minion counts, first card id + its stats per side, hero hp, and the turn.
+/// minion counts, first card id + its stats per side, hero hp, trinket
+/// count, and the turn.
 #[must_use]
 pub fn sim_input_summary(input: &serde_json::Value) -> String {
     let mut summary = String::new();
@@ -299,6 +468,17 @@ pub fn sim_input_summary(input: &serde_json::Value) -> String {
             ));
         }
         summary.push_str(&format!(", hpLeft {} = {}", label, players["hpLeft"]));
+        if let Some(trinkets) = players["trinkets"].as_array() {
+            let ids: Vec<&str> = trinkets
+                .iter()
+                .filter_map(|t| t["cardId"].as_str())
+                .collect();
+            summary.push_str(&format!(", trinkets [{}]", ids.join(",")));
+        }
+        if let Some(global) = players["globalInfo"].as_object() {
+            let keys: Vec<&str> = global.keys().map(String::as_str).collect();
+            summary.push_str(&format!(", globalInfo [{}]", keys.join(",")));
+        }
     }
     summary.push_str(&format!(", turn {}", input["gameState"]["currentTurn"]));
     summary.trim_start().to_owned()
@@ -701,13 +881,20 @@ mod tests {
 
     #[test]
     fn summary_lists_counts_stats_and_turn() {
-        let state = fixture();
+        let mut state = fixture();
+        add_trinket(&mut state, 410, 2, "BG30_MagicItem_426", 3);
+        state
+            .entities_mut()
+            .get_or_create(2)
+            .set_tag(GameTag::Unknown("4212".into()), 12);
         let input = build_battle_input(&state, Some(5)).expect("mapper");
         let s = sim_input_summary(&input);
         assert!(s.contains("local 2 minions [BG_MINION_A 4/3]"), "{s}");
         assert!(s.contains("hpLeft local = 42"), "{s}");
         assert!(s.contains("opp 1 minions [BG_MINION_C 1/7]"), "{s}");
         assert!(s.contains("hpLeft opp = 40"), "{s}");
+        assert!(s.contains("trinkets [BG30_MagicItem_426]"), "{s}");
+        assert!(s.contains("globalInfo [GoldSpentThisGame]"), "{s}");
         assert!(s.contains("turn 7"), "{s}");
     }
 
@@ -725,6 +912,100 @@ mod tests {
         let board = input["playerBoard"]["board"].as_array().unwrap();
         assert_eq!(board.len(), 1, "missing-health minion omitted, not guessed");
         assert_eq!(board[0]["cardId"], "BG_MINION_A");
+    }
+
+    // ---- trinkets + globalInfo (ACC1) ------------------------------------
+
+    /// Adds a trinket entity in the real-log shape: CARDTYPE
+    /// BATTLEGROUND_TRINKET (44), zone PLAY, controller = player entity id,
+    /// real card id + script data tags.
+    fn add_trinket(state: &mut GameState, id: i32, controller: i32, card: &str, num1: i32) {
+        let entities = state.entities_mut();
+        let t = entities.get_or_create(id);
+        t.set_card_id(card);
+        t.set_tag(GameTag::CardId, CARDTYPE_TRINKET);
+        t.set_tag(GameTag::Zone, ZONE_PLAY);
+        t.set_tag(GameTag::Controller, controller);
+        t.set_tag(GameTag::ScriptDataNum1, num1);
+    }
+
+    #[test]
+    fn equipped_trinkets_are_mapped() {
+        let mut state = fixture();
+        add_trinket(&mut state, 400, 2, "BG30_MagicItem_426", 24);
+        // Opponent trinket, different controller.
+        add_trinket(&mut state, 401, 3, "BG30_MagicItem_841", 5);
+        // Placeholder dummy on the local player must be excluded.
+        add_trinket(&mut state, 402, 2, "BG30_Trinket_1st", 3);
+        // A trinket in the graveyard / setaside must be excluded.
+        add_trinket(&mut state, 403, 2, "BG30_MagicItem_430", 1);
+        state
+            .entities_mut()
+            .get_mut(403)
+            .expect("trinket 403")
+            .set_tag(GameTag::Zone, 5); // SETASIDE
+
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        let trinkets = input["playerBoard"]["player"]["trinkets"]
+            .as_array()
+            .expect("local trinkets");
+        assert_eq!(trinkets.len(), 1, "placeholder + non-PLAY excluded");
+        assert_eq!(trinkets[0]["cardId"], "BG30_MagicItem_426");
+        assert_eq!(trinkets[0]["scriptDataNum1"], 24);
+
+        let opp = input["opponentBoard"]["player"]["trinkets"]
+            .as_array()
+            .expect("opp trinkets");
+        assert_eq!(opp.len(), 1);
+        assert_eq!(opp[0]["cardId"], "BG30_MagicItem_841");
+    }
+
+    #[test]
+    fn trinkets_omitted_when_none_equipped() {
+        let state = fixture();
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        assert!(input["playerBoard"]["player"].get("trinkets").is_none());
+        assert!(input["opponentBoard"]["player"].get("trinkets").is_none());
+    }
+
+    #[test]
+    fn global_info_counters_are_mapped_from_player_entity() {
+        let mut state = fixture();
+        // Real-log shapes: numeric tag on the local player entity (2),
+        // named tag on the opponent player entity (3).
+        state
+            .entities_mut()
+            .get_or_create(2)
+            .set_tag(GameTag::Unknown("3685".into()), 5); // PiratesSummonedThisGame
+        state
+            .entities_mut()
+            .get_or_create(3)
+            .set_tag(GameTag::Unknown("NUM_SPELLS_PLAYED_THIS_GAME".into()), 7);
+
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        let local = &input["playerBoard"]["player"]["globalInfo"];
+        assert_eq!(local["PiratesSummonedThisGame"], 5);
+        let opp = &input["opponentBoard"]["player"]["globalInfo"];
+        assert_eq!(opp["SpellsCastThisGame"], 7);
+    }
+
+    #[test]
+    fn global_info_omitted_when_no_counters() {
+        let state = fixture();
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        assert!(input["playerBoard"]["player"].get("globalInfo").is_none());
+        assert!(input["opponentBoard"]["player"].get("globalInfo").is_none());
+    }
+
+    #[test]
+    fn global_info_skips_zero_counters() {
+        let mut state = fixture();
+        state
+            .entities_mut()
+            .get_or_create(2)
+            .set_tag(GameTag::Unknown("BACON_GOLD_SPENT_THIS_GAME".into()), 0);
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        assert!(input["playerBoard"]["player"].get("globalInfo").is_none());
     }
 
     // ---- enchantment merge (FIX10) ---------------------------------------

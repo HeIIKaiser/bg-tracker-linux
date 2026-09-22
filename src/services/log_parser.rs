@@ -71,6 +71,20 @@ pub enum EntityEvent {
         value: i32,
     },
 
+    /// A `TAG_CHANGE` addressed to a *named* entity (battle-tag form,
+    /// e.g. `TAG_CHANGE Entity=moandip#2455 tag=4212 value=1`). Power.log
+    /// uses this form for player-entity counters (gold spent, pirates
+    /// summoned, trinket script data ...); the controller resolves `name`
+    /// via the battle-tag registry ([`PlayerEvent::BattleTag`]).
+    TagChangeNamed {
+        /// The raw entity name from the log (battle tag).
+        name: String,
+        /// The changed tag.
+        tag: GameTag,
+        /// The new value.
+        value: i32,
+    },
+
     /// A `BOARD_VISUAL_STATE` tag change on the game entity, tagged by its
     /// source stream.
     ///
@@ -104,6 +118,20 @@ pub enum PlayerEvent {
     HeroChoicesAvailable {
         /// Available hero choices
         choices: Vec<HeroChoice>,
+    },
+
+    /// A battle tag was announced for a player id
+    /// (`GameState.DebugPrintGame() - PlayerID=6, PlayerName=moandip#2455`).
+    ///
+    /// Power.log addresses player entities in `TAG_CHANGE` lines either by
+    /// bracketed entity id or by their raw battle tag (e.g.
+    /// `TAG_CHANGE Entity=moandip#2455 tag=4212 value=1`); this event carries
+    /// the battle-tag → player-id registry entries needed to resolve them.
+    BattleTag {
+        /// The player id (`PlayerID`, matches `BgPlayer::player_number`).
+        player_id: i32,
+        /// The raw battle tag, e.g. `moandip#2455`.
+        name: String,
     },
 
     /// A hero was selected by the player.
@@ -173,12 +201,29 @@ lazy_static! {
         r"SHOW_ENTITY - Updating Entity=.*?id=(\d+).*?CardID=(\S+)"
     ).expect("invalid regex: SHOW_ENTITY_RE");
 
+    // CHANGE_ENTITY - Updating Entity=[entityName=Lesser Trinket id=321 zone=PLAY
+    // zonePos=0 cardId=BG30_Trinket_1st player=8] CardID=BG30_MagicItem_420
+    //
+    // In-place entity transformation (trinket pickup renames the placeholder,
+    // golden minion upgrades, ...): updates the card id then applies a tag
+    // block, exactly like SHOW_ENTITY. Without handling it the trinket entity
+    // keeps its placeholder card id forever.
+    static ref CHANGE_ENTITY_RE: Regex = Regex::new(
+        r"CHANGE_ENTITY - Updating Entity=(?:\[.*?id=(\d+).*?\]|(\d+)) CardID=(\S+)"
+    ).expect("invalid regex: CHANGE_ENTITY_RE");
+
     // TAG_CHANGE Entity=[entityName=GameEntity id=1 zone=PLAY zonePos=0 cardId= player=1] tag=STEP value=BEGIN_MULLIGAN
     // TAG_CHANGE Entity=2 tag=MULLIGAN_STATE value=DONE
     // TAG_CHANGE Entity=GameEntity tag=STEP value=BEGIN_MULLIGAN  (named entity without brackets)
+    // TAG_CHANGE Entity=moandip#2455 tag=4212 value=1  (battle-tag named player entity)
     static ref TAG_CHANGE_RE: Regex = Regex::new(
-        r"TAG_CHANGE Entity=(?:\[.*?id=(\d+).*?\]|(\d+)|GameEntity) tag=(\w+) value=(\S+)"
+        r"TAG_CHANGE Entity=(?:\[.*?id=(\d+).*?\]|(\d+)|GameEntity|(\S+)) tag=(\w+) value=(\S+)"
     ).expect("invalid regex: TAG_CHANGE_RE");
+
+    // GameState.DebugPrintGame() - PlayerID=6, PlayerName=moandip#2455
+    static ref PLAYER_BATTLETAG_RE: Regex = Regex::new(
+        r"GameState\.DebugPrintGame\(\) - PlayerID=(\d+), PlayerName=(\S+)"
+    ).expect("invalid regex: PLAYER_BATTLETAG_RE");
 
     // BLOCK_START BlockType=TRIGGER Entity=[entityName=BaconShopBob id=3 zone=PLAY zonePos=0 cardId=TB_BaconShop_HERO_PH player=1]
     static ref BLOCK_START_RE: Regex = Regex::new(
@@ -247,6 +292,16 @@ impl LogParser {
         // Skip empty lines
         if line.is_empty() {
             return None;
+        }
+
+        // Check for battle-tag announcements (GameState.DebugPrintGame)
+        if line.contains("DebugPrintGame()")
+            && let Some(caps) = PLAYER_BATTLETAG_RE.captures(line)
+        {
+            return Some(LogEvent::Player(PlayerEvent::BattleTag {
+                player_id: caps.get(1)?.as_str().parse().ok()?,
+                name: caps.get(2)?.as_str().to_string(),
+            }));
         }
 
         // Check for hero choice lines (DebugPrintEntityChoices, SendChoices)
@@ -362,14 +417,10 @@ impl LogParser {
 
         // TAG_CHANGE (most common)
         if let Some(caps) = TAG_CHANGE_RE.captures(content) {
-            // Entity can be: [...]id=X[...], numeric ID, or "GameEntity" (which is always entity 1)
-            let entity_id: EntityId = caps
-                .get(1)
-                .or_else(|| caps.get(2))
-                .and_then(|m| m.as_str().parse().ok())
-                .unwrap_or(1); // GameEntity case - always entity_id 1
-            let tag_name = caps.get(3)?.as_str();
-            let value_str = caps.get(4)?.as_str();
+            // Entity can be: [...]id=X[...], numeric ID, "GameEntity" (which is
+            // always entity 1), or a raw battle tag (player entities).
+            let tag_name = caps.get(4)?.as_str();
+            let value_str = caps.get(5)?.as_str();
             let value = Self::parse_value(value_str);
             let tag = GameTag::from_name(tag_name);
 
@@ -379,6 +430,20 @@ impl LogParser {
                     power_task_list,
                 }));
             }
+
+            if let Some(name) = caps.get(3) {
+                return Some(LogEvent::Entity(EntityEvent::TagChangeNamed {
+                    name: name.as_str().to_string(),
+                    tag,
+                    value,
+                }));
+            }
+
+            let entity_id: EntityId = caps
+                .get(1)
+                .or_else(|| caps.get(2))
+                .and_then(|m| m.as_str().parse().ok())
+                .unwrap_or(1); // GameEntity case - always entity_id 1
 
             return Some(LogEvent::Entity(EntityEvent::TagChange {
                 entity_id,
@@ -406,6 +471,21 @@ impl LogParser {
         if let Some(caps) = SHOW_ENTITY_RE.captures(content) {
             let entity_id: EntityId = caps.get(1)?.as_str().parse().ok()?;
             let card_id = caps.get(2)?.as_str().to_string();
+
+            self.current_entity = Some(PendingEntity {
+                entity_id,
+                card_id: Some(card_id),
+                tags: Vec::new(),
+                is_show_entity: true,
+            });
+            return None;
+        }
+
+        // CHANGE_ENTITY (in-place card id transformation, same tag-block shape
+        // as SHOW_ENTITY)
+        if let Some(caps) = CHANGE_ENTITY_RE.captures(content) {
+            let entity_id: EntityId = caps.get(1).or_else(|| caps.get(2))?.as_str().parse().ok()?;
+            let card_id = caps.get(3)?.as_str().to_string();
 
             self.current_entity = Some(PendingEntity {
                 entity_id,
@@ -500,6 +580,7 @@ impl LogParser {
             "ENCHANTMENT" => 6,
             "WEAPON" => 7,
             "HERO_POWER" => 10,
+            "BATTLEGROUND_TRINKET" => 44,
             // Zone values
             "PLAY" => 1,
             "HAND" => 2,
@@ -1181,5 +1262,97 @@ mod hero_choice_tests {
         let header = "D 13:03:37.0884439 GameState.SendChoices() - id=1 ChoiceType=MULLIGAN";
         let event = parser.parse_line(header);
         assert!(event.is_none(), "SendChoices header should not emit event");
+    }
+}
+
+#[cfg(test)]
+mod acc1_tests {
+    use super::*;
+
+    /// CHANGE_ENTITY replaces an entity's card id in place (trinket pickup
+    /// renames the BG30_Trinket_1st/2nd placeholder; golden upgrades) and
+    /// must be applied like SHOW_ENTITY.
+    #[test]
+    fn test_change_entity_updates_card_id_and_tags() {
+        let mut parser = LogParser::new();
+        let change = "D 20:16:11.6023365 GameState.DebugPrintPower() - CHANGE_ENTITY - Updating Entity=[entityName=Lesser Trinket id=321 zone=PLAY zonePos=0 cardId=BG30_Trinket_1st player=8] CardID=BG30_MagicItem_420";
+        assert!(parser.parse_line(change).is_none(), "starts block");
+
+        let tag1 = "D 20:16:11.6023365 GameState.DebugPrintPower() -     tag=CARDTYPE value=BATTLEGROUND_TRINKET";
+        assert!(parser.parse_line(tag1).is_none());
+        let tag2 = "D 20:16:11.6023365 GameState.DebugPrintPower() -     tag=TAG_SCRIPT_DATA_NUM_1 value=4";
+        assert!(parser.parse_line(tag2).is_none());
+
+        let event = parser
+            .parse_line("D 20:16:11.6023365 GameState.DebugPrintPower() - TAG_CHANGE Entity=321 tag=ZONE value=PLAY")
+            .expect("block flushed");
+        match event {
+            LogEvent::Entity(EntityEvent::Show {
+                entity_id,
+                card_id,
+                tags,
+            }) => {
+                assert_eq!(entity_id, 321);
+                assert_eq!(card_id, "BG30_MagicItem_420");
+                assert!(tags.contains(&(GameTag::from_name("CARDTYPE"), 44)));
+                assert!(tags.contains(&(GameTag::ScriptDataNum1, 4)));
+            }
+            other => panic!("Expected Show from CHANGE_ENTITY, got {other:?}"),
+        }
+    }
+
+    /// The DebugPrintGame battle-tag announcement must parse into a
+    /// BattleTag event.
+    #[test]
+    fn test_battle_tag_announcement_parses() {
+        let mut parser = LogParser::new();
+        let line =
+            "D 21:52:30.4007936 GameState.DebugPrintGame() - PlayerID=6, PlayerName=moandip#2455";
+        let event = parser.parse_line(line).expect("battle tag event");
+        match event {
+            LogEvent::Player(PlayerEvent::BattleTag { player_id, name }) => {
+                assert_eq!(player_id, 6);
+                assert_eq!(name, "moandip#2455");
+            }
+            other => panic!("Expected BattleTag, got {other:?}"),
+        }
+    }
+
+    /// Battle-tag-named TAG_CHANGE lines (the globalInfo counter updates)
+    /// must parse as TagChangeNamed instead of being dropped.
+    #[test]
+    fn test_battle_tag_named_tag_change_parses() {
+        let mut parser = LogParser::new();
+        let line = "D 21:53:49.0839559 GameState.DebugPrintPower() -     TAG_CHANGE Entity=moandip#2455 tag=4212 value=8 ";
+        let event = parser.parse_line(line).expect("named tag change");
+        match event {
+            LogEvent::Entity(EntityEvent::TagChangeNamed { name, tag, value }) => {
+                assert_eq!(name, "moandip#2455");
+                assert_eq!(tag, GameTag::Unknown("4212".into()));
+                assert_eq!(value, 8);
+            }
+            other => panic!("Expected TagChangeNamed, got {other:?}"),
+        }
+    }
+
+    /// Bracketed and numeric TAG_CHANGE forms keep their entity ids (no
+    /// regression from the new named-entity alternative).
+    #[test]
+    fn test_tag_change_forms_still_resolve() {
+        let mut parser = LogParser::new();
+        let bracketed = "D 12:34:56.7890123 GameState.DebugPrintPower() -     TAG_CHANGE Entity=[entityName=GameEntity id=1 zone=PLAY zonePos=0 cardId= player=1] tag=STEP value=BEGIN_MULLIGAN";
+        match parser.parse_line(bracketed).expect("bracketed") {
+            LogEvent::Entity(EntityEvent::TagChange { entity_id, .. }) => {
+                assert_eq!(entity_id, 1)
+            }
+            other => panic!("Expected TagChange, got {other:?}"),
+        }
+        let numeric = "D 12:34:56.7890123 GameState.DebugPrintPower() -     TAG_CHANGE Entity=42 tag=HEALTH value=7";
+        match parser.parse_line(numeric).expect("numeric") {
+            LogEvent::Entity(EntityEvent::TagChange { entity_id, .. }) => {
+                assert_eq!(entity_id, 42)
+            }
+            other => panic!("Expected TagChange, got {other:?}"),
+        }
     }
 }

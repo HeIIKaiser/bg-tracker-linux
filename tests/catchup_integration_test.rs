@@ -513,6 +513,8 @@ fn test_event_count_summary() {
             LogEvent::Entity(EntityEvent::Show { .. }) => "ShowEntity",
             LogEvent::Entity(EntityEvent::BoardVisualStateTag { .. }) => "BoardVisualState",
             LogEvent::Entity(EntityEvent::TagChange { .. }) => "TagChange",
+            LogEvent::Entity(EntityEvent::TagChangeNamed { .. }) => "TagChangeNamed",
+            LogEvent::Player(PlayerEvent::BattleTag { .. }) => "BattleTag",
             LogEvent::Block(BlockEvent::Start { .. }) => "BlockStart",
             LogEvent::Block(BlockEvent::End) => "BlockEnd",
             LogEvent::Player(PlayerEvent::HeroChoicesAvailable { .. }) => "HeroChoicesAvailable",

@@ -323,6 +323,8 @@ fn test_summary_of_parsed_events() {
             LogEvent::Entity(EntityEvent::Show { .. }) => show_entity += 1,
             LogEvent::Entity(EntityEvent::TagChange { .. }) => tag_change += 1,
             LogEvent::Entity(EntityEvent::BoardVisualStateTag { .. }) => tag_change += 1,
+            LogEvent::Entity(EntityEvent::TagChangeNamed { .. }) => tag_change += 1,
+            LogEvent::Player(PlayerEvent::BattleTag { .. }) => {}
             LogEvent::Block(BlockEvent::Start { .. }) => block_start += 1,
             LogEvent::Block(BlockEvent::End) => block_end += 1,
             LogEvent::Player(PlayerEvent::HeroChoicesAvailable { .. })

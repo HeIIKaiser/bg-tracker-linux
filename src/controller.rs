@@ -133,6 +133,11 @@ pub struct GameController {
     /// `CombatStarted` and closes at the `PowerTaskList` stream's flip back
     /// to the shop. GameState stays the phase authority for everything else.
     ui_combat_open: bool,
+
+    /// Battle tag (e.g. `moandip#2455`) → player id, from
+    /// `GameState.DebugPrintGame()` announcements. Used to resolve the
+    /// battle-tag-named `TAG_CHANGE` lines that carry player-entity counters.
+    battle_tags: std::collections::HashMap<String, i32>,
 }
 
 /// Hearthstone `CARDTYPE` value for hero entities.
@@ -151,6 +156,7 @@ impl GameController {
             is_catchup,
             game_started_at: None,
             ui_combat_open: false,
+            battle_tags: std::collections::HashMap::new(),
         }
     }
 
@@ -235,6 +241,9 @@ impl GameController {
                 }
                 self.handle_tag_change(entity_id, tag, value, hero_name_resolver)
             }
+            LogEvent::Entity(EntityEvent::TagChangeNamed { name, tag, value }) => {
+                self.handle_named_tag_change(name, tag, value, hero_name_resolver)
+            }
             LogEvent::Entity(EntityEvent::BoardVisualStateTag {
                 value,
                 power_task_list,
@@ -266,6 +275,11 @@ impl GameController {
                 account_hi,
                 account_lo,
             }) => self.handle_player(entity_id, player_id, name, account_hi, account_lo),
+
+            LogEvent::Player(PlayerEvent::BattleTag { player_id, name }) => {
+                self.battle_tags.insert(name, player_id);
+                vec![]
+            }
 
             LogEvent::Player(PlayerEvent::HeroChoicesAvailable { choices }) => {
                 self.handle_hero_choices_available(choices)
@@ -384,6 +398,37 @@ impl GameController {
         entity.set_tag(tag, value);
 
         changes
+    }
+
+    /// Resolve a battle-tag-named `TAG_CHANGE` (e.g.
+    /// `TAG_CHANGE Entity=moandip#2455 tag=4212 value=1`) to its player
+    /// entity and apply it as an ordinary tag change.
+    ///
+    /// Player-entity counters (gold spent, pirates summoned, spells cast,
+    /// trinket script data ...) arrive ONLY in this named form; without the
+    /// battle-tag registry they were silently dropped. Unresolvable names
+    /// (registry entry not yet seen, or player not yet registered) are
+    /// dropped with a debug log.
+    fn handle_named_tag_change<F>(
+        &mut self,
+        name: String,
+        tag: GameTag,
+        value: i32,
+        hero_name_resolver: Option<&F>,
+    ) -> Vec<StateChange>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let Some(player_id) = self.battle_tags.get(&name).copied() else {
+            debug!("[TAG] named change for unresolved battle tag {name}: {tag:?}={value}");
+            return vec![];
+        };
+        let Some(player) = self.state.player_by_number(player_id) else {
+            debug!("[TAG] named change for unknown player id {player_id} ({name})");
+            return vec![];
+        };
+        let entity_id = player.entity_id;
+        self.handle_tag_change(entity_id, tag, value, hero_name_resolver)
     }
 
     /// Handle PLAYER_TECH_LEVEL tag changes by populating `BgPlayer.tavern_tier`.
@@ -1973,6 +2018,64 @@ mod tests {
         assert_eq!(
             entity.get_tag(GameTag::from_name("ANOTHER_FUTURE_TAG")),
             Some(9)
+        );
+    }
+
+    /// Power.log addresses player entities in TAG_CHANGE lines by battle tag
+    /// (`Entity=moandip#2455`); those carry the globalInfo counters. The
+    /// controller must resolve them via the DebugPrintGame battle-tag
+    /// registry onto the player entity's tag map.
+    #[test]
+    fn test_battle_tag_named_tag_change_resolves_to_player_entity() {
+        let mut controller = GameController::new(false);
+
+        // Player 5 registered with entity id 17, then announced as
+        // moandip#2455.
+        controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Player(PlayerEvent::Player {
+                entity_id: 17,
+                player_id: 5,
+                name: "TestPlayer".into(),
+                account_hi: None,
+                account_lo: None,
+            }),
+            None,
+        );
+        controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Player(PlayerEvent::BattleTag {
+                player_id: 5,
+                name: "moandip#2455".into(),
+            }),
+            None,
+        );
+        controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::TagChangeNamed {
+                name: "moandip#2455".into(),
+                tag: GameTag::from_name("4212"), // BACON_GOLD_SPENT_THIS_GAME
+                value: 12,
+            }),
+            None,
+        );
+
+        let entity = controller
+            .state()
+            .entities()
+            .get(17)
+            .expect("player entity");
+        assert_eq!(
+            entity.get_tag(GameTag::Unknown("4212".into())),
+            Some(12),
+            "named TAG_CHANGE must land on the player entity"
+        );
+
+        // Unregistered battle tag must be dropped, not crash or guess.
+        controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::TagChangeNamed {
+                name: "stranger#1".into(),
+                tag: GameTag::Unknown("4212".into()),
+                value: 5,
+            }),
+            None,
         );
     }
 }

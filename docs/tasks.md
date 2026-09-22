@@ -26,6 +26,53 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (ACC1 — trinkets + globalInfo mapped into sim inputs, Sep 22 2026)
+
+Goal: close the dominant sim-input gap — start-of-combat trinket effects
+(e.g. "All Will Burn!" +2 ATK to all minions) and per-player lobby counters
+were never shipped to the simulator.
+
+Changes:
+- `src/services/log_parser.rs`:
+  - `CHANGE_ENTITY` support (in-place card-id transformation with tag block,
+    handled like SHOW_ENTITY). Trinket pickup renames the
+    `BG30_Trinket_1st/2nd` placeholder in place, so trinket entities kept
+    their placeholder card id forever; also fixes golden minion upgrades.
+  - `BATTLEGROUND_TRINKET` (= 44) added to the CARDTYPE value map.
+  - New `TAG_CHANGE Entity=<battleTag> tag=… value=…` form parsed as
+    `EntityEvent::TagChangeNamed` — previously dropped entirely; this is the
+    ONLY carrier of player-entity counter updates (gold spent, pirates
+    summoned, spells cast, tavern spell buffs, ...).
+  - New `GameState.DebugPrintGame() - PlayerID=N, PlayerName=<battleTag>`
+    parse → `PlayerEvent::BattleTag` registry entries.
+- `src/controller.rs`: battle-tag registry (name → player id);
+  `TagChangeNamed` resolved to the player entity and applied as a normal tag
+  change; unresolved names dropped with a debug log (never guessed).
+- `src/services/sim_mapper.rs`: `board_info` now emits, per side:
+  - `player.trinkets`: `{cardId, entityId, scriptDataNum1/2/6}` for equipped
+    trinkets (CARDTYPE 44, zone PLAY); placeholders excluded (no sim
+    semantics); omitted entirely when none equipped.
+  - `player.globalInfo`: verified counter table (numeric tag id + log tag
+    name → sim field, both forms stored as distinct Unknown keys); only
+    counters the log demonstrably carries are emitted; key omitted when none.
+  - `sim_input_summary` now reports trinket ids and globalInfo keys so live
+    dispatch debug lines show the new data.
+- `examples/diag_replay.rs`: dumps trinkets/globalInfo for diagnosis.
+- FIX10 enchantment pass-through unchanged; hero powers / quests / anomalies /
+  validTribes remain deliberately unmapped (standing policy).
+
+Tests: 343 lib + 46 integration (5 new: CHANGE_ENTITY, battle-tag parse,
+named TAG_CHANGE parse, TAG_CHANGE regression, named-change controller
+resolution; plus mapper trinket/globalInfo tests). fmt clean, clippy 0
+warnings.
+
+Replay verification (diag_fix4, Sep 20–22 logs): sidecar accepts every
+payload (0 sim failures → all trinket ids pass card-DB validation);
+scorable-combat hit rate unchanged (1/6, 0/2, 0/11 before = after) — the
+dominant remaining miss (W≈100% predicted but LOST) predates this change and
+stems from in-combat scaling, not missing input data. Details in
+docs/tech-debt.md "ACC1".
+
 ### Recent Changes (FIX10 — attached-enchantment stat merge into sim inputs, Sep 21 2026)
 
 **User session (18:41:20Z, Power.log Hearthstone_2026_09_21_20_08_53): odds

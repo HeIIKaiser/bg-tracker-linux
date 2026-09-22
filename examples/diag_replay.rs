@@ -51,7 +51,7 @@ fn main() {
                     combats_done
                 );
                 dump(&json);
-                if combats_done >= 5 {
+                if combats_done >= 15 {
                     break;
                 }
                 in_combat = false;
@@ -85,6 +85,12 @@ fn dump(json: &serde_json::Value) {
                 m["poisonous"],
                 m["reborn"],
             );
+        }
+        if let Some(trinkets) = player["trinkets"].as_array() {
+            println!("    trinkets: {trinkets:?}");
+        }
+        if let Some(global) = player["globalInfo"].as_object() {
+            println!("    globalInfo: {global:?}");
         }
     }
     println!("turn: {}", json["gameState"]["currentTurn"]);

@@ -603,3 +603,49 @@ audited with new `examples/diag_fix10.rs`. Findings and what shipped:
   combat itself; plus turn-13/15 "W100% actually LOST" replay misses, whose
   outcome extraction against a Duos/odd multi-combat log needs a better
   ground truth than hp deltas.
+
+### ACC1 — trinkets + globalInfo mapped, hit rate unchanged on replay (2026-09-22)
+
+`build_battle_input` now ships, for both sides:
+
+- **`trinkets`** — equipped trinkets (CARDTYPE `BATTLEGROUND_TRINKET` entities
+  in PLAY) with card id + `scriptDataNum1/2/6`, so the simulator's
+  start-of-combat trinket semantics (e.g. "All Will Burn!" +2 ATK) can apply.
+  Enabler: the parser now handles `CHANGE_ENTITY` (in-place card-id
+  transformation) — trinket pickup renames the `BG30_Trinket_1st/2nd`
+  placeholder in place, so the entity previously kept its placeholder card id
+  forever. `CHANGE_ENTITY` also fixes golden minion upgrades (e.g. Bonker).
+  `BG30_Trinket_1st/2nd` placeholders (pre-pickup combats) are excluded: no
+  simulator semantics.
+- **`globalInfo`** — per-player counters carried as tags on the PLAYER entity,
+  mapped by a verified table (numeric id + log name → sim field): gold spent,
+  pirates/beasts summoned, pirates played, spells cast, tavern spell
+  ATK/HEALTH buffs, magnetize, deathrattles/battlecries triggered, mrrgltons
+  played, back-to-back, blood-gem/pirate/elemental/volumizer buff values
+  (the latter five only when a session actually carries them).
+  Enabler: `TAG_CHANGE Entity=<battleTag> tag=… value=…` lines — the ONLY
+  carrier of these counter updates — were previously dropped entirely by the
+  parser (TAG_CHANGE_RE matched only bracketed-id/numeric/GameEntity forms);
+  now parsed (`TagChangeNamed`) and resolved via a battle-tag registry built
+  from `GameState.DebugPrintGame() - PlayerID=N, PlayerName=<tag>` lines.
+
+Also `CARDTYPE value=BATTLEGROUND_TRINKET` (= 44) now parses instead of
+collapsing to 0. Hero powers, quests/anomalies and `validTribes` remain
+deliberately unmapped (unchanged policy).
+
+**Measured (diag_fix4 replays, Sep 20–22 session logs):** hit rate on
+scorable combats is unchanged — 1/6 (2008_53), 0/2 (2232), 0/11 (1429),
+same misses before/after. One combat's overconfidence improved (W 98.2% →
+82.9%, still a miss); 3 previously-undispatchable combats in the 0922
+session became dispatchable via CHANGE_ENTITY card-id fixes. The dominant
+miss pattern (W≈100% predicted but LOST, session 1429) predates this change
+identically in the baseline run — its cause is the static-snapshot vs
+in-combat-scaling gap (item 3 above), not missing trinket/globalInfo data.
+Sidecar accepted every payload (0 sim failures → all shipped trinket card
+ids pass the card-DB validation).
+
+**Known gaps after ACC1:** golden trinkets ship the base cardId (PREMIUM=1
+not reflected — sim side has no `_G` trinket card ids in the card DB);
+opponent/globalInfo counters can lag within a turn (entity-block copies
+update at leaderboard refresh); `BeastsSummonedThisCombat` (vs ThisGame) is
+not derivable from logs; in-combat scaling remains unmapped.
