@@ -266,103 +266,91 @@ Hero picking stats flow when entering hero selection:
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-### 4. Combat Simulation Flow
+### 4. Win Chances / Combat Simulation Flow (SHIPPED)
 
-Bob's Buddy simulation triggered at combat start:
+Implemented with Firestone's open-source simulator as a Node sidecar
+(replaces the planned in-Rust `CombatSimulator` — see components.md 7a/7b).
 
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    COMBAT SIMULATION FLOW                            │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                      │
-│  GameEvent::CombatSetup { combat_info }                             │
-│           │                                                          │
-│           ▼                                                          │
-│  ┌────────────────────────────────────┐                             │
-│  │     BobsBuddyViewModel             │                             │
-│  │           │                        │                             │
-│  │           │ Clone combat_info      │                             │
-│  │           ▼                        │                             │
-│  │    ┌─────────────────────────┐    │                             │
-│  │    │ Set is_simulating=true  │    │                             │
-│  │    │ Set status="Starting"   │    │                             │
-│  │    │ Notify UI               │    │                             │
-│  │    └─────────────────────────┘    │                             │
-│  └─────────────────┬──────────────────┘                             │
-│                    │                                                 │
-│                    │ spawn_blocking (move to thread pool)            │
-│                    ▼                                                 │
-│  ┌────────────────────────────────────┐                             │
-│  │       CombatSimulator              │                             │
-│  │  ┌──────────────────────────────┐  │                             │
-│  │  │  Prepare simulation:         │  │                             │
-│  │  │  - Convert CombatInfo to     │  │                             │
-│  │  │    SimulationState           │  │                             │
-│  │  │  - Load minion abilities     │  │                             │
-│  │  │    from CardDatabase         │  │                             │
-│  │  │  - Resolve enchantments      │  │                             │
-│  │  └──────────────────────────────┘  │                             │
-│  │                 │                   │                             │
-│  │                 │ For each iteration (e.g., 10000)               │
-│  │                 ▼                   │                             │
-│  │  ┌──────────────────────────────┐  │                             │
-│  │  │  Run single combat:          │  │                             │
-│  │  │                              │  │                             │
-│  │  │  while !combat_over {        │  │                             │
-│  │  │    1. Start of combat        │  │                             │
-│  │  │       triggers               │  │                             │
-│  │  │    2. Pick attacker          │  │                             │
-│  │  │    3. Pick defender          │  │                             │
-│  │  │    4. Resolve attack         │  │                             │
-│  │  │       - Deal damage          │  │                             │
-│  │  │       - Check deaths         │  │                             │
-│  │  │       - Process deathrattles │  │                             │
-│  │  │       - Process reborn       │  │                             │
-│  │  │    5. Switch attacker side   │  │                             │
-│  │  │  }                           │  │                             │
-│  │  │  return winner + damage      │  │                             │
-│  │  └──────────────────────────────┘  │                             │
-│  │                 │                   │                             │
-│  │                 │ Accumulate results                             │
-│  │                 ▼                   │                             │
-│  │  ┌──────────────────────────────┐  │                             │
-│  │  │  Aggregate statistics:       │  │                             │
-│  │  │  - wins / total              │  │                             │
-│  │  │  - ties / total              │  │                             │
-│  │  │  - losses / total            │  │                             │
-│  │  │  - avg damage dealt/taken    │  │                             │
-│  │  │  - lethal scenarios          │  │                             │
-│  │  └──────────────────────────────┘  │                             │
-│  └─────────────────┬──────────────────┘                             │
-│                    │                                                 │
-│                    │ SimulationResult                                │
-│                    ▼                                                 │
-│  ┌────────────────────────────────────┐                             │
-│  │     BobsBuddyViewModel             │                             │
-│  │    ┌─────────────────────────┐    │                             │
-│  │    │ Transform to display:   │    │                             │
-│  │    │ - Format percentages    │    │                             │
-│  │    │ - Calculate bar widths  │    │                             │
-│  │    │ - Format damage range   │    │                             │
-│  │    └─────────────────────────┘    │                             │
-│  │           │                        │                             │
-│  │           ▼                        │                             │
-│  │    ┌─────────────────────────┐    │                             │
-│  │    │ Set result = Some(...)  │    │                             │
-│  │    │ Set is_simulating=false │    │                             │
-│  │    │ Notify("result")        │    │                             │
-│  │    └─────────────────────────┘    │                             │
-│  └─────────────────┬──────────────────┘                             │
-│                    │                                                 │
-│                    ▼                                                 │
-│  ┌────────────────────────────────────┐                             │
-│  │       BobsBuddyPanel (GTK)         │                             │
-│  │  - Update progress bars            │                             │
-│  │  - Update percentage labels        │                             │
-│  │  - Show/hide lethal warning        │                             │
-│  └────────────────────────────────────┘                             │
-│                                                                      │
-└─────────────────────────────────────────────────────────────────────┘
+CombatStarted (watched-combat window opens)
+           │
+           ▼
+┌────────────────────────────────────┐
+│  main.rs: combat-start snapshot    │
+│  - build_battle_input(state)       │  ← sim_mapper.rs: boards, keywords,
+│  - is_dispatch_ready gate          │    enchantment merge, trinkets +
+│  - cardIds validated               │    globalInfo, dead minions excluded
+└───────────────┬────────────────────┘
+                │ dispatch (generation N) via
+                │ shared SimulatorService (tokio Mutex)
+                ▼
+┌────────────────────────────────────┐
+│  Node sidecar (sidecar/server.mjs) │  persistent, lazily started,
+│  - JSON-lines over stdio           │  worker pool (BG_SIM_WORKERS)
+│  - {"id":N,"op":"simulate",        │  card DB: bundled (offline in
+│     "input":...,"sims":8000}       │  AppImage) or developer cache
+└───────────────┬────────────────────┘
+                │ partial lines ignored → final {"id":N,"result":W/T/L%}
+                ▼
+┌────────────────────────────────────┐
+│  main.rs: stale-guard (only the    │
+│  NEWEST generation delivers),      │
+│  OddsCommand::Computed             │
+└───────────────┬────────────────────┘
+                ▼
+┌────────────────────────────────────┐
+│  OddsViewModel → OddsPanel         │
+│  (bottom-right, W/T/L % + color    │
+│   bar, >99%/<1% honesty rule;      │
+│   updates in place — no flicker)   │
+└────────────────────────────────────┘
+
+Mid-combat reruns (config: mid_combat_reruns, default ON):
+  inside the watched-combat window (CombatStarted → WatchedCombatEnded),
+  Damage/Atk/Health/Zone tag changes on combat participants pass the
+  controller's rerun gate (2 s debounce from combat start, max 4/combat)
+  → StateChange::OddsRerun → fresh build_battle_input against the CURRENT
+  state → new generation dispatched. Stale results are dropped, numbers
+  update in place. Rerun inputs deliberately NOT recorded into
+  OpponentBoards (popup keeps its combat-start snapshot).
+```
+
+### 4b. Opponent Board Capture / Popup Flow (SHIPPED)
+
+Log-based only (the screenshot pipeline was removed entirely):
+```
+Power.log TAG_CHANGE / entity stream
+           │
+           ▼
+┌────────────────────────────────────┐
+│  main.rs wiring                    │
+│  - board-affecting tag changes     │
+│  - combat-start snapshots          │
+│  - catchup deferrals + final pass  │
+│    (tracking started mid-game)     │
+└───────────────┬────────────────────┘
+                ▼
+┌────────────────────────────────────┐
+│  OpponentBoards (services/         │
+│  opponent_board/)                  │
+│  - memory: per-player snapshots    │
+│  - write-through SQLite:           │
+│    <data dir>/tracker.db           │
+│    (opponent_boards, keyed by      │
+│     game id; failures degrade)     │
+└───────────────┬────────────────────┘
+                ▼
+┌────────────────────────────────────┐
+│  OpponentBoardPopup (GTK)          │
+│  - snapshots → card tiles          │
+│  - CardArtService: HearthstoneJSON │
+│    art (cached ~/.cache/battlegro… │
+│    unds-tracker/art/)              │
+│  - stat gems, keyword pips,        │
+│    "Turn N (last seen)" staleness  │
+│  - ghost-hero resolution for       │
+│    dead opponents                  │
+└────────────────────────────────────┘
 ```
 
 ### 5. Session Tracking Flow
@@ -608,14 +596,21 @@ impl AppStateHandle {
 │  │       └──► In-memory tracking still works                    │    │
 │  └─────────────────────────────────────────────────────────────┘    │
 │                                                                      │
-│  Simulation Errors                                                   │
-│  ┌─────────────────────────────────────────────────────────────┐    │
-│  │  Unknown card / ability                                      │    │
-│  │       │                                                      │    │
-│  │       ├──► Log warning with card_id                          │    │
-│  │       ├──► Treat as vanilla minion (no abilities)            │    │
-│  │       └──► Continue simulation with reduced accuracy         │    │
-│  └─────────────────────────────────────────────────────────────┘    │
+│  Simulation Errors (shipped behavior)
+│  ┌─────────────────────────────────────────────────────────┐    │
+│  │  Unknown cardId (mapper validation)                      │    │
+│  │       │                                                  │    │
+│  │       ├──► Reject before dispatch (never silent          │    │
+│  │       │    garbage into the simulator)                   │    │
+│  │       └──► Odds panel hidden for that combat (transient) │    │
+│  │                                                          │    │
+│  │  Sidecar crash / timeout                                 │    │
+│  │       │                                                  │    │
+│  │       ├──► Respawn sidecar, retry once                   │    │
+│  │       └──► Second failure: hide odds panel silently;     │    │
+│  │            setup failures (no node) show a visible       │    │
+│  │            setup-error message                           │    │
+│  └──────────────────────────────────────────────────────────┘    │
 │                                                                      │
 └─────────────────────────────────────────────────────────────────────┘
 ```

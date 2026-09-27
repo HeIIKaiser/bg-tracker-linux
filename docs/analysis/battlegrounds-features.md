@@ -9,10 +9,10 @@ This document catalogs all Battlegrounds-specific features in Hearthstone Deck T
 | 1 | Hero Picking Stats | API | Yes | Yes |
 | 2 | Quest Picking Stats | API | Yes | Yes |
 | 3 | Trinket Picking Stats | API | Yes | Yes |
-| 4 | Bob's Buddy Combat Sim | Log + Simulation | No | Needs reimpl |
+| 4 | Bob's Buddy Combat Sim | Log + Simulation | No | Yes — shipped (Firestone simulator) |
 | 5 | Minions Browser | Local DB | No | Yes |
 | 6 | Session Recap | Memory/Local/API | Partial | Partial |
-| 7 | Opponent Board History | Memory | No | No |
+| 7 | Opponent Board History | Log | No | Yes — shipped (log-based) |
 | 8 | Turn Counter | Log | No | Yes |
 | 9 | Tier 7 Pre-Lobby | API | N/A | Yes |
 | 10 | Composition Guides | API | Premium | Yes |
@@ -105,6 +105,8 @@ This document catalogs all Battlegrounds-specific features in Hearthstone Deck T
 
 **Linux notes:** Board state extraction is portable (log-based). Simulation engine (BobsBuddy.dll) must be reimplemented in Rust.
 
+**STATUS (Sep 2026): IMPLEMENTED — an HDT-analysis doc, kept in original form above; the shipped implementation is described in `../features.md` item 4.** Shipped as Firestone's open-source simulator (`@firestone-hs/simulate-bgs-battle`, pinned 1.1.724) in a Node sidecar (`sidecar/`, JSON-lines over stdio, worker pool) owned by `src/services/simulator.rs`, fed by a log→`BgsBattleInfo` mapper (`src/services/sim_mapper.rs`: boards, keywords, enchantment merge, trinkets + globalInfo, dead minions excluded, cardId validation). Deliberate sim-input exclusions: hero powers, quests/anomalies, `validTribes`. Panel: W/T/L % + color bar, shop-dimmed, `>99%`/`<1%` honesty rule. Mid-combat reruns (2 s debounce, 4/combat cap, `mid_combat_reruns`, default ON) re-simulate inside the watched-combat window. Measured accuracy 14/16 with reruns (was 1/16); remaining gaps in `../tech-debt.md`.
+
 ---
 
 ## 5. Minions/Cards Browser
@@ -168,6 +170,8 @@ Also shows spells and buddies.
 - `Hearthstone/BattlegroundsBoardState.cs`
 
 **Linux notes:** NOT portable - requires memory reading to capture opponent boards during combat. This is a major feature gap for Linux.
+
+**STATUS (Sep 2026): IMPLEMENTED WITHOUT MEMORY READING — an HDT-analysis doc, kept in original form above; the shipped implementation is described in `../features.md` item 7.** Log-based: the `OpponentBoards` service (`src/services/opponent_board/`) keeps per-player board snapshots from the Power.log stream (SQLite history, catchup capture with deferred retries + final pass); popup shows log-derived card tiles with HearthstoneJSON art (`CardArtService`, cached under `~/.cache/battlegrounds-tracker/art/`), circular crops, stat gems, keyword pips, staleness label "Turn N (last seen)", and ghost-hero resolution for dead opponents ("Ghost (eliminated)"). The earlier screenshot pipeline was removed entirely.
 
 ---
 
@@ -409,10 +413,14 @@ Also shows spells and buddies.
 - Tier 7 pre-lobby
 
 ### Needs Reimplementation
-- Bob's Buddy combat simulator (closed-source DLL)
+- ~~Bob's Buddy combat simulator (closed-source DLL)~~ — SOLVED differently: Firestone's
+  open-source simulator (`@firestone-hs/simulate-bgs-battle`) is used as a Node
+  sidecar; no reimplementation in Rust was needed. See `features.md` item 4.
 
-### NOT Portable (Memory-based)
-- Opponent board history
+### ~~NOT Portable (Memory-based)~~
+- ~~Opponent board history~~ — SOLVED log-only: per-player board snapshots
+  from the Power.log entity stream (SQLite history, card art via
+  HearthstoneJSON). See `features.md` item 7.
 - MMR display
 - Available races detection
 - Tavern markers (shop contents)
@@ -421,7 +429,8 @@ Also shows spells and buddies.
 ### Workarounds Needed
 - **Available races:** Can potentially infer from offered minions in shop, or require manual input
 - **MMR:** Not critical - can track relative performance via placements
-- **Opponent boards:** Major feature gap - no known workaround without memory access
+- ~~**Opponent boards:** Major feature gap - no known workaround without memory access~~ —
+  SOLVED: log-based board snapshots (see above).
 
 ---
 

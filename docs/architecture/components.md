@@ -585,6 +585,100 @@ impl CardDatabase {
 
 ---
 
+### 7a. Simulator Sidecar Client (`services/simulator.rs`) — SHIPPED
+
+**Purpose:** Own the long-lived Node sidecar that runs Firestone's open-source
+BG combat simulator (`@firestone-hs/simulate-bgs-battle`, version pinned in
+`sidecar/package.json`), and expose a minimal typed surface for odds
+requests.
+
+```rust
+pub struct SimulatorService {
+    config: SimulatorConfig,          // node path, sidecar dir, workers, timeouts
+    process: Option<SidecarProcess>,  // child + stdin/stdout pipes
+    next_id: u64,                     // request ids (== odds generation)
+}
+
+impl SimulatorService {
+    pub async fn ensure_running(&mut self) -> Result<(), SimError>;  // lazy spawn
+    pub async fn ping(&mut self) -> Result<(), SimError>;            // liveness probe
+    pub async fn simulate(&mut self, input: Value, sims: u32)
+        -> Result<SimOutcome, SimError>;
+    pub async fn shutdown(&mut self) -> Result<(), SimError>;
+}
+```
+
+**Protocol (JSON-lines over stdio):**
+- Requests: `{"id": N, "op": "ping"|"simulate", "input": BgsBattleInfo,
+  "sims": K, "maxDurationMs": M}`
+- One `ready` line on startup (`{"ready":true,...,"cardsSource":...}`),
+  then `partial` progress lines, then a final `{"id": N, "result": ...}`
+  or `{"id": N, "error": "..."}` per request.
+- Responses for stale/foreign ids are ignored (mid-combat rerun
+  stale-guard); the sidecar processes one job at a time.
+
+**Key behaviors:**
+- Persistent + lazily started (cold start parses the card DB, ≤60 s ready
+  budget); killed on drop; one respawn per failed request attempt.
+- Per-request budget: 5 s readline timeout; library
+  `maxAcceptableDuration` = 4 s (self-truncating partial counts instead of
+  client abandonment).
+- Node resolution: `BG_SIM_NODE_PATH` → `PATH` search. Nodes errors are
+  typed (`SimError::NodeNotFound` etc.); setup failures (no node) produce a
+  visible panel message, transient failures hide the panel silently.
+- Sidecar dir resolution: `BG_SIM_SIDECAR_DIR` → `$APPDIR/usr/...
+  /sidecar/` → repo `sidecar/` (dev).
+
+---
+
+### 7b. Log→Sim Mapper (`services/sim_mapper.rs`) — SHIPPED
+
+**Purpose:** Convert current `GameState` entities into the `BgsBattleInfo`
+JSON the simulator expects, with cardId validation against the card DB.
+
+- Maps both boards: minion entities (cardId, atk/health incl. attached
+  enchantment stat merge, keywords, trinkets + `globalInfo` counters);
+  hero/player context; excludes dead minions (mapped health ≤ 0) — required
+  for mid-combat rerun rebuilds.
+- Deliberate exclusions: hero powers, quests/anomalies, `validTribes`.
+- Unknown cardIds are rejected (no silent garbage into the simulator).
+- The same built input feeds both the simulator dispatch and the
+  opponent-board popup tiles.
+
+---
+
+### 7c. Opponent Boards Service (`services/opponent_board/`) — SHIPPED
+
+**Purpose:** Capture and persist per-player opponent board snapshots from
+the log stream (replaces the removed screenshot pipeline; no memory
+reading).
+
+- **Memory** (`mod.rs` `OpponentBoards`): in-memory snapshots keyed by
+  player number, write-through to SQLite.
+- **Store** (`store.rs` `OpponentBoardStore`): SQLite table
+  `opponent_boards` keyed by game id, at `<data dir>/tracker.db`; write
+  failures degrade to in-memory only.
+- **Snapshots** (`snapshot.rs`): per-minion card id + stats, serialized as
+  JSON (tiles rendered by the popup).
+- **Catchup capture:** when tracking starts mid-game, snapshots for missed
+  combats are deferred and retried, with a final pass to fill gaps; inputs
+  are gated by the same dispatch-readiness checks as the simulator.
+
+---
+
+### 7d. Card Art Service (`services/card_art.rs`) — SHIPPED
+
+**Purpose:** Fetch and cache minion card art for the opponent board popup.
+
+- Downloads from HearthstoneJSON:
+  `https://art.hearthstonejson.com/v1/256x/{cardId}.jpg`
+- Caches under `~/.cache/battlegrounds-tracker/art/` (XDG-respected);
+  subsequent shows are offline.
+- Popup renders crops as 64px circular card tiles (7 per row) with stat
+  gems and keyword pips.
+
+---
+
 ## ViewModel Layer Components
 
 ### 8. Hero Picking ViewModel (`viewmodels/hero_picking.rs`)
@@ -671,52 +765,32 @@ impl CompositionViewModel {
 
 ---
 
-### 10. Bob's Buddy ViewModel (`viewmodels/bobs_buddy.rs`) - Future
+### 10. Bob's Buddy ViewModel (`ui/odds_viewmodel.rs`) — SHIPPED as OddsViewModel
 
-**Purpose:** Display combat simulation results.
+**Purpose:** State for the combat odds panel: W/T/L result display, phases
+(None/Recruit/Combat), display states (Idle/Pending/Result/SetupError/
+Hidden), minimize/restore, and the global overlay gate
+("Hearthstone running AND BG game active").
 
-```rust
-pub struct BobsBuddyViewModel {
-    // Simulation results
-    result: RefCell<Option<BobsBuddyDisplay>>,
-    is_simulating: Cell<bool>,
-    simulation_status: RefCell<String>,
-    
-    // Dependencies
-    simulator: Arc<CombatSimulator>,
-}
+- Live result during combat, last result (dimmed/stale) during shop;
+  transient failures hide the panel silently; setup failures (Node.js
+  missing) show a visible message.
+- Mid-combat rerun results update the numbers in place (no hide/flicker);
+  only the newest dispatch generation may deliver a result.
+- `state_hash()` enables 250 ms poll-based change detection in the panel.
 
-#[derive(Debug, Clone)]
-pub struct BobsBuddyDisplay {
-    pub win_rate: String,           // "45.2%"
-    pub tie_rate: String,           // "12.3%"
-    pub loss_rate: String,          // "42.5%"
-    pub win_bar_width: f64,         // 0.0 - 1.0 for UI bar
-    pub tie_bar_width: f64,
-    pub loss_bar_width: f64,
-    pub lethal_chance: Option<String>,  // "3.2%" or None if 0
-    pub damage_estimate: String,    // "+4.5 / -3.2"
-}
+Rendered by `src/ui/panels/odds_panel.rs` (bottom-right: percentages +
+proportional color bar, dimmed during shop, `>99%`/`<1%` honesty rule).
 
-impl BobsBuddyViewModel {
-    pub fn new(simulator: Arc<CombatSimulator>) -> Self;
-    
-    /// Start simulation for current combat
-    pub async fn simulate(&self, combat_info: CombatInfo);
-    
-    /// Cancel current simulation
-    pub fn cancel(&self);
-    
-    /// Get current result
-    pub fn result(&self) -> Option<BobsBuddyDisplay>;
-    pub fn is_simulating(&self) -> bool;
-    pub fn status(&self) -> String;
-}
-```
+### 10b. Opponent Board Popup (`ui/panels/opponent_board_popup.rs`) — SHIPPED
+
+**Purpose:** Popup grid of the opponent's last-seen board: 64px circular
+card-art tiles (7 per row) with stat gems, keyword pips, staleness label
+("Turn N (last seen)"). Reads from `OpponentBoards` + `CardArtService`.
+Themed background, content-driven width; dead opponents show the original
+hero with a "Ghost (eliminated)" badge.
 
 ---
-
-## UI Layer Components
 
 ### 11. Overlay Window (`ui/overlay/`)
 

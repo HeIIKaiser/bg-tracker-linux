@@ -7,6 +7,12 @@ This documentation covers the analysis, design, and implementation of a native L
 ```
 docs/
 ├── README.md                    # This file
+├── appimage.md                  # AppImage packaging & distribution
+├── features.md                  # Feature tracking (implemented + requested)
+├── improvements.md              # Enhancement tracking
+├── open-issues.md               # Bug tracking
+├── tech-debt.md                 # Architectural & quality concerns
+├── tasks.md                     # Current-phase task tracking
 ├── analysis/                    # HDT codebase analysis
 │   ├── hdt-overview.md         # HDT architecture and structure
 │   ├── battlegrounds-features.md # All BG features in HDT
@@ -14,6 +20,7 @@ docs/
 │   ├── bobs-buddy.md           # Combat simulation analysis
 │   ├── hsreplay-api.md         # HSReplay/Tier7 API integration
 │   ├── session-tracking.md     # Session and stats tracking
+│   ├── memory-reading-linux.md # Win-chances feasibility (log-only via Firestone simulator)
 │   └── overlay-system.md       # UI overlay implementation
 ├── architecture/               # New app architecture
 │   ├── overview.md             # High-level architecture
@@ -45,6 +52,9 @@ docs/
 - [Battlegrounds Features List](analysis/battlegrounds-features.md)
 - [Architecture Overview](architecture/overview.md)
 - [Implementation Roadmap](implementation/roadmap.md)
+- [Win chances & opponent board](features.md) — shipped combat sim (odds panel) + log-based opponent board popup
+- [AppImage packaging](appimage.md)
+- [Configuration reference](configuration.md)
 
 ## Project Goals
 

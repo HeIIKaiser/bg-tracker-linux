@@ -26,6 +26,34 @@ Next: implementation sessions (per AGENTS.md rules: rust-skills review, tests, d
 commit & push). Reference build order: cardId/tag fixes (ticket 02) → sidecar/ +
 simulator.rs service (05) → mapper + validation → OddsPanel (03) → Containerfile (06).
 
+### Recent Changes (Documentation reconciliation, Sep 2026)
+
+Docs-only pass (no code changes) bringing standing documentation in line with
+the shipped win-chances + log-based opponent board features:
+
+- `docs/appimage.md`: system Node.js ≥ 18 prerequisite (`BG_SIM_NODE_PATH`
+  override), bundled sidecar + node_modules + card DB (AppImage ~25MB,
+  offline odds), `BG_SIM_*` env vars, sidecar readiness logging.
+- `docs/features.md` + `docs/analysis/battlegrounds-features.md`: items 4
+  (Bob's Buddy sim → IMPLEMENTED as Firestone simulator sidecar; deliberate
+  exclusions: hero powers, quests/anomalies, validTribes) and 7
+  (Opponent Board History → IMPLEMENTED log-based, no memory reading) now
+  describe the shipped implementations; portability summary updated.
+- `docs/README.md`: added `memory-reading-linux.md` and root tracking docs to
+  the tree; "Win chances & opponent board" quick links.
+- `docs/architecture/components.md`: shipped sections for
+  `SimulatorService` + sidecar protocol, `sim_mapper`, `OpponentBoards`
+  (+SQLite), `CardArtService`, `OddsViewModel`, opponent-board popup.
+- `docs/architecture/data-flow.md`: shipped win-chances flow (incl.
+  mid-combat rerun scheduling) + opponent-board capture/popup flow;
+  simulation-error behavior corrected (cardId rejection, not vanilla-fallback).
+- New `docs/configuration.md`: user-facing config + env reference
+  (`mid_combat_reruns`, `BG_SIM_NODE_PATH`, `BG_SIM_SIDECAR_DIR`,
+  `BG_SIM_WORKERS`; defaults verified against `src/data/config.rs` and
+  `src/services/simulator.rs`).
+- Cross-checked `improvements.md` / `open-issues.md`: screenshot-pipeline
+  entries already marked OBSOLETE/REPLACED by Session C; no stragglers found.
+
 ### Recent Changes (ACC2 — mid-combat odds re-simulation, Sep 22 2026)
 
 Goal: close the last structural accuracy gap — odds were a static pre-combat

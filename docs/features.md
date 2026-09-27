@@ -32,7 +32,7 @@ Tracking new features to be implemented for the Battlegrounds Tracker Linux port
 
 ---
 
-### 17. Screenshot Timing - Multiple Screenshots with Board Detection
+### ~~17. Screenshot Timing - Multiple Screenshots with Board Detection~~ (OBSOLETE)
 **Status:** OBSOLETE — superseded by the log-based opponent board (Session C, 2026). Screenshots are no longer captured or displayed; the popup shows log-derived board snapshots with exact stats, so "transition frame" selection is not applicable.  
 **Priority:** LOW  
 **Discovered:** Feb 16 2026  
@@ -62,6 +62,47 @@ Tracking new features to be implemented for the Battlegrounds Tracker Linux port
 ---
 
 ## Resolved/Implemented Features
+
+### 4. Bob's Buddy Combat Sim — Win Chances Panel (IMPLEMENTED)
+**Status:** IMPLEMENTED (Sep 2026, Sessions FIX–ACC2)
+**Priority:** HIGH
+
+Live combat win/tie/loss odds in a bottom-right overlay panel during the
+Battlegrounds combat phase. Uses Firestone's open-source simulator
+(`@firestone-hs/simulate-bgs-battle`, version pinned) as a persistent Node.js
+sidecar (`sidecar/`, JSON-lines over stdio, worker pool, lazily started,
+owned by `src/services/simulator.rs`); a log→`BgsBattleInfo` mapper
+(`src/services/sim_mapper.rs`) feeds boards, keywords, enchantments (with
+attached-stat merge), trinkets + `globalInfo` counters, excludes dead
+minions and rejects unknown cardIds.
+
+- Odds panel: W/T/L % + proportional color bar, dimmed during the shop
+  phase, minimize/restore; `>99%` / `<1%` honesty rule for extreme results.
+- **Mid-combat reruns:** debounced re-simulation (2 s debounce, max 4 per
+  combat, config switch `mid_combat_reruns`, default ON) inside the
+  watched-combat window so in-combat scaling updates the odds.
+- Measured accuracy 14/16 predicted-vs-actual with reruns (baseline 1/16);
+  remaining gaps in `tech-debt.md`.
+
+**Deliberate sim-input exclusions:** hero powers, quests/anomalies,
+`validTribes`.
+
+---
+
+### 7. Opponent Board History Popup (IMPLEMENTED, log-based)
+**Status:** IMPLEMENTED (Session C + fixes, Sep 2026) — **no memory reading needed**
+
+Popup showing the opponent's last board as log-derived card tiles (exact
+stats, circular card-art crops via HearthstoneJSON `CardArtService` cached in
+`~/.cache/battlegrounds-tracker/art/`, stat gems, keyword pips, staleness
+label "Turn N (last seen)"). The `OpponentBoards` service
+(`src/services/opponent_board/`) stores per-player snapshots in a SQLite
+history and captures them during catchup (deferred retries + final pass)
+when tracking starts mid-game. Dead opponents resolve to their original hero
+with a "Ghost (eliminated)" badge. This replaced the screenshot pipeline
+entirely (screen capture removed).
+
+---
 
 ### ~~18. Composition Guides Panel~~ (IMPLEMENTED)
 **Status:** IMPLEMENTED (Feb 20 2026)  
@@ -104,7 +145,7 @@ From roadmap.md - high-level features planned:
 - Phase 2: GTK4 overlays with gtk4-layer-shell (COMPLETE)
 - Phase 3: HSReplay API integration
 - Phase 4: Session tracking
-- Phase 5-6: Bob's Buddy combat simulator
+- Phase 5-6: Bob's Buddy combat simulator (IMPLEMENTED — Firestone simulator sidecar + log-based opponent board popup; see items 4 and 7 above)
 - Phase 7: Polish and advanced features
 
 ---

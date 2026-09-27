@@ -7,7 +7,12 @@ The battlegrounds-tracker can be packaged as an AppImage -- a single portable fi
 The AppImage bundles:
 - The release binary (compiled with LTO, generic x86-64 target)
 - All shared libraries (GTK4, gtk4-layer-shell, Cairo, GLib, Pango, etc.)
-- ~55 shared libraries, ~18MB compressed (container build)
+- ~55 shared libraries and the combat-simulator sidecar bundle:
+  `sidecar/` server + worker scripts, vendored `node_modules`
+  (`@firestone-hs/simulate-bgs-battle` 1.1.724, pinned) and the bundled card
+  database (`firestone-cards.json`, ~3.4 MB downloaded at build time) — so
+  combat odds run **fully offline** at runtime (~25MB compressed total,
+  container build)
 
 ## Building the AppImage
 
@@ -21,7 +26,8 @@ The recommended way to build a distributable AppImage is using the container-bas
 ./scripts/build-appimage-container.sh
 ```
 
-Output: `Battlegrounds_Tracker-x86_64.AppImage` (~18MB)
+Output: `Battlegrounds_Tracker-x86_64.AppImage` (~25MB, includes the
+sidecar + node_modules + card DB)
 
 > **Why a container?** Distros like CachyOS and Gentoo compile system packages with `-march=native`, producing libraries with CPU-specific instructions (e.g., AVX-512 on Zen 5). Bundling those into an AppImage causes SIGILL crashes on machines without those CPU features. The container build avoids this entirely.
 
@@ -66,6 +72,19 @@ chmod +x Battlegrounds_Tracker-x86_64.AppImage
 - **Wayland compositor** with layer-shell support (KDE Plasma, GNOME, Sway, Hyprland)
 - **XWayland** for Hearthstone window detection
 - **FUSE** for mounting the AppImage (most distros include this by default)
+- **System Node.js ≥ 18** — the combat odds simulator runs as a Node sidecar
+  (top-level await + worker_threads need a modern runtime). The AppImage
+  intentionally does NOT bundle node: install it with your package manager
+  (`sudo pacman -S nodejs`, `sudo apt install nodejs`, ...). If node is not on
+  `PATH`, point the tracker at it:
+
+```bash
+export BG_SIM_NODE_PATH=/usr/bin/node
+./Battlegrounds_Tracker-x86_64.AppImage
+```
+
+Without Node.js the rest of the tracker works normally; only the combat
+win-chances panel shows a setup-error message.
 
 If FUSE is not available:
 ```bash
@@ -73,6 +92,24 @@ If FUSE is not available:
 ./Battlegrounds_Tracker-x86_64.AppImage --appimage-extract
 ./squashfs-root/AppRun
 ```
+
+## Simulator Sidecar (Runtime Behavior)
+
+The combat odds engine runs as a persistent Node sidecar (started lazily on
+the first combat, owned by `src/services/simulator.rs`), speaking JSON-lines
+over stdio. At runtime it is fully offline: the card database was vendored
+into the image at build time. Sidecar startup and readiness (including the
+cards source — bundled card DB or developer cache) is logged via tracing.
+
+Environment variables:
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `BG_SIM_NODE_PATH` | Explicit node binary to spawn (checked before `PATH`) | Search `PATH` for `node` |
+| `BG_SIM_SIDECAR_DIR` | Override the sidecar script directory (`server.mjs` + `node_modules/`) | `$APPDIR/usr/lib/battlegrounds-tracker/sidecar/` in an AppImage, `sidecar/` next to the crate manifest in dev builds |
+| `BG_SIM_WORKERS` | Simulator worker-thread pool size (≥1) | `2` |
+
+Resolution order for the sidecar dir: env override → AppDir layout → repo-relative fallback. See `SimulatorConfig::from_env()` in `src/services/simulator.rs`. Application options (e.g. `mid_combat_reruns`) live in the config file — see [configuration.md](configuration.md).
 
 ## Technical Notes
 
