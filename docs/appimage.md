@@ -144,8 +144,14 @@ The tracker automatically finds the Hearthstone `Power.log` file. Resolution ord
 **Bottles (Flatpak):** all directories under
 `~/.var/app/com.usebottles.bottles/data/bottles/bottles/*/drive_c/Program Files (x86)/Hearthstone/Logs`
 
-**Steam/Proton:** all directories under
-`~/.local/share/Steam/steamapps/compatdata/*/pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs`
+**Steam/Proton:** all directories under the Steam roots
+`~/.local/share/Steam`, `~/.steam/root`, and `~/.steam/steam`, checking both
+layouts:
+
+- `steamapps/compatdata/*/pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs`
+- `steamapps/compatdata/*/pfx/drive_c/Program Files (x86)/Hearthstone/Logs`
+
+The second layout is used by Hearthstone installed through Battle.net.
 
 ### Automatic log.config creation
 

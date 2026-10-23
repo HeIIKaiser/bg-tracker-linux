@@ -9,6 +9,14 @@
 - [x] Add regression tests and documentation.
 - [x] Run verification, rust-skills review, and commit/push.
 
+### Follow-up: UI startup debugging
+
+- [x] Reproduce startup with the packaged AppImage.
+- [x] Confirm the stale AppImage still searched the old Bottles log path.
+- [x] Rebuild the AppImage with Steam Battle.net discovery and verify it selects
+      the active Proton prefix.
+- [ ] User verification while entering a Battlegrounds match.
+
 ### Previous Task: Phase 5 Planning - In-Game Win Chances (wayfinder)
 
 Planning for Phase 5's win-odds feature is tracked in a wayfinder map:
