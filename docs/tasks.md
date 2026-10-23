@@ -2,7 +2,14 @@
 
 ## Current Phase: Phase 4 - Session Tracking (COMPLETE)
 
-### Current Task: Phase 5 Planning - In-Game Win Chances (wayfinder)
+### Current Task: Support Steam Battle.net Hearthstone installation
+
+- [x] Locate the active Steam Proton prefix and Hearthstone log layout.
+- [x] Update auto-discovery for Battle.net/Steam layouts.
+- [x] Add regression tests and documentation.
+- [x] Run verification, rust-skills review, and commit/push.
+
+### Previous Task: Phase 5 Planning - In-Game Win Chances (wayfinder)
 
 Planning for Phase 5's win-odds feature is tracked in a wayfinder map:
 `.scratch/win-chances/map.md` (local markdown tracker, outside the tracker repo).

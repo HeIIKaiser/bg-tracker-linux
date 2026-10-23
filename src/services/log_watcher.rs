@@ -5,6 +5,7 @@
 //! when Hearthstone creates a new session folder and switches
 //! to watching the new log file.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
@@ -98,9 +99,15 @@ impl LogWatcher {
     /// ```
     const ENV_HEARTHSTONE_LOG: &'static str = "HEARTHSTONE_LOG";
 
-    /// Suffix appended inside each Steam compatdata prefix to reach the Hearthstone Logs dir.
-    const STEAM_HS_LOGS_SUFFIX: &'static str =
-        "pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs";
+    /// Known Hearthstone log locations inside a Steam/Proton compatdata prefix.
+    ///
+    /// The AppData location is used by a direct Hearthstone install, while the
+    /// Program Files location is used when Hearthstone is installed through the
+    /// Battle.net client (including a Battle.net shortcut added to Steam).
+    const STEAM_HS_LOGS_SUFFIXES: [&'static str; 2] = [
+        "pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs",
+        "pfx/drive_c/Program Files (x86)/Hearthstone/Logs",
+    ];
 
     /// Suffix appended inside each Bottles bottle to reach the Hearthstone Logs dir.
     const BOTTLES_HS_LOGS_SUFFIX: &'static str = "drive_c/Program Files (x86)/Hearthstone/Logs";
@@ -222,7 +229,7 @@ Verbose=True
         let home = std::env::var("HOME").unwrap_or_else(|_| "/home".into());
         let fallback = PathBuf::from(home).join(format!(
             ".local/share/Steam/steamapps/compatdata/477160/{}",
-            Self::STEAM_HS_LOGS_SUFFIX
+            Self::STEAM_HS_LOGS_SUFFIXES[1]
         ));
         warn!(
             "No Hearthstone installation found. Set {} to override. Fallback: {:?}",
@@ -324,27 +331,58 @@ Verbose=True
         }
 
         // --- Steam/Proton ---
-        // Scan all compatdata: ~/.local/share/Steam/steamapps/compatdata/*/
-        let compatdata_base = home_path.join(".local/share/Steam/steamapps/compatdata");
-        if compatdata_base.is_dir() {
-            debug!("Scanning Steam compatdata: {:?}", compatdata_base);
-            if let Ok(entries) = fs::read_dir(&compatdata_base) {
-                for entry in entries.filter_map(std::result::Result::ok) {
-                    if entry.path().is_dir() {
-                        let candidate = entry.path().join(Self::STEAM_HS_LOGS_SUFFIX);
-                        if candidate.is_dir() {
-                            debug!(
-                                "Found Steam/Proton Hearthstone Logs in {:?}: {:?}",
-                                entry.file_name(),
-                                candidate
-                            );
-                            found.push(candidate);
-                        }
-                    }
+        // Steam is commonly installed at ~/.local/share/Steam, but ~/.steam/root
+        // and ~/.steam/steam are also used (and may be symlinks to that location).
+        let steam_roots = [
+            home_path.join(".local/share/Steam"),
+            home_path.join(".steam/root"),
+            home_path.join(".steam/steam"),
+        ];
+        let mut scanned_compatdata = HashSet::new();
+        for steam_root in steam_roots {
+            let compatdata_base = steam_root.join("steamapps/compatdata");
+            let identity =
+                fs::canonicalize(&compatdata_base).unwrap_or_else(|_| compatdata_base.clone());
+            if !scanned_compatdata.insert(identity) {
+                continue;
+            }
+            found.extend(Self::discover_steam_logs(&compatdata_base));
+        }
+
+        // Keep the result stable and avoid duplicates from symlinked Steam aliases.
+        let mut unique = HashSet::new();
+        found.retain(|path| unique.insert(fs::canonicalize(path).unwrap_or_else(|_| path.clone())));
+        found
+    }
+
+    /// Finds Hearthstone log directories in every Proton prefix below a Steam
+    /// `steamapps/compatdata` directory.
+    fn discover_steam_logs(compatdata_base: &Path) -> Vec<PathBuf> {
+        if !compatdata_base.is_dir() {
+            return Vec::new();
+        }
+        debug!("Scanning Steam compatdata: {:?}", compatdata_base);
+
+        let mut found = Vec::new();
+        let Ok(entries) = fs::read_dir(compatdata_base) else {
+            return found;
+        };
+        for entry in entries.filter_map(std::result::Result::ok) {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            for suffix in Self::STEAM_HS_LOGS_SUFFIXES {
+                let candidate = entry.path().join(suffix);
+                if candidate.is_dir() {
+                    debug!(
+                        "Found Steam/Proton Hearthstone Logs in {:?}: {:?}",
+                        entry.file_name(),
+                        candidate
+                    );
+                    found.push(candidate);
                 }
             }
         }
-
         found
     }
 
@@ -878,6 +916,32 @@ mod tests {
                 p,
             );
         }
+    }
+
+    #[test]
+    fn test_discover_steam_logs_supports_battlenet_program_files_layout() {
+        let temp_dir = TempDir::new().unwrap();
+        let compatdata = temp_dir.path().join("compatdata");
+        let logs_dir =
+            compatdata.join("3230199506/pfx/drive_c/Program Files (x86)/Hearthstone/Logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+
+        let paths = LogWatcher::discover_steam_logs(&compatdata);
+
+        assert_eq!(paths, vec![logs_dir]);
+    }
+
+    #[test]
+    fn test_discover_steam_logs_supports_appdata_layout() {
+        let temp_dir = TempDir::new().unwrap();
+        let compatdata = temp_dir.path().join("compatdata");
+        let logs_dir = compatdata
+            .join("477160/pfx/drive_c/users/steamuser/AppData/Local/Blizzard/Hearthstone/Logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+
+        let paths = LogWatcher::discover_steam_logs(&compatdata);
+
+        assert_eq!(paths, vec![logs_dir]);
     }
 
     #[test]

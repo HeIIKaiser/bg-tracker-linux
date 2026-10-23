@@ -69,6 +69,10 @@ Handled by `src/data/config.rs`; unknown keys are forward-compatible
 
 - `HEARTHSTONE_LOG` — override the Hearthstone `Power.log` path (also
   settable as the first CLI argument). See `appimage.md`.
+- Steam/Proton auto-discovery checks Steam roots under `~/.steam` and
+  `~/.local/share/Steam`. It supports both the direct Hearthstone AppData
+  layout and Battle.net installs at
+  `pfx/drive_c/Program Files (x86)/Hearthstone/Logs`.
 - `XDG_CACHE_HOME` — relocates the card-art cache
   (`$XDG_CACHE_HOME/battlegrounds-tracker/art/`, HearthstoneJSON images)
   and the developer-firestone-cards cache used for tests.
