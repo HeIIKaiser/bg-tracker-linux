@@ -7,6 +7,8 @@ pub mod api;
 pub mod card_art;
 pub mod game_id;
 pub mod hover_detector;
+pub mod leaderboard;
+pub mod mmr;
 pub mod log_parser;
 pub mod log_watcher;
 pub mod opponent_board;

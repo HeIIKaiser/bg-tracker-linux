@@ -23,7 +23,7 @@ use gdk4;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, Label, Orientation, Window};
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use crate::ui::layer::{Edge, KeyboardMode, Layer, OverlayLayer};
 use std::sync::Arc;
 use std::sync::RwLock;
 use std::time::Duration;

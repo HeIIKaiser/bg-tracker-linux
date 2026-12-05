@@ -14,7 +14,7 @@ use gdk4;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Label, Orientation, Window};
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use crate::ui::layer::{Edge, KeyboardMode, Layer, OverlayLayer};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;

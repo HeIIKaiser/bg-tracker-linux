@@ -91,7 +91,7 @@ impl X11GeometryDetector {
     }
 
     /// Find the Hearthstone window by searching the window tree.
-    fn find_hearthstone_window(&self) -> Result<Option<Window>, X11Error> {
+    pub fn find_hearthstone_window(&self) -> Result<Option<Window>, X11Error> {
         self.find_window_recursive(self.root)
     }
 
@@ -210,7 +210,7 @@ impl X11GeometryDetector {
     }
 
     /// Get the geometry of a window in screen coordinates.
-    fn get_window_geometry(&self, window: Window) -> Result<WindowGeometry, X11Error> {
+    pub fn get_window_geometry(&self, window: Window) -> Result<WindowGeometry, X11Error> {
         // Get window geometry relative to parent
         let geom = self.conn.get_geometry(window)?.reply()?;
 

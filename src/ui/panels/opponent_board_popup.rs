@@ -21,7 +21,7 @@ use gdk4::prelude::GdkCairoContextExt;
 use gtk4::cairo;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, DrawingArea, Label, Orientation, Overlay, Window};
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use crate::ui::layer::{Edge, KeyboardMode, Layer, OverlayLayer};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock, RwLock};

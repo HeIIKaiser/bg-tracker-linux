@@ -330,6 +330,21 @@ Verbose=True
             }
         }
 
+        // --- Lutris / plain Wine prefixes ---
+        // Lutris installs Battle.net into ~/Games/<name>/ (e.g. ~/Games/battlenet).
+        let games_base = home_path.join("Games");
+        if games_base.is_dir()
+            && let Ok(entries) = fs::read_dir(&games_base)
+        {
+            for entry in entries.filter_map(std::result::Result::ok) {
+                let candidate = entry.path().join(Self::BOTTLES_HS_LOGS_SUFFIX);
+                if candidate.is_dir() {
+                    debug!("Found Lutris/Wine Hearthstone Logs: {:?}", candidate);
+                    found.push(candidate);
+                }
+            }
+        }
+
         // --- Steam/Proton ---
         // Steam is commonly installed at ~/.local/share/Steam, but ~/.steam/root
         // and ~/.steam/steam are also used (and may be symlinks to that location).

@@ -447,6 +447,11 @@ fn service_pending_combat_sim(
 }
 
 fn main() -> glib::ExitCode {
+    // GNOME has no layer-shell: run the UI under XWayland so the overlay
+    // can be placed above the game. Must happen before any thread starts.
+    // SAFETY: first statement of main, single-threaded.
+    unsafe { battlegrounds_tracker::ui::layer::select_gdk_backend() };
+
     // Initialize logging to both stdout and file
     // Use ~/bglnx-tracker/logs/ so the log path is predictable regardless of CWD (e.g. AppImage)
     let home = std::env::var("HOME").unwrap_or_else(|_| "/home".into());
@@ -665,6 +670,18 @@ fn main() -> glib::ExitCode {
                 return;
             }
         };
+
+        // MMR on hover: OCR the tooltip name, look it up on the 8000+ leaderboard.
+        if std::env::var("BGT_MMR").map(|v| v != "0").unwrap_or(true) {
+            let badge = battlegrounds_tracker::ui::panels::mmr_badge::MmrBadge::new();
+            let (mmr_tx, mmr_rx) = async_channel::unbounded();
+            battlegrounds_tracker::services::mmr::start(mmr_tx);
+            glib::spawn_future_local(async move {
+                while let Ok(ev) = mmr_rx.recv().await {
+                    badge.handle(&ev);
+                }
+            });
+        }
 
         // Clone viewmodels for the child builder closure
         let builder_viewmodel = Arc::clone(&activate_viewmodel);

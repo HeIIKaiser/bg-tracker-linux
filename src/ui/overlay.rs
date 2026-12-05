@@ -25,7 +25,7 @@
 use gdk4::prelude::SurfaceExt;
 use gtk4::prelude::*;
 use gtk4::{ApplicationWindow, CssProvider};
-use gtk4_layer_shell::{Edge, Layer, LayerShell};
+use crate::ui::layer::{Edge, Layer, OverlayLayer};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -54,7 +54,7 @@ impl OverlayManager {
     ///
     /// Returns `None` if not running on a Wayland session.
     pub fn new(app: &gtk4::Application) -> Option<Self> {
-        if !Self::is_wayland_session() {
+        if !Self::is_wayland_session() && std::env::var_os("DISPLAY").is_none() {
             tracing::warn!("Not running on Wayland - overlay requires Wayland session");
             return None;
         }
@@ -394,7 +394,7 @@ impl OverlayManager {
         window.set_exclusive_zone(-1);
 
         // Enable keyboard interactivity: None means no keyboard focus
-        window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
+        window.set_keyboard_mode(crate::ui::layer::KeyboardMode::None);
 
         // Configure positioning based on geometry
         if let Some(geom) = geometry {
@@ -494,7 +494,7 @@ impl OverlayWindow {
     /// Returns `None` if not running on a Wayland session.
     pub fn new(app: &gtk4::Application) -> Option<Self> {
         // Check for Wayland session
-        if !Self::is_wayland_session() {
+        if !Self::is_wayland_session() && std::env::var_os("DISPLAY").is_none() {
             tracing::warn!("Not running on Wayland - overlay requires Wayland session");
             return None;
         }
@@ -521,7 +521,7 @@ impl OverlayWindow {
         window.set_exclusive_zone(-1);
 
         // Enable keyboard interactivity: None means no keyboard focus
-        window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
+        window.set_keyboard_mode(crate::ui::layer::KeyboardMode::None);
 
         // Apply transparent CSS
         Self::apply_transparent_style(&window);

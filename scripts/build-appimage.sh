@@ -91,8 +91,8 @@ ensure_tool "linuxdeploy" "${LINUXDEPLOY}" "${LINUXDEPLOY_URL}"
 
 # --- Build release binary ----------------------------------------------------
 
-log "Building release binary..."
-cargo build --release --manifest-path "${PROJECT_DIR}/Cargo.toml"
+log "Building release binary (generic x86-64, runs on any 64-bit CPU)..."
+RUSTFLAGS="${RUSTFLAGS:--C target-cpu=x86-64}" cargo build --release --manifest-path "${PROJECT_DIR}/Cargo.toml"
 
 BINARY="${PROJECT_DIR}/target/release/${APP_NAME}"
 [[ -f "${BINARY}" ]] || die "Release binary not found at ${BINARY}"
@@ -150,6 +150,22 @@ node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "${CAR
 
 # --- Bundle shared libraries with linuxdeploy --------------------------------
 
+# --- Bundled OCR (MMR on hover) ---
+TESS_BIN="${TESSERACT_BIN:-/usr/bin/tesseract}"
+TESS_DATA="${TESSDATA_DIR:-/usr/share/tesseract-ocr/5/tessdata}"
+EXTRA_EXEC=()
+if [[ -x "${TESS_BIN}" && -d "${TESS_DATA}" ]]; then
+    log "Bundling tesseract (${TESS_BIN}) with eng/rus/pol/deu data..."
+    cp "${TESS_BIN}" "${APPDIR}/usr/bin/tesseract"
+    mkdir -p "${APPDIR}/usr/share/tessdata"
+    for l in eng rus pol deu osd; do
+        [[ -f "${TESS_DATA}/${l}.traineddata" ]] && cp "${TESS_DATA}/${l}.traineddata" "${APPDIR}/usr/share/tessdata/"
+    done
+    EXTRA_EXEC=(--executable "${APPDIR}/usr/bin/tesseract")
+else
+    log "WARNING: tesseract not found; MMR will need a system tesseract"
+fi
+
 log "Bundling shared libraries..."
 
 # Disable linuxdeploy's bundled strip -- it's too old for modern .relr.dyn sections
@@ -161,6 +177,7 @@ export NO_STRIP=1
 "${LINUXDEPLOY}" \
     --appdir "${APPDIR}" \
     --executable "${APPDIR}/usr/bin/${APP_NAME}" \
+    "${EXTRA_EXEC[@]}" \
     --desktop-file "${APPDIR}/usr/share/applications/${APP_NAME}.desktop" \
     --icon-file "${APPDIR}/usr/share/icons/hicolor/scalable/apps/${APP_NAME}.svg" \
     --output appimage

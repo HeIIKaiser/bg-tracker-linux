@@ -7,7 +7,7 @@
 
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, EventControllerMotion, Label, Orientation, Window};
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use crate::ui::layer::{Edge, KeyboardMode, Layer, OverlayLayer};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -439,7 +439,7 @@ impl OpponentListWindow {
         let mut monitor_width = 1920;
 
         // Try to get the actual monitor the window is on
-        if let Some(monitor) = window.monitor() {
+        if let Some(monitor) = crate::ui::layer::monitor_of(window) {
             let geom = monitor.geometry();
             monitor_x = geom.x();
             monitor_y = geom.y();
