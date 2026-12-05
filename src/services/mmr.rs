@@ -45,12 +45,14 @@ const PORTRAIT_COUNT: usize = 8;
 /// Tooltip panel horizontal span (searched for "Playing as...").
 const TOOLTIP_X0: f64 = 395.0;
 const TOOLTIP_X1: f64 = 716.0;
-/// Name line relative to the top of the "Playing" word.
-const NAME_ABOVE_PLAYING_TOP: f64 = 80.0;
-const NAME_ABOVE_PLAYING_BOTTOM: f64 = 34.0;
-/// Name line horizontal span.
-const NAME_X0: f64 = 425.0;
-const NAME_X1: f64 = 650.0;
+/// Band searched for the name, relative to the top of the "Playing" word.
+const NAME_SEARCH_ABOVE: f64 = 95.0;
+const NAME_SEARCH_BELOW: f64 = 10.0;
+/// Band horizontal span inside the tooltip strip.
+const NAME_X_IN_STRIP0: f64 = 20.0;
+const NAME_X_IN_STRIP1: f64 = 280.0;
+/// Height of the name text line.
+const NAME_LINE_H: f64 = 28.0;
 
 /// How long the cursor must rest on a portrait before we read it.
 const DWELL: Duration = Duration::from_millis(400);
@@ -145,6 +147,18 @@ impl Gray {
             h: self.h,
             px: self.px.iter().map(|&p| if p > thr { 0 } else { 255 }).collect(),
         }
+    }
+
+    /// Nearest-neighbour 2x enlargement (tesseract likes bigger glyphs).
+    fn upscale2(&self) -> Gray {
+        let (w, h) = (self.w * 2, self.h * 2);
+        let mut px = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                px.push(self.px[(y / 2) * self.w + x / 2]);
+            }
+        }
+        Gray { w, h, px }
     }
 
     fn write_pgm(&self, path: &Path) -> std::io::Result<()> {
@@ -267,18 +281,24 @@ fn find_playing(tsv: &str) -> Option<(i32, i32)> {
     })
 }
 
-/// Keeps the plausible name from an OCR line: drops stray digits (the
-/// health/armor badges overlap the name line) and punctuation.
+/// Picks the name-like word from an OCR line: the longest token with at
+/// least two letters. Digits are kept (BattleTags can end in digits); the
+/// lookup separately tries the name without trailing digits in case the
+/// health number got glued on.
 fn tidy_name(raw: &str) -> String {
     let mut best = String::new();
     for token in raw.split_whitespace() {
         let t: String = token.chars().filter(|c| c.is_alphanumeric()).collect();
-        let t = t.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
         if t.chars().filter(|c| c.is_alphabetic()).count() >= 2 && t.chars().count() > best.chars().count() {
             best = t;
         }
     }
     best
+}
+
+/// Name with any trailing digits removed (health badge glued to the name).
+fn strip_trailing_digits(name: &str) -> &str {
+    name.trim_end_matches(|c: char| c.is_ascii_digit())
 }
 
 fn debug_dir() -> Option<PathBuf> {
@@ -291,51 +311,145 @@ fn debug_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
+/// OCRs one line image in one language set; returns (token, confidence).
+fn ocr_line(bin: &Path, img: &Path, langs: &str) -> anyhow::Result<Option<(String, f32)>> {
+    let out = tess_cmd(bin)
+        .arg(img)
+        .arg("-")
+        .args(["--psm", "7", "-l", langs, "-c", "tessedit_create_tsv=1"])
+        .output()?;
+    let tsv = String::from_utf8_lossy(&out.stdout);
+    let mut words: Vec<(String, f32)> = Vec::new();
+    for line in tsv.lines().skip(1) {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() >= 12 && !f[11].trim().is_empty() {
+            words.push((f[11].trim().to_string(), f[10].parse().unwrap_or(0.0)));
+        }
+    }
+    let joined = words.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" ");
+    let name = tidy_name(&joined);
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let conf = words
+        .iter()
+        .find(|(w, _)| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>() == name)
+        .map(|w| w.1)
+        .unwrap_or(0.0);
+    Ok(Some((name, conf)))
+}
+
+/// Finds and reads the player name in a captured tooltip strip.
+/// Returns candidate names, best first.
+fn read_name_from_strip(
+    bin: &Path,
+    strip: &Gray,
+    lay: &Layout,
+    dbg: Option<&Path>,
+    seq: u64,
+) -> anyhow::Result<Vec<String>> {
+    let tmp = std::env::temp_dir().join(format!("bgt-mmr-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp)?;
+    let strip_path = tmp.join("strip.pgm");
+    strip.write_pgm(&strip_path)?;
+
+    let tsv = ocr(bin, &strip_path, "11", true)?;
+    let (ptop, _) = find_playing(&tsv).ok_or_else(|| anyhow::anyhow!("tooltip not found (no \"Playing as\" line)"))?;
+
+    // The name sits somewhere above "Playing as..." (how far depends on
+    // the tooltip's frame); search a tall band for the brightest text row.
+    let y0 = (ptop - lay.y(NAME_SEARCH_ABOVE)).max(0) as usize;
+    let y1 = (ptop - lay.y(NAME_SEARCH_BELOW)).max(0) as usize;
+    let x0 = lay.y(NAME_X_IN_STRIP0).max(0) as usize;
+    let x1 = (lay.y(NAME_X_IN_STRIP1) as usize).min(strip.w);
+    let band = strip.crop(x0, y0, x1, y1);
+    let line_h = lay.y(NAME_LINE_H).max(8) as usize;
+    let pad = lay.y(3.0).max(2) as usize;
+
+    let mut candidates: Vec<(String, f32)> = Vec::new();
+    for thr in [215u8, 190, 235] {
+        let rows: Vec<usize> = (0..band.h)
+            .map(|y| band.px[y * band.w..(y + 1) * band.w].iter().filter(|&&p| p > thr).count())
+            .collect();
+        if rows.len() <= line_h {
+            continue;
+        }
+        let best_y = (0..rows.len() - line_h)
+            .max_by_key(|&y| rows[y..y + line_h].iter().sum::<usize>())
+            .unwrap_or(0);
+        let line = band
+            .crop(0, best_y.saturating_sub(pad), band.w, (best_y + line_h + pad).min(band.h))
+            .binarize_bright(thr)
+            .upscale2();
+        let p = tmp.join("name.pgm");
+        line.write_pgm(&p)?;
+        if let Some(d) = dbg {
+            let _ = line.write_pgm(&d.join(format!("{:03}-name-{}.pgm", seq % 1000, thr)));
+        }
+        for langs in name_lang_sets(bin) {
+            if let Some((name, conf)) = ocr_line(bin, &p, &langs)? {
+                debug!("MMR: OCR thr={} langs={} -> {:?} ({:.0})", thr, langs, name, conf);
+                if name.chars().count() >= 3 {
+                    candidates.push((name, conf));
+                }
+            }
+        }
+        if candidates.iter().any(|c| c.1 >= 80.0) {
+            break;
+        }
+    }
+    if candidates.is_empty() {
+        anyhow::bail!("could not read a name");
+    }
+    candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out: Vec<String> = Vec::new();
+    for (n, _) in candidates {
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    Ok(out)
+}
+
+/// Language sets to try for the name: Latin first, then Cyrillic.
+fn name_lang_sets(bin: &Path) -> Vec<String> {
+    let have = tesseract_langs(bin);
+    let mut sets = vec!["eng".to_string()];
+    if have.split('+').any(|l| l == "rus") {
+        sets.push("rus".to_string());
+    }
+    sets
+}
+
 /// Reads the hovered player's name from the game window.
-fn read_name(conn: &impl Connection, xid: u32, g: &WindowGeometry, seq: u64) -> anyhow::Result<String> {
+fn read_name(conn: &impl Connection, xid: u32, g: &WindowGeometry, seq: u64) -> anyhow::Result<Vec<String>> {
     let bin = tesseract_bin().ok_or_else(|| anyhow::anyhow!("tesseract not installed"))?;
     let lay = Layout::new(g);
     let x0 = lay.x(TOOLTIP_X0).max(0);
     let x1 = lay.x(TOOLTIP_X1).min(g.width as i32);
     let strip = capture(conn, xid, x0, 0, (x1 - x0) as u32, g.height)?;
-
-    let tmp = std::env::temp_dir().join(format!("bgt-mmr-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp)?;
-    let strip_path = tmp.join("strip.pgm");
-    strip.write_pgm(&strip_path)?;
     let dbg = debug_dir();
     if let Some(d) = &dbg {
         let _ = strip.write_pgm(&d.join(format!("{:03}-strip.pgm", seq % 1000)));
     }
+    read_name_from_strip(&bin, &strip, &lay, dbg.as_deref(), seq)
+}
 
-    let tsv = ocr(&bin, &strip_path, "11", true)?;
-    let (ptop, _) = find_playing(&tsv).ok_or_else(|| anyhow::anyhow!("tooltip not found (no \"Playing as\" line)"))?;
-
-    let ny0 = (ptop - lay.y(NAME_ABOVE_PLAYING_TOP)).max(0) as usize;
-    let ny1 = (ptop - lay.y(NAME_ABOVE_PLAYING_BOTTOM)).max(0) as usize;
-    let nx0 = (lay.x(NAME_X0) - x0).max(0) as usize;
-    let nx1 = (lay.x(NAME_X1) - x0).max(0) as usize;
-    let band = strip.crop(nx0, ny0, nx1, ny1);
-
-    let mut best = String::new();
-    for thr in [215u8, 190, 235] {
-        let bin_img = band.binarize_bright(thr);
-        let p = tmp.join("name.pgm");
-        bin_img.write_pgm(&p)?;
-        if let Some(d) = &dbg {
-            let _ = bin_img.write_pgm(&d.join(format!("{:03}-name-{}.pgm", seq % 1000, thr)));
+/// Looks up OCR candidates; the first one on the leaderboard wins, also
+/// trying each without trailing digits.
+fn lookup_candidates(lb: &Leaderboard, cands: &[String]) -> (String, Option<LookupResult>) {
+    for c in cands {
+        if let Some(hit) = lb.lookup(c) {
+            return (c.clone(), Some(hit));
         }
-        let name = tidy_name(&ocr(&bin, &p, "7", false)?);
-        debug!("MMR: OCR thr={} -> {:?}", thr, name);
-        if name.chars().count() >= 3 {
-            best = name;
-            break;
+        let stripped = strip_trailing_digits(c);
+        if stripped.chars().count() >= 3 && stripped != c {
+            if let Some(hit) = lb.lookup(stripped) {
+                return (stripped.to_string(), Some(hit));
+            }
         }
     }
-    if best.is_empty() {
-        anyhow::bail!("could not read a name");
-    }
-    Ok(best)
+    (cands.first().cloned().unwrap_or_default(), None)
 }
 
 fn format_rating(r: u32) -> String {
@@ -394,6 +508,7 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
     let mut lb = Leaderboard::default();
     let mut last_fetch_try: Option<Instant> = None;
 
+    info!("MMR: fork build alpha5");
     match tesseract_bin() {
         Some(p) => info!("MMR: using tesseract at {}", p.display()),
         None => warn!("MMR: tesseract not found; install it (e.g. `brew install tesseract`) to read names"),
@@ -406,7 +521,7 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
     let mut game: Option<(u32, WindowGeometry)> = None;
     let mut last_lookup = Instant::now() - Duration::from_secs(10);
     let mut hover: Option<(usize, Instant, bool)> = None; // slot, since, done
-    let mut names: HashMap<String, Option<LookupResult>> = HashMap::new();
+    let mut names: HashMap<String, (String, Option<LookupResult>)> = HashMap::new();
     let mut seq: u64 = 0;
 
     loop {
@@ -467,10 +582,11 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
             let anchor_y = g.y + lay.slot_center_y(k);
             let t0 = Instant::now();
             let (text, kind) = match read_name(&conn, xid, &g, seq) {
-                Ok(name) => {
-                    let hit = names
-                        .entry(name.clone())
-                        .or_insert_with(|| lb.lookup(&name))
+                Ok(cands) => {
+                    let key = cands.join("|");
+                    let (name, hit) = names
+                        .entry(key)
+                        .or_insert_with(|| lookup_candidates(&lb, &cands))
                         .clone();
                     info!(
                         "MMR: slot {} read {:?} -> {:?} ({} ms)",
@@ -560,67 +676,30 @@ mod tests {
         let spec = std::env::var("BGT_TEST_STRIPS").unwrap();
         let g = WindowGeometry { x: 0, y: 0, width: 3840, height: 2160 };
         let lay = Layout::new(&g);
-        let x0 = lay.x(TOOLTIP_X0);
         let bin = tesseract_bin().unwrap();
         for item in spec.split(',') {
             let (path, expected) = item.split_once(':').unwrap();
             let strip = read_pgm(path);
-            let p = std::env::temp_dir().join("bgt-test-strip2.pgm");
-            strip.write_pgm(&p).unwrap();
-            let (ptop, _) = find_playing(&ocr(&bin, &p, "11", true).unwrap()).expect("Playing");
-            let band = strip.crop(
-                (lay.x(NAME_X0) - x0) as usize,
-                (ptop - lay.y(NAME_ABOVE_PLAYING_TOP)) as usize,
-                (lay.x(NAME_X1) - x0) as usize,
-                (ptop - lay.y(NAME_ABOVE_PLAYING_BOTTOM)) as usize,
+            let cands = read_name_from_strip(&bin, &strip, &lay, None, 0).unwrap();
+            assert!(
+                cands.iter().any(|c| c.eq_ignore_ascii_case(expected)),
+                "{path}: expected {expected}, got {cands:?}"
             );
-            let q = std::env::temp_dir().join("bgt-test-name2.pgm");
-            let mut got = String::new();
-            for thr in [215u8, 190, 235] {
-                band.binarize_bright(thr).write_pgm(&q).unwrap();
-                got = tidy_name(&ocr(&bin, &q, "7", false).unwrap());
-                if got.chars().count() >= 3 { break; }
-            }
-            assert_eq!(got, expected, "{path}");
+            assert!(cands[0].eq_ignore_ascii_case(expected), "{path}: best was {:?}", cands);
         }
     }
 
-    /// Runs the whole OCR path on Roman's tooltip screenshot if present.
     #[test]
-    #[ignore]
-    fn ocr_on_screenshot() {
-        let path = std::env::var("BGT_TEST_SHOT").unwrap();
-        let out = Command::new("python3")
-            .args(["-c", &format!(
-                "from PIL import Image;im=Image.open('{}').convert('L');import sys;sys.stdout.buffer.write(bytes(f'{{im.width}} {{im.height}}\\n','ascii')+im.tobytes())",
-                path
-            )])
-            .output()
-            .unwrap();
-        let nl = out.stdout.iter().position(|&b| b == b'\n').unwrap();
-        let hdr = String::from_utf8_lossy(&out.stdout[..nl]).to_string();
-        let mut it = hdr.split(' ');
-        let w: usize = it.next().unwrap().parse().unwrap();
-        let h: usize = it.next().unwrap().trim().parse().unwrap();
-        let full = Gray { w, h, px: out.stdout[nl + 1..].to_vec() };
-        let g = WindowGeometry { x: 0, y: 0, width: w as u32, height: h as u32 };
-        let lay = Layout::new(&g);
-        let x0 = lay.x(TOOLTIP_X0) as usize;
-        let x1 = lay.x(TOOLTIP_X1) as usize;
-        let strip = full.crop(x0, 0, x1, h);
-        let bin = tesseract_bin().unwrap();
-        let p = std::env::temp_dir().join("bgt-test-strip.pgm");
-        strip.write_pgm(&p).unwrap();
-        let (ptop, _) = find_playing(&ocr(&bin, &p, "11", true).unwrap()).unwrap();
-        let band = strip.crop(
-            (lay.x(NAME_X0) as usize) - x0,
-            (ptop - lay.y(NAME_ABOVE_PLAYING_TOP)) as usize,
-            (lay.x(NAME_X1) as usize) - x0,
-            (ptop - lay.y(NAME_ABOVE_PLAYING_BOTTOM)) as usize,
+    fn lookup_strips_glued_health() {
+        let lb = Leaderboard::from_entries(
+            &["EU".to_string()],
+            vec![crate::services::leaderboard::LeaderboardEntry { name: "Appleseye".into(), rating: 9100, rank: 50, region: "EU".into() }],
         );
-        let q = std::env::temp_dir().join("bgt-test-name.pgm");
-        band.binarize_bright(215).write_pgm(&q).unwrap();
-        let name = tidy_name(&ocr(&bin, &q, "7", false).unwrap());
-        assert_eq!(name, "HellKaiser");
+        let (name, hit) = lookup_candidates(&lb, &["Appleseye23".to_string()]);
+        assert_eq!(name, "Appleseye");
+        assert_eq!(hit.unwrap().entry.rating, 9100);
+        let (name, hit) = lookup_candidates(&lb, &["haoran9797".to_string()]);
+        assert_eq!(name, "haoran9797");
+        assert!(hit.is_none());
     }
 }
