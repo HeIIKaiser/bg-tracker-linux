@@ -123,6 +123,14 @@ impl OverlayManager {
 
         inner.geometry = geometry;
 
+        // The full-size overlay is an empty, transparent sheet (all panels
+        // are their own windows). Under X11 a game-sized override-redirect
+        // window only risks covering the game, so don't create it there.
+        if crate::ui::layer::backend() == crate::ui::layer::Backend::X11 {
+            tracing::debug!("X11 overlay mode: skipping empty full-size overlay window");
+            return;
+        }
+
         tracing::info!("Creating new overlay window (geometry: {:?})", geometry);
 
         let window = Self::create_layer_shell_window(&self.app, geometry);

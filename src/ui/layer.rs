@@ -75,6 +75,12 @@ pub unsafe fn select_gdk_backend() {
     if use_x11 && std::env::var_os("DISPLAY").is_some() {
         // SAFETY: caller guarantees no other threads are running yet.
         unsafe { std::env::set_var("GDK_BACKEND", "x11") };
+        // GPU rendering of see-through X11 windows comes out black on some
+        // setups (seen on GNOME + NVIDIA); the panels are small, so draw
+        // them in software, which keeps transparency working.
+        if std::env::var_os("GSK_RENDERER").is_none() {
+            unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
+        }
     }
 }
 
