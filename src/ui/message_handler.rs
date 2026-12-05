@@ -144,6 +144,8 @@ impl UiMessageHandler {
         match cmd {
             WindowCommand::HearthstoneRunning => {
                 self.hs_running.set(true);
+                GAME_RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+                GAME_SEEN.store(true, std::sync::atomic::Ordering::SeqCst);
                 info!("Hearthstone detected");
                 // Keep the odds viewmodel's overlay gate in sync (Bug 3: it
                 // was only updated on HearthstoneStopped, so the gate stayed
@@ -162,6 +164,8 @@ impl UiMessageHandler {
             WindowCommand::HearthstoneStopped => {
                 info!("Hearthstone stopped - hiding overlay");
                 self.hs_running.set(false);
+                GAME_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+                schedule_quit_if_game_stays_closed();
                 self.bg_active.set(false);
                 self.overlay.hide();
                 self.control_bar.hide();
@@ -568,4 +572,37 @@ impl UiMessageHandler {
     pub fn odds_window(&self) -> &Rc<OddsPanelWindow> {
         &self.odds_window
     }
+}
+
+
+/// Whether Hearthstone is running, as last reported by the window detector.
+static GAME_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether Hearthstone has been seen running since the tracker started
+/// (if you start the tracker first, it waits for the game).
+static GAME_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Seconds Hearthstone must stay closed before the tracker quits (so a
+/// game restart doesn't take the tracker down with it).
+const QUIT_AFTER_GAME_CLOSED_SECS: u32 = 15;
+
+/// Quits the tracker if Hearthstone is still closed after a grace period.
+/// Disable with `BGT_QUIT_WITH_GAME=0`.
+fn schedule_quit_if_game_stays_closed() {
+    if std::env::var("BGT_QUIT_WITH_GAME").map(|v| v == "0").unwrap_or(false)
+        || !GAME_SEEN.load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    gtk4::glib::timeout_add_seconds_local_once(QUIT_AFTER_GAME_CLOSED_SECS, move || {
+        if GAME_RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        info!("Hearthstone has been closed for {}s - quitting", QUIT_AFTER_GAME_CLOSED_SECS);
+        if let Some(app) = gtk4::gio::Application::default() {
+            use gtk4::prelude::ApplicationExt;
+            app.quit();
+        } else {
+            std::process::exit(0);
+        }
+    });
 }
