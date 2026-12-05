@@ -390,7 +390,14 @@ impl SimulatorService {
             }
             return Err(SimError::NodeNotFound);
         }
-        search_path("node").ok_or(SimError::NodeNotFound)
+        search_path("node")
+            .or_else(|| {
+                // Homebrew on Bazzite / Fedora Atomic isn't on PATH when the
+                // app is started from the desktop rather than a terminal.
+                let brew = PathBuf::from("/home/linuxbrew/.linuxbrew/bin/node");
+                brew.is_file().then_some(brew)
+            })
+            .ok_or(SimError::NodeNotFound)
     }
 
     async fn spawn(&mut self) -> Result<(), SimError> {
