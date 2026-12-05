@@ -57,6 +57,8 @@ pub struct OpponentListWindow {
     content_box: GtkBox,
     /// Whether the panel content is expanded (visible).
     is_expanded: Rc<Cell<bool>>,
+    /// Whether the app wants the panel shown (X11 maps it only when expanded).
+    wants_visible: Rc<Cell<bool>>,
     /// Current opponent list, keyed by player number.
     opponents: Rc<RefCell<HashMap<i32, OpponentInfo>>>,
     /// Callback when user hovers over an opponent.
@@ -153,6 +155,7 @@ impl OpponentListWindow {
             container,
             content_box,
             is_expanded,
+            wants_visible: Rc::new(Cell::new(false)),
             opponents,
             hover_callback,
             current_hover,
@@ -162,6 +165,15 @@ impl OpponentListWindow {
 
     /// Show the opponent list window.
     pub fn show(&self) {
+        self.wants_visible.set(true);
+        // Collapsed, this window is fully transparent. X11 windows can't
+        // rely on transparency (it renders black on some setups), so in
+        // X11 mode only map it while expanded.
+        if crate::ui::layer::backend() == crate::ui::layer::Backend::X11 && !self.is_expanded.get() {
+            debug!("Opponent list collapsed: not mapping in X11 mode");
+            self.window.set_visible(false);
+            return;
+        }
         info!("Showing opponent list window");
         self.window.present();
     }
@@ -169,6 +181,7 @@ impl OpponentListWindow {
     /// Hide the opponent list window.
     pub fn hide(&self) {
         debug!("Hiding opponent list window");
+        self.wants_visible.set(false);
         self.window.set_visible(false);
     }
 
@@ -489,6 +502,13 @@ impl OpponentListWindow {
                 self.content_box.set_visible(false);
                 self.container.remove_css_class("expanded");
                 debug!("Opponents panel collapsed (via control bar)");
+            }
+            if crate::ui::layer::backend() == crate::ui::layer::Backend::X11 && self.wants_visible.get() {
+                if expanded {
+                    self.window.present();
+                } else {
+                    self.window.set_visible(false);
+                }
             }
         }
     }

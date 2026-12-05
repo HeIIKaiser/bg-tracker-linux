@@ -36,6 +36,10 @@ impl MmrBadge {
 
         let label = Label::new(None);
         label.add_css_class("mmr-badge");
+        // X11 windows here can't show transparent corners (they turn black).
+        if crate::ui::layer::backend() == crate::ui::layer::Backend::X11 {
+            label.add_css_class("square");
+        }
         window.set_child(Some(&label));
 
         let css = CssProvider::new();
@@ -53,6 +57,7 @@ impl MmrBadge {
             }
             .mmr-badge.rated { border-color: #e0b44c; color: #ffd978; }
             .mmr-badge.unrated { color: #c9c2b4; border-color: #5c5566; }
+            .mmr-badge.square { border-radius: 0; }
             .mmr-badge.info { color: #9fb7d9; border-color: #3e5672; font-size: 11pt; }
             ",
         );
