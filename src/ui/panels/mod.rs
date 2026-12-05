@@ -5,6 +5,7 @@ pub mod control_bar;
 pub mod hero_picking;
 pub mod hero_picking_window;
 pub mod mmr_badge;
+pub mod mmr_lobby;
 pub mod odds_panel;
 pub mod opponent_board_popup;
 pub mod opponent_list;

@@ -54,9 +54,25 @@ const NAME_X_IN_STRIP1: f64 = 280.0;
 /// Height of the name text line.
 const NAME_LINE_H: f64 = 28.0;
 
+const TOOLTIP_NOT_FOUND: &str = "tooltip not found (no \"Playing as\" line)";
+
 /// How long the cursor must rest on a portrait before we read it.
 const DWELL: Duration = Duration::from_millis(400);
 const POLL: Duration = Duration::from_millis(60);
+
+/// Bumped by the UI whenever a new Battlegrounds game starts, so the
+/// lobby list can start over.
+pub static GAME_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// One player read from a tooltip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LobbyRow {
+    pub name: String,
+    /// Leaderboard rating, `None` when not on the 8000+ leaderboard.
+    pub rating: Option<u32>,
+    pub region: Option<String>,
+    pub rank: Option<u32>,
+}
 
 /// What the UI should show.
 #[derive(Debug, Clone)]
@@ -68,6 +84,10 @@ pub enum MmrEvent {
         anchor_y: i32,
         text: String,
         kind: BadgeKind,
+        /// The player read, if reading worked.
+        row: Option<LobbyRow>,
+        /// Game window, for placing the lobby panel.
+        game: WindowGeometry,
     },
     /// Cursor left the portraits.
     Hide,
@@ -122,11 +142,13 @@ impl Layout {
     }
 }
 
-/// Grayscale image.
+/// Grayscale image, with an optional mask of saturated-red pixels (the
+/// health drop behind the HP number next to the name).
 struct Gray {
     w: usize,
     h: usize,
     px: Vec<u8>,
+    red: Vec<bool>,
 }
 
 impl Gray {
@@ -134,10 +156,14 @@ impl Gray {
         let (x1, y1) = (x1.min(self.w), y1.min(self.h));
         let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
         let mut px = Vec::with_capacity(w * h);
+        let mut red = Vec::new();
         for y in y0..y1 {
             px.extend_from_slice(&self.px[y * self.w + x0..y * self.w + x1]);
+            if !self.red.is_empty() {
+                red.extend_from_slice(&self.red[y * self.w + x0..y * self.w + x1]);
+            }
         }
-        Gray { w, h, px }
+        Gray { w, h, px, red }
     }
 
     /// White text on art: keep only very bright pixels, black on white.
@@ -146,6 +172,7 @@ impl Gray {
             w: self.w,
             h: self.h,
             px: self.px.iter().map(|&p| if p > thr { 0 } else { 255 }).collect(),
+            red: Vec::new(),
         }
     }
 
@@ -158,7 +185,7 @@ impl Gray {
                 px.push(self.px[(y / 2) * self.w + x / 2]);
             }
         }
-        Gray { w, h, px }
+        Gray { w, h, px, red: Vec::new() }
     }
 
     fn write_pgm(&self, path: &Path) -> std::io::Result<()> {
@@ -180,18 +207,153 @@ fn capture(conn: &impl Connection, xid: u32, x: i32, y: i32, w: u32, h: u32) -> 
         anyhow::bail!("short image: {} bytes for {}x{}", data.len(), w, h);
     }
     let mut px = Vec::with_capacity(n);
+    let mut red = Vec::with_capacity(n);
     for i in 0..n {
         let b = data[i * bpp] as u32;
         let g = data[i * bpp + 1] as u32;
         let r = data[i * bpp + 2] as u32;
         px.push(((r * 299 + g * 587 + b * 114) / 1000) as u8);
+        red.push(is_drop_red(r, g, b));
     }
     // An all-black capture means the window contents aren't readable
     // this way (e.g. presented directly by the GPU).
     if px.iter().all(|&p| p < 8) {
         anyhow::bail!("captured image is completely black");
     }
-    Ok(Gray { w: w as usize, h: h as usize, px })
+    Ok(Gray { w: w as usize, h: h as usize, px, red })
+}
+
+/// Saturated red of the health drop.
+fn is_drop_red(r: u32, g: u32, b: u32) -> bool {
+    r > 130 && r > 2 * g && r > 2 * b
+}
+
+// --- "Playing as..." template matching -----------------------------------
+
+/// Grayscale picture of the "Playing as..." line, cut from a 3840x2160
+/// client. Matching it is faster and much steadier than OCR-ing the
+/// whole tall strip.
+const PLAYING_TPL_PGM: &[u8] = include_bytes!("../../assets/mmr_playing_as_4k.pgm");
+/// Offset from the template's top to the top of the word "Playing" (4K px).
+const PLAYING_TPL_TOP_OFFSET_4K: f64 = 4.0;
+/// Below this normalized correlation there's no tooltip.
+const PLAYING_MIN_SCORE: f64 = 0.5;
+
+fn parse_pgm(d: &[u8]) -> Option<Gray> {
+    let mut fields = Vec::new();
+    let mut i = 0;
+    while fields.len() < 4 {
+        while i < d.len() && d[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let st = i;
+        while i < d.len() && !d[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        fields.push(String::from_utf8_lossy(d.get(st..i)?).to_string());
+    }
+    i += 1;
+    let w: usize = fields[1].parse().ok()?;
+    let h: usize = fields[2].parse().ok()?;
+    Some(Gray { w, h, px: d.get(i..i + w * h)?.to_vec(), red: Vec::new() })
+}
+
+/// Box-filter resize by factor `f` (> 0).
+fn resize(img: &Gray, f: f64) -> Gray {
+    let w = ((img.w as f64 * f).round() as usize).max(1);
+    let h = ((img.h as f64 * f).round() as usize).max(1);
+    let mut px = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let sy0 = (y as f64 / f) as usize;
+        let sy1 = ((((y + 1) as f64) / f) as usize).clamp(sy0 + 1, img.h);
+        for x in 0..w {
+            let sx0 = (x as f64 / f) as usize;
+            let sx1 = ((((x + 1) as f64) / f) as usize).clamp(sx0 + 1, img.w);
+            let mut sum = 0u32;
+            let mut n = 0u32;
+            for yy in sy0..sy1.min(img.h) {
+                for xx in sx0..sx1.min(img.w) {
+                    sum += img.px[yy * img.w + xx] as u32;
+                    n += 1;
+                }
+            }
+            px.push((sum / n.max(1)) as u8);
+        }
+    }
+    Gray { w, h, px, red: Vec::new() }
+}
+
+/// Zero-mean normalized cross-correlation of `t` placed at (x, y) in `s`.
+fn ncc_at(s: &Gray, t: &Gray, tmean: f64, tnorm: f64, x: usize, y: usize) -> f64 {
+    let n = (t.w * t.h) as f64;
+    let mut sum = 0.0;
+    for ty in 0..t.h {
+        for tx in 0..t.w {
+            sum += s.px[(y + ty) * s.w + x + tx] as f64;
+        }
+    }
+    let smean = sum / n;
+    let (mut num, mut sden) = (0.0, 0.0);
+    for ty in 0..t.h {
+        for tx in 0..t.w {
+            let a = s.px[(y + ty) * s.w + x + tx] as f64 - smean;
+            let b = t.px[ty * t.w + tx] as f64 - tmean;
+            num += a * b;
+            sden += a * a;
+        }
+    }
+    num / (sden.sqrt() * tnorm + 1e-6)
+}
+
+fn tpl_stats(t: &Gray) -> (f64, f64) {
+    let n = (t.w * t.h) as f64;
+    let mean = t.px.iter().map(|&p| p as f64).sum::<f64>() / n;
+    let norm = t.px.iter().map(|&p| (p as f64 - mean).powi(2)).sum::<f64>().sqrt();
+    (mean, norm)
+}
+
+/// Finds the "Playing as..." line; returns (top of "Playing", score).
+fn find_playing_tpl(strip: &Gray, window_h: u32) -> Option<(i32, f64)> {
+    static TPL: OnceLock<Option<Gray>> = OnceLock::new();
+    let base = TPL.get_or_init(|| parse_pgm(PLAYING_TPL_PGM)).as_ref()?;
+    let scale = window_h as f64 / 2160.0;
+    let tpl = if (scale - 1.0).abs() < 0.01 { Gray { w: base.w, h: base.h, px: base.px.clone(), red: Vec::new() } } else { resize(base, scale) };
+    if strip.w < tpl.w || strip.h < tpl.h {
+        return None;
+    }
+    // Coarse search at 1/4 scale, then refine at full scale.
+    let f = 4usize;
+    let cs = resize(strip, 1.0 / f as f64);
+    let ct = resize(&tpl, 1.0 / f as f64);
+    let (cm, cn) = tpl_stats(&ct);
+    let mut best = (f64::MIN, 0usize, 0usize);
+    if cs.w >= ct.w && cs.h >= ct.h {
+        for y in 0..=cs.h - ct.h {
+            for x in 0..=cs.w - ct.w {
+                let sc = ncc_at(&cs, &ct, cm, cn, x, y);
+                if sc > best.0 {
+                    best = (sc, x, y);
+                }
+            }
+        }
+    }
+    let (tm, tn) = tpl_stats(&tpl);
+    let (cx, cy) = (best.1 * f, best.2 * f);
+    let r = 2 * f;
+    let mut fine = (f64::MIN, cx, cy);
+    for y in cy.saturating_sub(r)..=(cy + r).min(strip.h - tpl.h) {
+        for x in cx.saturating_sub(r)..=(cx + r).min(strip.w - tpl.w) {
+            let sc = ncc_at(strip, &tpl, tm, tn, x, y);
+            if sc > fine.0 {
+                fine = (sc, x, y);
+            }
+        }
+    }
+    debug!("MMR: \"Playing as\" match score {:.2} at y={}", fine.0, fine.2);
+    if fine.0 < PLAYING_MIN_SCORE {
+        return None;
+    }
+    Some((fine.2 as i32 + (PLAYING_TPL_TOP_OFFSET_4K * scale).round() as i32, fine.0))
 }
 
 fn tesseract_bin() -> Option<PathBuf> {
@@ -350,11 +512,17 @@ fn read_name_from_strip(
 ) -> anyhow::Result<Vec<String>> {
     let tmp = std::env::temp_dir().join(format!("bgt-mmr-{}", std::process::id()));
     std::fs::create_dir_all(&tmp)?;
-    let strip_path = tmp.join("strip.pgm");
-    strip.write_pgm(&strip_path)?;
 
-    let tsv = ocr(bin, &strip_path, "11", true)?;
-    let (ptop, _) = find_playing(&tsv).ok_or_else(|| anyhow::anyhow!("tooltip not found (no \"Playing as\" line)"))?;
+    let ptop = match find_playing_tpl(strip, (lay.s * 1080.0).round() as u32) {
+        Some((y, _)) => y,
+        None => {
+            // Fallback: OCR the strip for the word "Playing".
+            let strip_path = tmp.join("strip.pgm");
+            strip.write_pgm(&strip_path)?;
+            let tsv = ocr(bin, &strip_path, "11", true)?;
+            find_playing(&tsv).map(|p| p.0).ok_or_else(|| anyhow::anyhow!(TOOLTIP_NOT_FOUND))?
+        }
+    };
 
     // The name sits somewhere above "Playing as..." (how far depends on
     // the tooltip's frame); search a tall band for the brightest text row.
@@ -377,10 +545,9 @@ fn read_name_from_strip(
         let best_y = (0..rows.len() - line_h)
             .max_by_key(|&y| rows[y..y + line_h].iter().sum::<usize>())
             .unwrap_or(0);
-        let line = band
-            .crop(0, best_y.saturating_sub(pad), band.w, (best_y + line_h + pad).min(band.h))
-            .binarize_bright(thr)
-            .upscale2();
+        let line_full = band.crop(0, best_y.saturating_sub(pad), band.w, (best_y + line_h + pad).min(band.h));
+        let cut = name_right_edge(&line_full, thr, lay);
+        let line = line_full.crop(0, 0, cut, line_full.h).binarize_bright(thr).upscale2();
         let p = tmp.join("name.pgm");
         line.write_pgm(&p)?;
         if let Some(d) = dbg {
@@ -411,6 +578,30 @@ fn read_name_from_strip(
     Ok(out)
 }
 
+/// Right edge of the name: stop before the HP number. The number sits on
+/// a red drop; from where the red starts, step left to the first column
+/// without bright text (the gap between name and number).
+fn name_right_edge(line: &Gray, thr: u8, lay: &Layout) -> usize {
+    if line.red.is_empty() {
+        return line.w;
+    }
+    let col_red = |x: usize| (0..line.h).filter(|&y| line.red[y * line.w + x]).count();
+    let col_bright = |x: usize| (0..line.h).filter(|&y| line.px[y * line.w + x] > thr).count();
+    let start = line.w * 3 / 10;
+    let Some(red_x) = (start..line.w).find(|&x| col_red(x) * 8 > line.h) else {
+        return line.w;
+    };
+    let max_back = lay.y(18.0).max(4) as usize;
+    let mut x = red_x;
+    while x > start && red_x - x < max_back {
+        if col_bright(x) == 0 {
+            return x;
+        }
+        x -= 1;
+    }
+    red_x.saturating_sub(lay.y(2.0).max(1) as usize)
+}
+
 /// Language sets to try for the name: Latin first, then Cyrillic.
 fn name_lang_sets(bin: &Path) -> Vec<String> {
     let have = tesseract_langs(bin);
@@ -427,12 +618,26 @@ fn read_name(conn: &impl Connection, xid: u32, g: &WindowGeometry, seq: u64) -> 
     let lay = Layout::new(g);
     let x0 = lay.x(TOOLTIP_X0).max(0);
     let x1 = lay.x(TOOLTIP_X1).min(g.width as i32);
-    let strip = capture(conn, xid, x0, 0, (x1 - x0) as u32, g.height)?;
     let dbg = debug_dir();
-    if let Some(d) = &dbg {
-        let _ = strip.write_pgm(&d.join(format!("{:03}-strip.pgm", seq % 1000)));
+    // The tooltip fades in; if it isn't readable yet, look again shortly.
+    let mut last_err = anyhow::anyhow!(TOOLTIP_NOT_FOUND);
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let strip = capture(conn, xid, x0, 0, (x1 - x0) as u32, g.height)?;
+        if let Some(d) = &dbg {
+            let _ = strip.write_pgm(&d.join(format!("{:03}-strip.pgm", seq % 1000)));
+        }
+        match read_name_from_strip(&bin, &strip, &lay, dbg.as_deref(), seq) {
+            Ok(names) => return Ok(names),
+            Err(e) => {
+                debug!("MMR: attempt {} failed: {:#}", attempt + 1, e);
+                last_err = e;
+            }
+        }
     }
-    read_name_from_strip(&bin, &strip, &lay, dbg.as_deref(), seq)
+    Err(last_err)
 }
 
 /// Looks up OCR candidates; the first one on the leaderboard wins, also
@@ -452,7 +657,7 @@ fn lookup_candidates(lb: &Leaderboard, cands: &[String]) -> (String, Option<Look
     (cands.first().cloned().unwrap_or_default(), None)
 }
 
-fn format_rating(r: u32) -> String {
+pub fn format_rating(r: u32) -> String {
     let s = r.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -508,7 +713,7 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
     let mut lb = Leaderboard::default();
     let mut last_fetch_try: Option<Instant> = None;
 
-    info!("MMR: fork build alpha5");
+    info!("MMR: fork build alpha6");
     match tesseract_bin() {
         Some(p) => info!("MMR: using tesseract at {}", p.display()),
         None => warn!("MMR: tesseract not found; install it (e.g. `brew install tesseract`) to read names"),
@@ -581,6 +786,7 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
             let anchor_x = g.x + lay.x(PORTRAIT_X);
             let anchor_y = g.y + lay.slot_center_y(k);
             let t0 = Instant::now();
+            let mut row: Option<LobbyRow> = None;
             let (text, kind) = match read_name(&conn, xid, &g, seq) {
                 Ok(cands) => {
                     let key = cands.join("|");
@@ -595,6 +801,12 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
                         hit.as_ref().map(|h| (&h.entry.name, h.entry.rating, h.fuzzy)),
                         t0.elapsed().as_millis()
                     );
+                    row = Some(LobbyRow {
+                        name: hit.as_ref().map(|h| h.entry.name.clone()).unwrap_or_else(|| name.clone()),
+                        rating: hit.as_ref().map(|h| h.entry.rating),
+                        region: hit.as_ref().map(|h| h.entry.region.clone()),
+                        rank: hit.as_ref().map(|h| h.entry.rank),
+                    });
                     badge_for(&name, hit.as_ref(), !lb.is_empty())
                 }
                 Err(e) => {
@@ -604,7 +816,7 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
             };
             // Still hovering the same slot?
             if matches!(hover, Some((s, _, _)) if s == k) {
-                let _ = tx.send_blocking(MmrEvent::Show { anchor_x, anchor_y, text, kind });
+                let _ = tx.send_blocking(MmrEvent::Show { anchor_x, anchor_y, text, kind, row, game: g });
             }
         }
 
@@ -652,8 +864,12 @@ mod tests {
         assert_eq!(format_rating(950), "950");
     }
 
-    fn read_pgm(path: &str) -> Gray {
+    /// Reads a PGM (gray) or PPM (color, gives the red mask) strip.
+    fn read_strip(path: &str) -> Gray {
         let d = std::fs::read(path).unwrap();
+        if d.starts_with(b"P5") {
+            return parse_pgm(&d).unwrap();
+        }
         let mut fields = Vec::new();
         let mut i = 0;
         while fields.len() < 4 {
@@ -665,7 +881,14 @@ mod tests {
         i += 1;
         let w: usize = fields[1].parse().unwrap();
         let h: usize = fields[2].parse().unwrap();
-        Gray { w, h, px: d[i..i + w * h].to_vec() }
+        let mut px = Vec::with_capacity(w * h);
+        let mut red = Vec::with_capacity(w * h);
+        for k in 0..w * h {
+            let (r, g, b) = (d[i + 3 * k] as u32, d[i + 3 * k + 1] as u32, d[i + 3 * k + 2] as u32);
+            px.push(((r * 299 + g * 587 + b * 114) / 1000) as u8);
+            red.push(is_drop_red(r, g, b));
+        }
+        Gray { w, h, px, red }
     }
 
     /// Name reading on strips captured on Roman's machine (4K client).
@@ -679,7 +902,7 @@ mod tests {
         let bin = tesseract_bin().unwrap();
         for item in spec.split(',') {
             let (path, expected) = item.split_once(':').unwrap();
-            let strip = read_pgm(path);
+            let strip = read_strip(path);
             let cands = read_name_from_strip(&bin, &strip, &lay, None, 0).unwrap();
             assert!(
                 cands.iter().any(|c| c.eq_ignore_ascii_case(expected)),

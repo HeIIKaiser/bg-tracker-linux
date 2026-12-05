@@ -10,6 +10,9 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
   at 8,000+. Everyone else shows as "under 8,000".
   The tooltip is copied straight out of the game window over X11, not with a
   desktop screenshot, so GNOME doesn't flash the screen.
+- **Lobby MMR box.** Everyone you've hovered this game, sorted by rating, with
+  their leaderboard rank, on the right side of the game. Clears when a new
+  game starts.
 - **Overlay on GNOME.** GNOME has no wlr-layer-shell, so the panels used to land as
   ordinary windows on whatever monitor GNOME chose. On GNOME the UI now runs under
   XWayland (like the game) and places its own override-redirect windows above the

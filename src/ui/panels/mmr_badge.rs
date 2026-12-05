@@ -81,7 +81,7 @@ impl MmrBadge {
     pub fn handle(&self, ev: &MmrEvent) {
         match ev {
             MmrEvent::Hide => self.window.set_visible(false),
-            MmrEvent::Show { anchor_x, anchor_y, text, kind } => {
+            MmrEvent::Show { anchor_x, anchor_y, text, kind, .. } => {
                 self.label.set_text(text);
                 for c in ["rated", "unrated", "info"] {
                     self.label.remove_css_class(c);
@@ -92,6 +92,9 @@ impl MmrBadge {
                     BadgeKind::Info => "info",
                 });
                 self.place(*anchor_x, *anchor_y);
+                // Re-map so the window takes the new text's size.
+                self.window.set_visible(false);
+                self.window.set_default_size(1, 1);
                 self.window.set_visible(true);
             }
         }

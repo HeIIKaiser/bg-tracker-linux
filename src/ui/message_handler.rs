@@ -297,6 +297,8 @@ impl UiMessageHandler {
     fn handle_game(&self, cmd: &GameCommand) {
         match cmd {
             GameCommand::Started { game_id } => {
+                crate::services::mmr::GAME_GENERATION
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 info!("BG game started (game_id={})", game_id);
                 self.bg_active.set(true);
                 self.update_odds_gate();
