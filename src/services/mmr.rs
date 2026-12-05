@@ -238,7 +238,9 @@ fn ocr(bin: &Path, img: &Path, psm: &str, tsv: bool) -> anyhow::Result<String> {
     let mut cmd = tess_cmd(bin);
     cmd.arg(img).arg("-").arg("--psm").arg(psm).arg("-l").arg(langs);
     if tsv {
-        cmd.arg("tsv");
+        // Direct setting rather than the "tsv" config file, which a
+        // bundled tessdata may not include.
+        cmd.arg("-c").arg("tessedit_create_tsv=1");
     }
     let out = cmd.output()?;
     if !out.status.success() {
@@ -532,6 +534,55 @@ mod tests {
         assert_eq!(format_rating(17526), "17,526");
         assert_eq!(format_rating(8001), "8,001");
         assert_eq!(format_rating(950), "950");
+    }
+
+    fn read_pgm(path: &str) -> Gray {
+        let d = std::fs::read(path).unwrap();
+        let mut fields = Vec::new();
+        let mut i = 0;
+        while fields.len() < 4 {
+            while d[i].is_ascii_whitespace() { i += 1; }
+            let st = i;
+            while !d[i].is_ascii_whitespace() { i += 1; }
+            fields.push(String::from_utf8_lossy(&d[st..i]).to_string());
+        }
+        i += 1;
+        let w: usize = fields[1].parse().unwrap();
+        let h: usize = fields[2].parse().unwrap();
+        Gray { w, h, px: d[i..i + w * h].to_vec() }
+    }
+
+    /// Name reading on strips captured on Roman's machine (4K client).
+    /// BGT_TEST_STRIPS="path:Expected,path:Expected"
+    #[test]
+    #[ignore]
+    fn names_from_captured_strips() {
+        let spec = std::env::var("BGT_TEST_STRIPS").unwrap();
+        let g = WindowGeometry { x: 0, y: 0, width: 3840, height: 2160 };
+        let lay = Layout::new(&g);
+        let x0 = lay.x(TOOLTIP_X0);
+        let bin = tesseract_bin().unwrap();
+        for item in spec.split(',') {
+            let (path, expected) = item.split_once(':').unwrap();
+            let strip = read_pgm(path);
+            let p = std::env::temp_dir().join("bgt-test-strip2.pgm");
+            strip.write_pgm(&p).unwrap();
+            let (ptop, _) = find_playing(&ocr(&bin, &p, "11", true).unwrap()).expect("Playing");
+            let band = strip.crop(
+                (lay.x(NAME_X0) - x0) as usize,
+                (ptop - lay.y(NAME_ABOVE_PLAYING_TOP)) as usize,
+                (lay.x(NAME_X1) - x0) as usize,
+                (ptop - lay.y(NAME_ABOVE_PLAYING_BOTTOM)) as usize,
+            );
+            let q = std::env::temp_dir().join("bgt-test-name2.pgm");
+            let mut got = String::new();
+            for thr in [215u8, 190, 235] {
+                band.binarize_bright(thr).write_pgm(&q).unwrap();
+                got = tidy_name(&ocr(&bin, &q, "7", false).unwrap());
+                if got.chars().count() >= 3 { break; }
+            }
+            assert_eq!(got, expected, "{path}");
+        }
     }
 
     /// Runs the whole OCR path on Roman's tooltip screenshot if present.

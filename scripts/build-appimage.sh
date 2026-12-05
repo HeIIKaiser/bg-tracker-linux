@@ -158,6 +158,7 @@ if [[ -x "${TESS_BIN}" && -d "${TESS_DATA}" ]]; then
     log "Bundling tesseract (${TESS_BIN}) with eng/rus/pol/deu data..."
     cp "${TESS_BIN}" "${APPDIR}/usr/bin/tesseract"
     mkdir -p "${APPDIR}/usr/share/tessdata"
+    [[ -d "${TESS_DATA}/configs" ]] && cp -r "${TESS_DATA}/configs" "${APPDIR}/usr/share/tessdata/"
     for l in eng rus pol deu osd; do
         [[ -f "${TESS_DATA}/${l}.traineddata" ]] && cp "${TESS_DATA}/${l}.traineddata" "${APPDIR}/usr/share/tessdata/"
     done
