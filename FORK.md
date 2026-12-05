@@ -41,14 +41,9 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
 
 ## Releasing
 
-Bump `version` in `Cargo.toml`, commit, then tag and push:
-
-```bash
-git tag v0.3.1 && git push origin main v0.3.1
-```
-
-`.github/workflows/release.yml` builds the AppImage on GitHub and attaches it to a
-release. Running trackers pick it up on their next check. The repo must be public
+Bump `version` in `Cargo.toml`, commit and push to `main`. When no tag
+`v<version>` exists yet, `.github/workflows/release.yml` builds the AppImage on
+GitHub, creates the tag and publishes the release. Running trackers pick it up on their next check. The repo must be public
 for the updater to see releases without a token.
 
 ## Layout calibration

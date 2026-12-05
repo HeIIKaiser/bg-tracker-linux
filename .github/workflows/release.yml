@@ -1,16 +1,17 @@
-# Builds the AppImage and publishes it as a GitHub Release when a version
-# tag (v*) is pushed. The tracker's auto-updater downloads the
-# ".AppImage" asset of the latest release.
+# Builds the AppImage and publishes it as a GitHub Release.
+# The tracker's auto-updater downloads the ".AppImage" asset of the latest
+# release.
 #
-#   git tag v0.3.1 && git push origin v0.3.1
-#
-# The tag must match the version in Cargo.toml.
+# To release: bump `version` in Cargo.toml and push to main. If there is no
+# tag v<version> yet, this workflow builds the AppImage, creates the tag and
+# publishes the release. Pushes that don't change the version do nothing
+# beyond the version check.
 
 name: Release AppImage
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -21,18 +22,23 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Check tag matches Cargo.toml
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Is this version already released?
+        id: ver
         run: |
-          tag="${GITHUB_REF_NAME#v}"
           ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          if [ "$tag" != "$ver" ]; then
-            echo "Tag v$tag does not match Cargo.toml version $ver" >&2
-            exit 1
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/v$ver" >/dev/null; then
+            echo "v$ver already released - nothing to do"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: System packages
+        if: steps.ver.outputs.release == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -42,6 +48,7 @@ jobs:
             file desktop-file-utils patchelf
 
       - name: gtk4-layer-shell (not packaged for Ubuntu 24.04)
+        if: steps.ver.outputs.release == 'true'
         run: |
           git clone --depth 1 --branch v1.1.1 https://github.com/wmww/gtk4-layer-shell.git /tmp/gtk4-layer-shell
           cd /tmp/gtk4-layer-shell
@@ -50,33 +57,34 @@ jobs:
           sudo ninja -C build install
 
       - uses: actions/setup-node@v4
+        if: steps.ver.outputs.release == 'true'
         with:
           node-version: 22
 
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.ver.outputs.release == 'true'
 
       - uses: Swatinem/rust-cache@v2
+        if: steps.ver.outputs.release == 'true'
 
       - name: Tests
+        if: steps.ver.outputs.release == 'true'
         run: cargo test --lib -- --skip test_default_log_path
 
       - name: Build AppImage
+        if: steps.ver.outputs.release == 'true'
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           bash scripts/build-appimage.sh
           mv Battlegrounds_Tracker-x86_64.AppImage BG_Tracker_MMR-x86_64.AppImage
 
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish release (creates the tag)
+        if: steps.ver.outputs.release == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: v${{ steps.ver.outputs.version }}
           files: BG_Tracker_MMR-x86_64.AppImage
           generate_release_notes: true
-
-      - name: Keep build as artifact (manual runs)
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: BG_Tracker_MMR-x86_64.AppImage
-          path: BG_Tracker_MMR-x86_64.AppImage
