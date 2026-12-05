@@ -671,6 +671,8 @@ fn main() -> glib::ExitCode {
             }
         };
 
+        battlegrounds_tracker::services::updater::start();
+
         // MMR on hover: OCR the tooltip name, look it up on the 8000+ leaderboard.
         if std::env::var("BGT_MMR").map(|v| v != "0").unwrap_or(true) {
             let badge = battlegrounds_tracker::ui::panels::mmr_badge::MmrBadge::new();

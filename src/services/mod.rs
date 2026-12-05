@@ -14,5 +14,6 @@ pub mod log_watcher;
 pub mod opponent_board;
 pub mod sim_mapper;
 pub mod simulator;
+pub mod updater;
 pub mod window_detector;
 pub mod x11_geometry;

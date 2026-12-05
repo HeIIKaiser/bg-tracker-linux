@@ -713,7 +713,7 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
     let mut lb = Leaderboard::default();
     let mut last_fetch_try: Option<Instant> = None;
 
-    info!("MMR: fork build alpha6");
+    info!("MMR: fork build v{}", env!("CARGO_PKG_VERSION"));
     match tesseract_bin() {
         Some(p) => info!("MMR: using tesseract at {}", p.display()),
         None => warn!("MMR: tesseract not found; install it (e.g. `brew install tesseract`) to read names"),

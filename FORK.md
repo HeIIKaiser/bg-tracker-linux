@@ -19,6 +19,11 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
   game. KDE, Sway and Hyprland keep using layer-shell.
 - **Generic x86-64 builds.** `scripts/build-appimage.sh` builds with
   `-C target-cpu=x86-64`, so the AppImage runs on any 64-bit CPU.
+- **Quits with the game.** 15 seconds after Hearthstone closes, the tracker exits
+  too (only once it has seen the game running, so you can start it first).
+- **Auto-update.** Run as an AppImage, it checks this repo's latest GitHub Release
+  20 s after start and every 6 hours, downloads a newer AppImage over the running
+  file, and shows a desktop notification; the new version is used on next start.
 - **Lutris prefixes.** Logs under `~/Games/<prefix>/drive_c/Program Files (x86)/Hearthstone/Logs`
   are found automatically.
 
@@ -31,6 +36,20 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
 | `BGT_REGIONS` | `EU,US,AP` | Leaderboard regions to load, first wins when names collide |
 | `BGT_MMR_DEBUG` | on | `0` stops saving OCR crops to `~/bglnx-tracker/mmr-debug/` |
 | `BGT_TESSERACT` | bundled | Path to a different `tesseract` binary |
+| `BGT_QUIT_WITH_GAME` | on | `0` keeps the tracker running after Hearthstone closes |
+| `BGT_AUTO_UPDATE` | on | `0` turns off update checks |
+
+## Releasing
+
+Bump `version` in `Cargo.toml`, commit, then tag and push:
+
+```bash
+git tag v0.3.1 && git push origin main v0.3.1
+```
+
+`.github/workflows/release.yml` builds the AppImage on GitHub and attaches it to a
+release. Running trackers pick it up on their next check. The repo must be public
+for the updater to see releases without a token.
 
 ## Layout calibration
 
