@@ -460,6 +460,8 @@ fn main() -> glib::ExitCode {
         let _ = std::fs::create_dir_all(&logs_dir);
     }
 
+    // Keep the previous run's log, so a problem isn't wiped by the next start.
+    let _ = std::fs::rename(logs_dir.join("tracker.log"), logs_dir.join("tracker.log.1"));
     let log_file = File::create(logs_dir.join("tracker.log")).expect("Failed to create log file");
 
     // Create a layer for stdout
@@ -672,6 +674,32 @@ fn main() -> glib::ExitCode {
         };
 
         battlegrounds_tracker::services::updater::start();
+
+        // Once an update is downloaded, restart into it at a safe moment:
+        // on the Battlegrounds menu or with Hearthstone closed, never mid-game.
+        {
+            let app_for_update = gtk_app.clone();
+            glib::timeout_add_local(std::time::Duration::from_secs(5), move || {
+                use std::sync::atomic::Ordering;
+                if !battlegrounds_tracker::services::updater::UPDATE_READY.load(Ordering::Relaxed) {
+                    return glib::ControlFlow::Continue;
+                }
+                let in_menu = battlegrounds_tracker::services::mmr::MENU_VISIBLE.load(Ordering::Relaxed);
+                let game_open = battlegrounds_tracker::services::mmr::GAME_GEOMETRY
+                    .lock()
+                    .map(|g| g.is_some())
+                    .unwrap_or(true);
+                if !(in_menu || !game_open) {
+                    return glib::ControlFlow::Continue;
+                }
+                if battlegrounds_tracker::services::updater::spawn_restart() {
+                    info!("Restarting into the downloaded update");
+                    app_for_update.quit();
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            });
+        }
 
         // Counters strip and session stats (they poll shared state).
         let counters_panel = battlegrounds_tracker::ui::panels::counters_panel::CountersPanel::new();

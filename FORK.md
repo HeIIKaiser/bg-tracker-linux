@@ -36,8 +36,12 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
 - **Quits with the game.** 15 seconds after Hearthstone closes, the tracker exits
   too (only once it has seen the game running, so you can start it first).
 - **Auto-update.** Run as an AppImage, it checks this repo's latest GitHub Release
-  20 s after start and every 6 hours, downloads a newer AppImage over the running
-  file, and shows a desktop notification; the new version is used on next start.
+  20 s after start and every 30 minutes, downloads a newer AppImage over the
+  running file, shows a desktop notification, and restarts into it at a safe
+  moment (Battlegrounds menu on screen, or Hearthstone closed; never mid-game).
+- **Mid-game restarts.** If the tracker is restarted during a game, its in-game
+  panels come back even when the log replay finishes before Hearthstone's window
+  is found. The previous run's log is kept as `tracker.log.1`.
 - **Lutris prefixes.** Logs under `~/Games/<prefix>/drive_c/Program Files (x86)/Hearthstone/Logs`
   are found automatically.
 

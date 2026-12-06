@@ -33,7 +33,26 @@ fn first_check_delay() -> Duration {
         .map(Duration::from_secs)
         .unwrap_or(Duration::from_secs(20))
 }
-const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+const CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
+/// Set once a newer AppImage has been swapped in; the UI then restarts
+/// into it at a safe moment (see `main`).
+pub static UPDATE_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Starts the updated AppImage a moment after this process exits (the app
+/// allows one instance). Returns false if that can't be arranged.
+pub fn spawn_restart() -> bool {
+    let Some(appimage) = std::env::var_os("APPIMAGE") else { return false };
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg("sleep 2; exec \"$0\"")
+        .arg(&appimage)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
+}
 
 #[derive(Debug, Deserialize)]
 struct Release {
@@ -94,7 +113,10 @@ pub fn start() {
             let mut installed: Option<String> = None;
             loop {
                 match rt.block_on(check_and_install(&appimage, installed.as_deref())) {
-                    Ok(Some(v)) => installed = Some(v),
+                    Ok(Some(v)) => {
+                        installed = Some(v);
+                        UPDATE_READY.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     Ok(None) => {}
                     Err(e) => warn!("Auto-update check failed: {:#}", e),
                 }
@@ -167,7 +189,7 @@ async fn check_and_install(appimage: &Path, already: Option<&str>) -> anyhow::Re
         .args([
             "--app-name=BG Tracker",
             "BG Tracker updated",
-            &format!("Version {} is installed and will be used next time it starts.", newest),
+            &format!("Version {} is installed; the tracker restarts into it when you're not in a game.", newest),
         ])
         .spawn();
     Ok(Some(newest))

@@ -80,6 +80,8 @@ pub struct UiMessageHandler {
     // Visibility state
     hs_running: Cell<bool>,
     bg_active: Cell<bool>,
+    /// Log replay at startup finished (live events from here on).
+    caught_up: Cell<bool>,
 }
 
 impl UiMessageHandler {
@@ -117,6 +119,7 @@ impl UiMessageHandler {
             current_geometry,
             hs_running: Cell::new(hs_running_initial),
             bg_active: Cell::new(false),
+            caught_up: Cell::new(false),
         }
     }
 
@@ -156,7 +159,7 @@ impl UiMessageHandler {
                 // Only show overlay if BG game is already active (mid-game tracker start)
                 if self.bg_active.get() {
                     info!("BG game active - showing overlay");
-                    self.overlay.show();
+                    self.show_game_panels();
                 } else {
                     info!("Waiting for BG game to start");
                 }
@@ -297,6 +300,13 @@ impl UiMessageHandler {
         }
     }
 
+    /// Shows the in-game panels (overlay, control bar, odds).
+    fn show_game_panels(&self) {
+        self.overlay.show();
+        self.control_bar.show();
+        self.odds_window.show();
+    }
+
     /// The Battlegrounds menu is on screen, so no game is running. If we
     /// still think one is (its end wasn't in the log, e.g. the tracker was
     /// restarted mid-game), close it out like a normal game end.
@@ -367,6 +377,7 @@ impl UiMessageHandler {
                     "Catchup complete: turn={}, game_active={}, game_id={:?}",
                     turn, is_game_active, game_id
                 );
+                self.caught_up.set(true);
 
                 if *is_game_active {
                     self.bg_active.set(true);
@@ -411,6 +422,21 @@ impl UiMessageHandler {
                 // GameState flip: nothing for the odds panel — its stale-dim
                 // state must wait until the player stops watching the combat
                 // (WatchedCombatEnded, the PowerTaskList flip).
+                //
+                // Safety net for mid-game tracker restarts: if the game start
+                // was missed (catch-up finished before Hearthstone's window
+                // was found), a recruit phase proves a game is on.
+                if self.caught_up.get() && !self.bg_active.get() {
+                    info!("Recruit phase while no game was active - showing game panels");
+                    self.bg_active.set(true);
+                    self.update_odds_gate();
+                    if let Ok(mut vm) = self.odds_viewmodel.write() {
+                        vm.on_game_started();
+                    }
+                    if self.hs_running.get() {
+                        self.show_game_panels();
+                    }
+                }
             }
             GameCommand::WatchedCombatEnded => {
                 if let Ok(mut vm) = self.odds_viewmodel.write() {
