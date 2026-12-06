@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
@@ -831,6 +831,41 @@ fn record_own_rating(lb: &Leaderboard) {
 /// Starts the MMR service on its own thread. `hover_tx` gets the hovered
 /// portrait slot (0-based, top to bottom) as soon as it changes, or `None`
 /// when the cursor leaves the portraits.
+/// A player's rating, for the numbers next to the portraits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerRating {
+    pub player_id: i32,
+    pub name: String,
+    pub rating: Option<u32>,
+    pub rank: Option<u32>,
+    pub region: Option<String>,
+}
+
+/// Ratings of everyone in the game, from the names in the game's memory.
+pub static PLAYER_RATINGS: Mutex<Vec<PlayerRating>> = Mutex::new(Vec::new());
+pub static PLAYER_RATINGS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Looks the game's player names up on the leaderboard (exact names only:
+/// these aren't OCR readings).
+fn rate_players(lb: &Leaderboard, names: &[(i32, String)]) -> Vec<PlayerRating> {
+    names
+        .iter()
+        .map(|(id, raw)| {
+            let name = raw.split('#').next().unwrap_or(raw).trim().to_string();
+            let hit = lb
+                .lookup(&name)
+                .filter(|h| h.entry.name.to_lowercase() == name.to_lowercase());
+            PlayerRating {
+                player_id: *id,
+                name,
+                rating: hit.as_ref().map(|h| h.entry.rating),
+                rank: hit.as_ref().map(|h| h.entry.rank),
+                region: hit.as_ref().map(|h| h.entry.region.clone()),
+            }
+        })
+        .collect()
+}
+
 pub fn start(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Option<usize>>) {
     std::thread::Builder::new()
         .name("mmr".into())
@@ -869,6 +904,7 @@ fn run(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Opti
     let mut menu_pending: Option<u32> = None;
     let mut menu_accepted: Option<u32> = None;
 
+    let mut last_mem_key = (u64::MAX, usize::MAX);
     loop {
         // Refresh the leaderboard when stale (retry failures every 2 min).
         if lb.is_stale() && last_fetch_try.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
@@ -891,6 +927,31 @@ fn run(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Opti
             last_own_name = me;
             if !lb.is_empty() {
                 record_own_rating(&lb);
+            }
+        }
+
+        // Names straight from the game's memory: rate everyone at once.
+        let mem = crate::services::hs_memory::view();
+        let mem_names = mem.ok && !mem.names.is_empty();
+        let mem_key = (crate::services::hs_memory::VIEW_REV.load(std::sync::atomic::Ordering::Relaxed), lb.len());
+        if mem_key != last_mem_key {
+            last_mem_key = mem_key;
+            let rated = if mem_names { rate_players(&lb, &mem.names) } else { Vec::new() };
+            if let Ok(mut r) = PLAYER_RATINGS.lock() {
+                if *r != rated {
+                    if !rated.is_empty() {
+                        info!(
+                            "MMR: from memory: {}",
+                            rated
+                                .iter()
+                                .map(|p| format!("{} {}={}", p.player_id, p.name, p.rating.map(|v| v.to_string()).unwrap_or("-".into())))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                    }
+                    *r = rated;
+                    PLAYER_RATINGS_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
             }
         }
 
@@ -920,7 +981,12 @@ fn run(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Opti
         if hover.is_none() && last_menu_check.elapsed() >= MENU_CHECK_EVERY {
             last_menu_check = Instant::now();
             let reading = read_menu_rating(&conn, xid, &g);
-            let visible = reading.is_ok();
+            // The game's own idea of the screen wins when we can read it.
+            let visible = match mem.scene.filter(|_| mem.ok) {
+                Some(crate::services::hs_memory::SCENE_BATTLEGROUNDS_MENU) => true,
+                Some(_) => false,
+                None => reading.is_ok(),
+            };
             let was = MENU_VISIBLE.swap(visible, std::sync::atomic::Ordering::Relaxed);
             if visible && !was {
                 info!("MMR: Battlegrounds menu on screen");
@@ -963,8 +1029,12 @@ fn run(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Opti
             .and_then(|c| c.reply().ok())
             .and_then(|p| lay.slot_at(p.root_x as i32 - g.x, p.root_y as i32 - g.y));
 
-        // Portraits mean nothing on the menu (same screen area).
-        let slot = slot.filter(|_| !MENU_VISIBLE.load(std::sync::atomic::Ordering::Relaxed));
+        // Portraits mean nothing on the menu (same screen area). With the
+        // game's memory readable, names and the hovered portrait come from
+        // there: no screenshots.
+        let slot = slot
+            .filter(|_| !MENU_VISIBLE.load(std::sync::atomic::Ordering::Relaxed))
+            .filter(|_| !mem_names);
         match (hover, slot) {
             (Some((k, _, _)), Some(s)) if k == s => {}
             (_, Some(s)) => {

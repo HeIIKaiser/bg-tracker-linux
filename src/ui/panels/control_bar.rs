@@ -124,7 +124,7 @@ impl ControlBarWindow {
         // Composition Guide button
         let cg_button = Label::new(Some("CG"));
         cg_button.add_css_class("control-bar-button");
-        cg_button.set_tooltip_text(Some("Composition Guide"));
+        cg_button.set_tooltip_text(Some("Comp guides (opens the minion list's Comps view)"));
         container.append(&cg_button);
 
         // Opponents Panel button
@@ -246,20 +246,17 @@ impl ControlBarWindow {
         let cg_button_for_cg = cg_button.clone();
         let ml_for_cg = ml_button.clone();
         cg_click.connect_released(move |_, _, _, _| {
-            if active_guide_for_cg.get() == ActiveGuide::CompositionGuide {
-                // Already active - toggle off
+            // Comp guides live in the minion list (Comps view, with each
+            // comp's minions): open it there.
+            let _ = &active_guide_for_cg;
+            let _ = &cg_button_for_cg;
+            if active_guide_for_cg.get() == ActiveGuide::HeroGuide {
                 active_guide_for_cg.set(ActiveGuide::None);
-                cg_button_for_cg.remove_css_class("active");
-                tracing::debug!("Composition Guide hidden");
-            } else {
-                // Not active - show it
-                active_guide_for_cg.set(ActiveGuide::CompositionGuide);
-                cg_button_for_cg.add_css_class("active");
                 hg_button_for_cg.remove_css_class("active");
-                crate::ui::user_layout::set_minions_hidden(true);
-                ml_for_cg.remove_css_class("active");
-                tracing::debug!("Switched to Composition Guide");
             }
+            crate::ui::user_layout::set_minions_hidden(false);
+            ml_for_cg.add_css_class("active");
+            crate::ui::panels::minion_tiers::request_view("comps");
         });
         cg_button.add_controller(cg_click);
 

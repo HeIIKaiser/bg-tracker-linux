@@ -220,6 +220,15 @@ impl OpponentListWindow {
             .cloned()
     }
 
+    /// The opponent with this player id (the hero's PLAYER_ID tag).
+    pub fn opponent_by_player(&self, player_number: i32) -> Option<OpponentInfo> {
+        self.opponents
+            .borrow()
+            .values()
+            .find(|o| o.player_number == player_number)
+            .cloned()
+    }
+
     pub fn update_opponents(&self, opponents: Vec<OpponentInfo>) {
         info!("Updating opponent list with {} opponents", opponents.len());
 

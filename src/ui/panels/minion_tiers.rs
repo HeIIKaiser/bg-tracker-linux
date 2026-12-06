@@ -251,6 +251,14 @@ impl MinionTiersPanel {
     }
 
     fn tick(self: &Rc<Self>) {
+        if let Some(spec) = REQUEST.lock().ok().and_then(|mut r| r.take()) {
+            let already = spec == "comps" && matches!(self.view.get(), Some(View::Comps | View::Comp(_)));
+            if already {
+                self.open(None);
+            } else {
+                self.demo_open(&spec);
+            }
+        }
         let game = GAME_GEOMETRY.lock().ok().and_then(|g| *g);
         let in_menu = crate::services::mmr::MENU_VISIBLE.load(Ordering::Relaxed);
         let live = minion_pool::live();
@@ -528,15 +536,22 @@ impl MinionTiersPanel {
             tier.add_css_class("bgt-mt-comp-tier");
             tier.add_css_class(g.tier_css_class());
             row.append(&tier);
+            let text = GtkBox::new(Orientation::Vertical, 0);
+            text.set_hexpand(true);
+            text.set_valign(gtk4::Align::Center);
             let name = Label::new(Some(&g.name));
             name.set_xalign(0.0);
-            name.set_hexpand(true);
             name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             name.add_css_class("bgt-mt-name");
-            row.append(&name);
-            let tribe = Label::new(Some(&g.tribe));
+            text.append(&name);
+            let tribe = Label::new(Some(&format!("{} · {}", g.tribe, g.difficulty)));
             tribe.add_css_class("bgt-mt-stats");
-            row.append(&tribe);
+            tribe.set_xalign(0.0);
+            text.append(&tribe);
+            row.append(&text);
+            if !g.representative_card.is_empty() {
+                row.append(&self.art(&g.representative_card));
+            }
             let id = g.id;
             let summary = g.summary.clone();
             self.hover_text(&row, format!("{} — {}", g.name, summary));
@@ -559,7 +574,7 @@ impl MinionTiersPanel {
             self.note("This comp guide is gone.");
             return;
         };
-        let back = Label::new(Some(&format!("‹ All comps    {} ({})", g.name, g.tier_letter)));
+        let back = Label::new(Some("‹ All comps"));
         back.add_css_class("bgt-mt-back");
         back.set_xalign(0.0);
         let click = GestureClick::new();
@@ -571,6 +586,30 @@ impl MinionTiersPanel {
         });
         back.add_controller(click);
         self.list.append(&back);
+        let head = GtkBox::new(Orientation::Horizontal, 6);
+        head.add_css_class("bgt-mt-comp-head");
+        let tier = Label::new(Some(&g.tier_letter.to_string()));
+        tier.add_css_class("bgt-mt-comp-tier");
+        tier.add_css_class(g.tier_css_class());
+        head.append(&tier);
+        let titles = GtkBox::new(Orientation::Vertical, 0);
+        titles.set_hexpand(true);
+        let name = Label::new(Some(&g.name));
+        name.add_css_class("bgt-mt-comp-title");
+        name.set_xalign(0.0);
+        name.set_wrap(true);
+        name.set_max_width_chars(1);
+        name.set_hexpand(true);
+        titles.append(&name);
+        let sub = Label::new(Some(&format!("{} · {}", g.tribe, g.difficulty)));
+        sub.add_css_class("bgt-mt-stats");
+        sub.set_xalign(0.0);
+        titles.append(&sub);
+        head.append(&titles);
+        if !g.representative_card.is_empty() {
+            head.append(&self.art(&g.representative_card));
+        }
+        self.list.append(&head);
         if !g.summary.is_empty() {
             self.note(&g.summary);
         }
@@ -788,6 +827,18 @@ impl MinionTiersPanel {
     }
 }
 
+/// A view another panel asked for ("comps", "tier3", ...), opened on the
+/// next tick.
+static REQUEST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Opens a view of the minion list (e.g. "comps" from the CG button), or
+/// closes it when that view is already open.
+pub fn request_view(spec: &str) {
+    if let Ok(mut r) = REQUEST.lock() {
+        *r = Some(spec.to_string());
+    }
+}
+
 /// `BGT_MINIONS=0` turns the panel off.
 fn forced_off() -> bool {
     std::env::var("BGT_MINIONS").is_ok_and(|v| v == "0") || crate::ui::user_layout::minions_hidden()
@@ -830,7 +881,7 @@ window.bgt-mt-card-window { background-color: rgb(20, 16, 28); }
 .bgt-mt-note { font-size: 8pt; color: #b8aecb; padding: 3px 8px; }
 .bgt-mt-info { font-size: 8pt; color: #d8d0e6; padding: 5px 8px; min-height: 44px;
                background-color: rgb(20, 16, 28); border-top: 1px solid #4a3d5e; }
-.bgt-mt-comp { padding: 3px 6px; border-bottom: 1px solid rgb(40, 33, 54); }
+.bgt-mt-comp { padding: 0 0 0 6px; min-height: 34px; border-bottom: 1px solid rgb(40, 33, 54); }
 .bgt-mt-comp:hover { background-color: rgb(46, 38, 62); }
 .bgt-mt-comp.dim .bgt-mt-name { color: #7d7490; }
 .bgt-mt-comp-tier { font-weight: bold; font-size: 9pt; min-width: 16px; color: #1c1626; background-color: #9a93a6; }
@@ -838,6 +889,8 @@ window.bgt-mt-card-window { background-color: rgb(20, 16, 28); }
 .bgt-mt-comp-tier.tier-a { background-color: #ffb347; }
 .bgt-mt-comp-tier.tier-b { background-color: #ffd978; }
 .bgt-mt-comp-tier.tier-c { background-color: #b5d99c; }
+.bgt-mt-comp-head { padding: 4px 6px; background-color: rgb(36, 29, 50); }
+.bgt-mt-comp-title { font-size: 10pt; font-weight: bold; color: #f2ead8; }
 .bgt-mt-back { font-size: 9pt; font-weight: bold; color: #ffd978; padding: 4px 6px; }
 .bgt-mt-back:hover { color: #ffffff; }
 .bgt-mt-tribe.beast, .bgt-mt-group.beast { color: #9fd67a; }

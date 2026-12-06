@@ -436,6 +436,8 @@ pub struct Live {
     pub max_tier: i32,
     /// `tribes` came from the game's memory.
     pub tribes_exact: bool,
+    /// (player id, leaderboard place 1-8) for everyone in the game.
+    pub places: Vec<(i32, i32)>,
 }
 
 impl Live {
@@ -613,12 +615,23 @@ pub fn observe_state(state: &GameState) {
         tier: me.map(|p| p.tavern_tier).unwrap_or(1),
         max_tier,
         tribes_exact: t.memory_tribes.is_some(),
+        places: {
+            let mut p: Vec<(i32, i32)> = state
+                .players()
+                .iter()
+                .filter(|p| (1..=8).contains(&p.player_number) && (1..=8).contains(&p.leaderboard_place))
+                .map(|p| (p.player_number, p.leaderboard_place))
+                .collect();
+            p.sort();
+            p
+        },
     };
     let changed = live.in_game != t.live.in_game
         || live.tribes != t.live.tribes
         || live.shop != t.live.shop
         || live.tier != t.live.tier
-        || live.max_tier != t.live.max_tier;
+        || live.max_tier != t.live.max_tier
+        || live.places != t.live.places;
     if changed {
         if live.tribes != t.live.tribes {
             tracing::info!("Lobby tribes so far: {:?}", live.tribes);

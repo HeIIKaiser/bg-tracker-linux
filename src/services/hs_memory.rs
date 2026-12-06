@@ -39,6 +39,7 @@ mod off {
     pub const CLASS_VTABLE_SIZE: u64 = 92;
     pub const CLASS_FIELDS: u64 = 152;
     pub const CLASS_RUNTIME_INFO: u64 = 208;
+    pub const CLASS_SIZES: u64 = 144;
     pub const CLASS_GENERIC_CLASS: u64 = 240;
     pub const CLASS_FIELD_COUNT: u64 = 256;
     pub const CLASS_NEXT_CACHE: u64 = 264;
@@ -169,6 +170,7 @@ pub struct Mono<M: Memory> {
     r: Reader<M>,
     image: u64,
     classes: HashMap<String, u64>,
+    field_cache: std::cell::RefCell<HashMap<(u64, String), Field>>,
 }
 
 impl<M: Memory> Mono<M> {
@@ -199,7 +201,12 @@ impl<M: Memory> Mono<M> {
                 if name == "Assembly-CSharp" {
                     let image = r.ptr(assembly + off::ASSEMBLY_IMAGE)?;
                     debug!("Assembly-CSharp image at {image:#x}");
-                    return Ok(Self { r, image, classes: HashMap::new() });
+                    return Ok(Self {
+                        r,
+                        image,
+                        classes: HashMap::new(),
+                        field_cache: std::cell::RefCell::new(HashMap::new()),
+                    });
                 }
             }
             node = r.ptr(node + 8)?;
@@ -285,10 +292,17 @@ impl<M: Memory> Mono<M> {
     }
 
     fn field(&self, class: u64, name: &str) -> Result<Field, MemError> {
-        self.fields(class)?
+        let key = (class, name.to_string());
+        if let Some(f) = self.field_cache.borrow().get(&key) {
+            return Ok(f.clone());
+        }
+        let f = self
+            .fields(class)?
             .into_iter()
             .find(|f| f.name == name)
-            .ok_or_else(|| MemError::NotFound(format!("field {name} not found")))
+            .ok_or_else(|| MemError::NotFound(format!("field {name} not found")))?;
+        self.field_cache.borrow_mut().insert(key, f.clone());
+        Ok(f)
     }
 
     /// Address of a class's static field storage.
@@ -340,6 +354,150 @@ impl<M: Memory> Mono<M> {
         let len = self.r.ptr(items + off::ARRAY_LENGTH)?;
         let n = size.min(len);
         (0..n).map(|i| self.r.i32(items + off::ARRAY_DATA + i * 4)).collect()
+    }
+
+    /// Object reference stored in `obj.field` (0 for null).
+    fn obj_ptr(&self, obj: u64, field: &str) -> Result<u64, MemError> {
+        if obj == 0 {
+            return Ok(0);
+        }
+        self.r.ptr(self.field_addr(obj, field)?)
+    }
+
+    fn obj_i32(&self, obj: u64, field: &str) -> Result<i32, MemError> {
+        self.r.i32(self.field_addr(obj, field)?)
+    }
+
+    /// A managed `System.String`.
+    fn string(&self, s: u64) -> Result<String, MemError> {
+        if s == 0 {
+            return Ok(String::new());
+        }
+        let len = self.r.i32(s + 16)?.clamp(0, 512) as usize;
+        let mut buf = vec![0u8; len * 2];
+        self.r.mem.read(s + 20, &mut buf).map_err(|e| MemError::Read(s + 20, e))?;
+        let units: Vec<u16> = buf.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        Ok(String::from_utf16_lossy(&units))
+    }
+
+    /// Element size of a managed array (from its class).
+    fn array_elem_size(&self, arr: u64) -> Result<u64, MemError> {
+        let class = self.object_class(arr)?;
+        Ok(self.r.i32(class + off::CLASS_SIZES)?.clamp(1, 256) as u64)
+    }
+
+    /// Hearthstone's `Map<int, T>` (keySlots / valueSlots / count) as
+    /// (key, value pointer) pairs.
+    fn int_map(&self, map: u64) -> Result<Vec<(i32, u64)>, MemError> {
+        if map == 0 {
+            return Ok(Vec::new());
+        }
+        let count = self.obj_i32(map, "count")?.clamp(0, 256) as u64;
+        let keys = self.obj_ptr(map, "keySlots")?;
+        let values = self.obj_ptr(map, "valueSlots")?;
+        if keys == 0 || values == 0 {
+            return Ok(Vec::new());
+        }
+        let kn = self.r.ptr(keys + off::ARRAY_LENGTH)?;
+        let vn = self.r.ptr(values + off::ARRAY_LENGTH)?;
+        let mut out = Vec::new();
+        for i in 0..count.min(kn).min(vn) {
+            let k = self.r.i32(keys + off::ARRAY_DATA + i * 4)?;
+            let v = self.r.ptr(values + off::ARRAY_DATA + i * 8)?;
+            out.push((k, v));
+        }
+        Ok(out)
+    }
+
+    /// Tag value from an entity's `m_tags.m_values` (a Dictionary<int,int>).
+    fn entity_tag(&self, entity: u64, tag: i32) -> Result<Option<i32>, MemError> {
+        let tags = self.obj_ptr(entity, "m_tags")?;
+        let values = self.obj_ptr(tags, "m_values")?;
+        if values == 0 {
+            return Ok(None);
+        }
+        let count = self.obj_i32(values, "_count")?.clamp(0, 4096) as u64;
+        let entries = self.obj_ptr(values, "_entries")?;
+        if entries == 0 {
+            return Ok(None);
+        }
+        let size = self.array_elem_size(entries)?;
+        if size != 16 {
+            return Err(MemError::NotFound(format!("tag entries are {size} bytes, expected 16")));
+        }
+        let n = self.r.ptr(entries + off::ARRAY_LENGTH)?;
+        for i in 0..count.min(n) {
+            let e = entries + off::ARRAY_DATA + i * 16;
+            if self.r.i32(e + 8)? == tag {
+                return Ok(Some(self.r.i32(e + 12)?));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Every player's name in the current game, by player id.
+    pub fn player_names(&mut self) -> Result<Vec<(i32, String)>, MemError> {
+        let gs = self.static_object("GameState", "s_instance")?;
+        if gs == 0 {
+            return Ok(Vec::new());
+        }
+        let map = self.obj_ptr(gs, "m_playerInfoMap")?;
+        let mut out = Vec::new();
+        for (id, info) in self.int_map(map)? {
+            if info == 0 {
+                continue;
+            }
+            let name = self.string(self.obj_ptr(info, "m_name")?)?;
+            if !name.is_empty() {
+                out.push((id, name));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The rating after the game, once the game has ended (else None).
+    pub fn new_rating(&mut self) -> Result<Option<i32>, MemError> {
+        let gs = self.static_object("GameState", "s_instance")?;
+        if gs == 0 {
+            return Ok(None);
+        }
+        let ge = self.obj_ptr(gs, "m_gameEntity")?;
+        let rc = self.obj_ptr(ge, "<RatingChangeData>k__BackingField")?;
+        if rc == 0 {
+            return Ok(None);
+        }
+        let v = self.obj_i32(rc, "_NewRating")?;
+        Ok((v > 0).then_some(v))
+    }
+
+    /// The screen the game is on (`SceneMgr.Mode`: 4 = in a game, 15 =
+    /// Battlegrounds menu).
+    pub fn scene(&mut self) -> Result<Option<i32>, MemError> {
+        let mgr = self.static_object("SceneMgr", "s_instance")?;
+        if mgr == 0 {
+            return Ok(None);
+        }
+        Ok(Some(self.obj_i32(mgr, "m_mode")?))
+    }
+
+    /// Player id of the leaderboard portrait under the mouse.
+    pub fn hovered_player(&mut self) -> Result<Option<i32>, MemError> {
+        let mgr = self.static_object("PlayerLeaderboardManager", "s_instance")?;
+        if mgr == 0 {
+            return Ok(None);
+        }
+        let tile = self.obj_ptr(mgr, "m_currentlyMousedOverTile")?;
+        if tile == 0 {
+            return Ok(None);
+        }
+        let mut entity = self.obj_ptr(tile, "m_playerHeroEntity").unwrap_or(0);
+        if entity == 0 {
+            entity = self.obj_ptr(tile, "m_entity")?;
+        }
+        if entity == 0 {
+            return Ok(None);
+        }
+        self.entity_tag(entity, 30) // PLAYER_ID
     }
 
     /// The lobby's tribes (Hearthstone race ids), empty outside a game.
@@ -513,6 +671,28 @@ pub fn probe() -> i32 {
             return 1;
         }
     }
+    match mono.scene() {
+        Ok(s) => println!("  Screen (SceneMgr mode): {s:?}  (4 = in a game, 15 = Battlegrounds menu)"),
+        Err(e) => println!("  Screen: {e}"),
+    }
+    match mono.player_names() {
+        Ok(n) if n.is_empty() => println!("  Player names: none (not in a game?)"),
+        Ok(n) => {
+            println!("  Player names:");
+            for (id, name) in n {
+                println!("    {id}: {name}");
+            }
+        }
+        Err(e) => println!("  Player names: {e}"),
+    }
+    match mono.hovered_player() {
+        Ok(h) => println!("  Hovered portrait: {h:?}  (hover one and run again to test)"),
+        Err(e) => println!("  Hovered portrait: {e}"),
+    }
+    match mono.new_rating() {
+        Ok(r) => println!("  Rating after the last game: {r:?}  (set once a game has ended)"),
+        Err(e) => println!("  Rating after the game: {e}"),
+    }
     match mono.available_races() {
         Ok(r) if r.is_empty() => {
             println!("  No tribes right now (not in a Battlegrounds game?). The reader works otherwise.");
@@ -538,76 +718,189 @@ pub fn probe() -> i32 {
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 
-/// Background thread: during a game, reads the lobby's tribes every few
-/// seconds and hands them to the minion pool. `BGT_MEMORY=0` turns it off.
+/// `SceneMgr.Mode` values we care about.
+pub const SCENE_GAMEPLAY: i32 = 4;
+pub const SCENE_BATTLEGROUNDS_MENU: i32 = 15;
+
+/// What the game's memory currently says.
+#[derive(Debug, Clone, Default)]
+pub struct MemView {
+    /// Reading works (attached and the last reads succeeded).
+    pub ok: bool,
+    /// Player id -> name, for everyone in the current game.
+    pub names: Vec<(i32, String)>,
+    /// `SceneMgr.Mode` (see the SCENE_ constants).
+    pub scene: Option<i32>,
+    /// Player id of the leaderboard portrait under the mouse.
+    pub hovered: Option<i32>,
+}
+
+static VIEW: std::sync::Mutex<MemView> = std::sync::Mutex::new(MemView {
+    ok: false,
+    names: Vec::new(),
+    scene: None,
+    hovered: None,
+});
+/// Bumped when `view()` changes.
+pub static VIEW_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn view() -> MemView {
+    VIEW.lock().map(|v| v.clone()).unwrap_or_default()
+}
+
+fn update_view(f: impl FnOnce(&mut MemView)) {
+    if let Ok(mut v) = VIEW.lock() {
+        let before = format!("{:?}", *v);
+        f(&mut v);
+        if format!("{:?}", *v) != before {
+            VIEW_REV.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Hovered portrait changes (player id, None when the mouse leaves).
+fn hover_channel() -> &'static (async_channel::Sender<Option<i32>>, async_channel::Receiver<Option<i32>>) {
+    static CH: std::sync::OnceLock<(async_channel::Sender<Option<i32>>, async_channel::Receiver<Option<i32>>)> =
+        std::sync::OnceLock::new();
+    CH.get_or_init(async_channel::unbounded)
+}
+
+/// Receives the hovered leaderboard portrait (player id) as it changes.
+pub fn hover_receiver() -> async_channel::Receiver<Option<i32>> {
+    hover_channel().1.clone()
+}
+
+/// Background thread: attaches to the game and keeps [`view`] current
+/// (scene, player names, hovered portrait), hands the lobby's tribes to
+/// the minion pool and the rating after each game to the session.
+/// `BGT_MEMORY=0` turns it off.
 pub fn start() {
     if std::env::var("BGT_MEMORY").is_ok_and(|v| v == "0") || STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::Builder::new()
         .name("hs-memory".into())
-        .spawn(|| {
-            let mut mono: Option<(i32, Mono<ProcMemory>)> = None;
-            let mut last_error = String::new();
-            let mut last_races: Vec<i32> = Vec::new();
-            loop {
-                std::thread::sleep(Duration::from_secs(3));
-                if !crate::services::minion_pool::live().in_game {
+        .spawn(run)
+        .ok();
+}
+
+fn run() {
+    use crate::services::minion_pool::{self, Tribe};
+    let mut mono: Option<(i32, Mono<ProcMemory>)> = None;
+    let mut last_error = String::new();
+    let mut last_races: Vec<i32> = Vec::new();
+    let mut last_hover: Option<i32> = None;
+    let mut last_rating: Option<i32> = None;
+    let mut tick: u64 = 0;
+    let mut next_attach = std::time::Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        tick += 1;
+        if mono.as_ref().is_some_and(|(pid, _)| std::fs::metadata(format!("/proc/{pid}")).is_err()) {
+            info!("Memory: Hearthstone closed");
+            mono = None;
+            update_view(|v| *v = MemView::default());
+        }
+        if mono.is_none() {
+            if std::time::Instant::now() < next_attach {
+                continue;
+            }
+            next_attach = std::time::Instant::now() + Duration::from_secs(3);
+            match attach() {
+                Ok(m) => {
+                    info!("Memory: attached to Hearthstone (pid {})", m.0);
+                    last_error.clear();
+                    mono = Some(m);
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    if msg != last_error {
+                        if matches!(e, MemError::NotRunning) {
+                            debug!("Memory: {msg}");
+                        } else {
+                            warn!("Memory: can't attach: {msg}");
+                        }
+                        last_error = msg;
+                    }
+                    if matches!(e, MemError::NoAccess(_)) {
+                        next_attach = std::time::Instant::now() + Duration::from_secs(60);
+                    }
+                    update_view(|v| v.ok = false);
                     continue;
                 }
-                if mono.as_ref().is_some_and(|(pid, _)| std::fs::metadata(format!("/proc/{pid}")).is_err()) {
-                    mono = None;
+            }
+        }
+        let Some((_, m)) = mono.as_mut() else { continue };
+
+        let result: Result<(), MemError> = (|| {
+            // Scene: every second.
+            if tick % 10 == 0 {
+                let scene = m.scene()?;
+                update_view(|v| {
+                    v.scene = scene;
+                    v.ok = true;
+                });
+            }
+            let scene = view().scene;
+            let in_game = scene == Some(SCENE_GAMEPLAY) || minion_pool::live().in_game;
+            if !in_game {
+                if last_hover.take().is_some() {
+                    let _ = hover_channel().0.send_blocking(None);
+                    update_view(|v| v.hovered = None);
                 }
-                if mono.is_none() {
-                    match attach() {
-                        Ok(m) => {
-                            info!("Memory: attached to Hearthstone (pid {})", m.0);
-                            last_error.clear();
-                            mono = Some(m);
-                        }
-                        Err(e) => {
-                            let msg = e.to_string();
-                            if msg != last_error {
-                                warn!("Memory: can't attach: {msg}");
-                                last_error = msg;
-                            }
-                            // Permission problems don't fix themselves quickly.
-                            if matches!(e, MemError::NoAccess(_)) {
-                                std::thread::sleep(Duration::from_secs(60));
-                            }
-                            continue;
-                        }
-                    }
+            } else {
+                // Hovered portrait: every 100 ms.
+                let h = m.hovered_player().unwrap_or(None);
+                if h != last_hover {
+                    last_hover = h;
+                    update_view(|v| v.hovered = h);
+                    let _ = hover_channel().0.send_blocking(h);
                 }
-                let Some((_, m)) = mono.as_mut() else { continue };
-                match m.available_races() {
-                    Ok(races) => {
-                        if races != last_races {
-                            info!("Memory: lobby races {:?}", races);
-                            last_races = races.clone();
-                        }
-                        let tribes: Vec<_> = races
-                            .iter()
-                            .filter_map(|id| crate::services::minion_pool::Tribe::from_race_id(*id))
-                            .filter(|t| *t != crate::services::minion_pool::Tribe::All)
-                            .collect();
-                        if !tribes.is_empty() {
-                            crate::services::minion_pool::set_memory_tribes(tribes);
-                        }
+                // Names and tribes: every 3 s.
+                if tick % 30 == 5 {
+                    let names = m.player_names()?;
+                    if !names.is_empty() {
+                        update_view(|v| v.names = names);
                     }
-                    Err(e) => {
-                        let msg = e.to_string();
-                        if msg != last_error {
-                            warn!("Memory: reading tribes failed: {msg}");
-                            last_error = msg;
-                        }
-                        // Re-attach next time (the game may have reloaded).
-                        mono = None;
+                    let races = m.available_races()?;
+                    if races != last_races {
+                        info!("Memory: lobby races {:?}", races);
+                        last_races = races.clone();
+                    }
+                    let tribes: Vec<Tribe> = races
+                        .iter()
+                        .filter_map(|id| Tribe::from_race_id(*id))
+                        .filter(|t| *t != Tribe::All)
+                        .collect();
+                    if !tribes.is_empty() {
+                        minion_pool::set_memory_tribes(tribes);
                     }
                 }
             }
-        })
-        .ok();
+            // Rating after the game: every 2 s while a game is on or just ended.
+            if tick % 20 == 7 && (in_game || scene == Some(SCENE_BATTLEGROUNDS_MENU)) {
+                if let Some(r) = m.new_rating()? {
+                    if last_rating != Some(r) {
+                        info!("Memory: rating after the game {r}");
+                        crate::services::session::record_menu_rating(r as u32);
+                        last_rating = Some(r);
+                    }
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            let msg = e.to_string();
+            if msg != last_error {
+                warn!("Memory: read failed: {msg}");
+                last_error = msg;
+            }
+            update_view(|v| v.ok = false);
+            // Re-attach (the game may have reloaded).
+            mono = None;
+            next_attach = std::time::Instant::now() + Duration::from_secs(3);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -659,6 +952,119 @@ mod tests {
         let pid = std::process::id() as i32;
         let r = Reader { mem: ProcMemory::open(pid).unwrap() };
         assert_eq!(r.ptr(&MARK as *const u64 as u64).unwrap(), MARK);
+    }
+
+    /// A small fake Mono heap: classes with fields, objects, arrays.
+    struct Heap {
+        m: std::rc::Rc<Fake>,
+        next: std::cell::Cell<u64>,
+        ty_inst: u64,
+    }
+    impl Heap {
+        fn new() -> Self {
+            let h = Heap { m: std::rc::Rc::new(Fake::default()), next: std::cell::Cell::new(0x4000_0000), ty_inst: 0 };
+            let t = h.alloc(16);
+            h.m.i(t + 8, 0);
+            Heap { ty_inst: t, ..h }
+        }
+        fn alloc(&self, n: u64) -> u64 {
+            let a = self.next.get();
+            self.next.set(a + ((n + 0xff) & !0xff) + 0x100);
+            a
+        }
+        fn cstr(&self, s: &str) -> u64 {
+            let a = self.alloc(s.len() as u64 + 1);
+            self.m.s(a, s);
+            a
+        }
+        /// A class with instance fields at the given offsets; returns (class, vtable).
+        fn class(&self, fields: &[(&str, i32)], elem_size: i32) -> (u64, u64) {
+            let c = self.alloc(300);
+            let f = self.alloc(32 * fields.len() as u64 + 32);
+            self.m.p(c + off::CLASS_FIELDS, f);
+            self.m.i(c + off::CLASS_FIELD_COUNT, fields.len() as i32);
+            self.m.i(c + off::CLASS_SIZES, elem_size);
+            for (i, (n, o)) in fields.iter().enumerate() {
+                let at = f + 32 * i as u64;
+                self.m.p(at, self.ty_inst);
+                self.m.p(at + 8, self.cstr(n));
+                self.m.i(at + 24, *o);
+            }
+            let vt = self.alloc(16);
+            self.m.p(vt, c);
+            (c, vt)
+        }
+        fn obj(&self, vt: u64, size: u64) -> u64 {
+            let o = self.alloc(size);
+            self.m.p(o, vt);
+            o
+        }
+        fn mstring(&self, vt: u64, s: &str) -> u64 {
+            let o = self.obj(vt, 20 + 2 * s.len() as u64);
+            self.m.i(o + 16, s.encode_utf16().count() as i32);
+            for (i, u) in s.encode_utf16().enumerate() {
+                self.m.put(o + 20 + 2 * i as u64, &u.to_le_bytes());
+            }
+            o
+        }
+    }
+
+    #[test]
+    fn reads_maps_strings_and_tags() {
+        let h = Heap::new();
+        let (_, str_vt) = h.class(&[], 0);
+        let (_, int_arr_vt) = h.class(&[], 4);
+        let (_, ref_arr_vt) = h.class(&[], 8);
+        let (_, entry_arr_vt) = h.class(&[], 16);
+        let (_, map_vt) = h.class(&[("keySlots", 16), ("valueSlots", 24), ("count", 32)], 0);
+        let (_, info_vt) = h.class(&[("m_name", 16)], 0);
+        // Map<int, SharedPlayerInfo> with two players.
+        let keys = h.obj(int_arr_vt, 64);
+        let values = h.obj(ref_arr_vt, 64);
+        h.m.p(keys + off::ARRAY_LENGTH, 4);
+        h.m.p(values + off::ARRAY_LENGTH, 4);
+        for (i, (id, name)) in [(3, "Snebben"), (7, "Леший")].iter().enumerate() {
+            h.m.i(keys + off::ARRAY_DATA + 4 * i as u64, *id);
+            let info = h.obj(info_vt, 32);
+            h.m.p(info + 16, h.mstring(str_vt, name));
+            h.m.p(values + off::ARRAY_DATA + 8 * i as u64, info);
+        }
+        let map = h.obj(map_vt, 40);
+        h.m.p(map + 16, keys);
+        h.m.p(map + 24, values);
+        h.m.i(map + 32, 2);
+        // Entity with tags {30: 5}.
+        let (_, dict_vt) = h.class(&[("_entries", 16), ("_count", 24)], 0);
+        let (_, tags_vt) = h.class(&[("m_values", 16)], 0);
+        let (_, ent_vt) = h.class(&[("m_tags", 16)], 0);
+        let entries = h.obj(entry_arr_vt, 32 + 48);
+        h.m.p(entries + off::ARRAY_LENGTH, 3);
+        h.m.i(entries + off::ARRAY_DATA + 8, 49);
+        h.m.i(entries + off::ARRAY_DATA + 12, 1);
+        h.m.i(entries + off::ARRAY_DATA + 16 + 8, 30);
+        h.m.i(entries + off::ARRAY_DATA + 16 + 12, 5);
+        let dict = h.obj(dict_vt, 32);
+        h.m.p(dict + 16, entries);
+        h.m.i(dict + 24, 2);
+        let tags = h.obj(tags_vt, 24);
+        h.m.p(tags + 16, dict);
+        let ent = h.obj(ent_vt, 24);
+        h.m.p(ent + 16, tags);
+
+        let mono = Mono {
+            r: Reader { mem: h.m.clone() },
+            image: 0,
+            classes: HashMap::new(),
+            field_cache: std::cell::RefCell::new(HashMap::new()),
+        };
+        let pairs = mono.int_map(map).unwrap();
+        let names: Vec<(i32, String)> = pairs
+            .iter()
+            .map(|(k, v)| (*k, mono.string(mono.obj_ptr(*v, "m_name").unwrap()).unwrap()))
+            .collect();
+        assert_eq!(names, vec![(3, "Snebben".to_string()), (7, "Леший".to_string())]);
+        assert_eq!(mono.entity_tag(ent, 30).unwrap(), Some(5));
+        assert_eq!(mono.entity_tag(ent, 31).unwrap(), None);
     }
 
     /// Builds the Mono structures the reader walks and checks it finds the

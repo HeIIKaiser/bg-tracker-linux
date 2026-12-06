@@ -59,6 +59,16 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
   (ones for tribes not in the lobby last); click a comp to see its core and
   add-on minions plus when to commit and how to play. The ML button on the
   control bar switches the bar off and on.
+- **Ratings next to the portraits.** With the game's memory readable, every
+  player's name comes straight from the game, so all ratings show at once as small
+  numbers left of the leaderboard portraits (no hovering, no OCR, no screenshots).
+  The hovered portrait (for the last-board popup), the screen (menu or game) and
+  your exact rating after each game come from memory too. The OCR badge and the
+  Lobby MMR box remain as the fallback when memory can't be read.
+- **Comp guides** come from HSReplay's public comp guides (the guides on the HDT /
+  HSReplay site). The CG button opens them in the minion list's Comps view: tier,
+  difficulty and art per comp; click one for its core and add-on minions, when to
+  commit and how to play.
 - **Reading the game's memory.** Under Proton/Wine Hearthstone is a normal Linux
   process, so the tracker reads (never writes) its memory through
   `/proc/<pid>/mem`, following Firestone's open-source reader

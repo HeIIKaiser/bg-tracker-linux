@@ -855,6 +855,40 @@ fn main() -> glib::ExitCode {
             });
         }
 
+        // The game's memory says which portrait is hovered: show that
+        // player's last board (more exact than the mouse-position guess).
+        {
+            let popup = Rc::clone(&opponent_popup);
+            let boards = Arc::clone(&opponent_boards);
+            let list = Rc::clone(&opponent_list);
+            let rx = battlegrounds_tracker::services::hs_memory::hover_receiver();
+            glib::spawn_future_local(async move {
+                while let Ok(player) = rx.recv().await {
+                    let opp = player.and_then(|id| list.opponent_by_player(id));
+                    match opp {
+                        Some(opp) => {
+                            let snapshot = boards.current_snapshot(opp.player_number);
+                            let hero = snapshot.as_ref().map(|s| {
+                                let history = boards.history(&s.game_id, opp.player_number);
+                                resolve_hero_display(s, &history)
+                            });
+                            let name = battlegrounds_tracker::services::hs_memory::view()
+                                .names
+                                .iter()
+                                .find(|(id, _)| *id == opp.player_number)
+                                .map(|(_, n)| n.split('#').next().unwrap_or(n).to_string())
+                                .unwrap_or(opp.display_name.clone());
+                            popup.show(&name, snapshot.as_ref(), hero.as_ref(), 0, 0);
+                        }
+                        None => popup.hide(),
+                    }
+                }
+            });
+        }
+
+        // Ratings next to the portraits (names from the game's memory).
+        std::mem::forget(battlegrounds_tracker::ui::panels::portrait_mmr::PortraitMmr::new());
+
         // Create the message handler with all dependencies
         let message_handler = Rc::new(UiMessageHandler::new(
             Rc::clone(&overlay_manager),

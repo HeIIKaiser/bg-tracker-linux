@@ -50,6 +50,8 @@ pub struct CompositionGuideDisplay {
     pub core_cards: Vec<i32>,
     /// DBF ids of the add-on minions.
     pub addon_cards: Vec<i32>,
+    /// Card id of the comp's signature minion (for its art).
+    pub representative_card: String,
 }
 
 impl CompositionGuideDisplay {
@@ -70,6 +72,7 @@ impl CompositionGuideDisplay {
             primary_tribe: guide.primary_tribe,
             core_cards: guide.core_cards.clone(),
             addon_cards: guide.addon_cards.clone(),
+            representative_card: guide.representative_card.clone(),
         }
     }
 
