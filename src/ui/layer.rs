@@ -248,6 +248,14 @@ pub fn reset_positions() {
     crate::ui::user_layout::reset_offsets();
     WINDOWS.with(|ws| {
         for w in ws.borrow().iter().filter_map(glib::WeakRef::upgrade) {
+            if let Some(b) = crate::ui::zoom::bin_of(&w) {
+                if (b.zoom() - 1.0).abs() > 0.001 {
+                    b.set_zoom(1.0);
+                    if w.is_visible() {
+                        crate::ui::panels::game_anchor::refit(&w);
+                    }
+                }
+            }
             reposition(&w, true);
         }
     });
@@ -335,6 +343,42 @@ fn install_drag(window: &gtk4::Window) {
         }
     });
     window.add_controller(drag);
+
+    // Mouse wheel in layout mode: make this panel bigger or smaller.
+    let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+    scroll.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let w = window.downgrade();
+    scroll.connect_scroll(move |_, _, dy| {
+        if !edit_mode() {
+            return glib::Propagation::Proceed;
+        }
+        let Some(w) = w.upgrade() else { return glib::Propagation::Stop };
+        let Some(name) = state_of(&w).and_then(|s| s.borrow().name.clone()) else {
+            return glib::Propagation::Stop;
+        };
+        let Some(bin) = crate::ui::zoom::bin_of(&w) else { return glib::Propagation::Stop };
+        let step = if dy < 0.0 { 1.1 } else { 1.0 / 1.1 };
+        let z = (bin.zoom() * step).clamp(crate::ui::zoom::MIN_ZOOM, crate::ui::zoom::MAX_ZOOM);
+        let z = (z * 100.0).round() / 100.0;
+        crate::ui::user_layout::set_zoom(&name, z);
+        crate::ui::user_layout::save();
+        // Panels sharing a name (the portrait ratings) change together.
+        WINDOWS.with(|ws| {
+            for other in ws.borrow().iter().filter_map(glib::WeakRef::upgrade) {
+                let same = state_of(&other).is_some_and(|s| s.borrow().name.as_deref() == Some(name.as_str()));
+                if same {
+                    if let Some(b) = crate::ui::zoom::bin_of(&other) {
+                        b.set_zoom(z);
+                    }
+                    if other.is_visible() {
+                        crate::ui::panels::game_anchor::refit(&other);
+                    }
+                }
+            }
+        });
+        glib::Propagation::Stop
+    });
+    window.add_controller(scroll);
 }
 
 fn edge_index(edge: Edge) -> usize {
@@ -598,6 +642,7 @@ impl<W: IsA<gtk4::Window>> OverlayLayer for W {
     }
 
     fn set_namespace(&self, name_space: &str) {
+        crate::ui::zoom::attach(self.upcast_ref(), name_space);
         match backend() {
             Backend::LayerShell => LayerShell::set_namespace(self, name_space),
             Backend::X11 => {

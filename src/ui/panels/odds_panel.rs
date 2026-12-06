@@ -404,7 +404,13 @@ impl OddsPanelWindow {
 
     /// Rebuild the panel content from the current viewmodel state.
     fn update_content(window: &Window, viewmodel: &Arc<RwLock<OddsViewModel>>) {
-        let Some(panel) = window.child().and_downcast::<GtkBox>() else {
+        // The content may sit inside the panel-size container.
+        let child = window.child();
+        let child = match child.as_ref().and_then(|c| c.downcast_ref::<crate::ui::zoom::ZoomBin>()) {
+            Some(bin) => bin.first_child(),
+            None => child,
+        };
+        let Some(panel) = child.and_downcast::<GtkBox>() else {
             return;
         };
         // panel children: [header_row, content]

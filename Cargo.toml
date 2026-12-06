@@ -1,10 +1,10 @@
 [package]
 name = "battlegrounds-tracker"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 description = "A native Linux Battlegrounds tracker for Hearthstone"
 license = "MIT"
-repository = "https://github.com/yourusername/battlegrounds-tracker-lnx"
+repository = "https://github.com/HeIIKaiser/bg-tracker-linux"
 
 [dependencies]
 # Async runtime

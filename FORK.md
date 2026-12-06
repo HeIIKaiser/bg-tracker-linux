@@ -1,4 +1,7 @@
-# bg-tracker-linux (MMR fork)
+# Developer notes for the fork
+
+User documentation is in [README.md](README.md). This file lists what the fork
+adds on top of the original project, with implementation details.
 
 Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif/battlegrounds-tracker-linux)
 (MIT). Everything upstream does still works; this fork adds:
@@ -36,8 +39,9 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
   drawn like the game's board: oval portraits (gold frame when golden), attack and
   health gems, tavern tier, taunt shield, divine shield glow, reborn ring, and
   badges for venom/poison, windfury and cleave.
-- **Move panels.** The ⇲ button on the control bar turns on layout mode: every
-  panel gets an outline and can be dragged; ↺ puts them back. Positions are
+- **Move and resize panels.** The ⇲ button on the control bar turns on layout mode:
+  every panel gets an outline, can be dragged, and the mouse wheel over it changes its
+  size (per-panel zoom, a `ZoomBin` with an allocation transform); ↺ puts them back. Positions are
   saved in `~/bglnx-tracker/layout.json` relative to the game window.
 - **Panel size.** On a 4K screen panels are drawn 2x automatically (they look as
   designed for 1080p). The size button on the control bar cycles A (auto) / 1x /

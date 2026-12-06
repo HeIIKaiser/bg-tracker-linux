@@ -1,0 +1,307 @@
+# BG Tracker for Linux
+
+A native Linux overlay for **Hearthstone Battlegrounds**: opponents' ratings next to
+their portraits, their last seen boards, a minion list by tier / tribe / keyword,
+comp guides, lingering-buff counters, session MMR tracking and combat odds.
+
+![Minion list with the card on hover](docs/images/minion-list.png)
+
+## Why this exists
+
+Linux players don't have a good native Battlegrounds tracker. HDT and Firestone are
+Windows apps; running them under Wine next to the game is fiddly and breaks often.
+
+I found the open-source [Battlegrounds Tracker for Linux](https://codeberg.org/steffektif/battlegrounds-tracker-linux)
+by **steffektif**, which already had a solid base (log parsing, opponent boards,
+hero stats, combat odds), but I was missing too many of the things I use every
+game: opponent MMR, the minion list, lingering-buff counters, session tracking and
+more. So I forked it and started adding them. This repo is that fork.
+
+It is a fan project. It is not made by, or affiliated with, Blizzard, HSReplay/HDT
+or Firestone.
+
+## Features
+
+**Opponents**
+- **Ratings next to the portraits.** Every player's MMR (8,000+, from Blizzard's
+  public leaderboard) appears as a small number left of their portrait as soon as
+  the game starts; below 8,000 shows `<8k`.
+- **Last seen board on hover.** Hover an opponent's portrait and their board from the
+  last time you saw it pops up, drawn like the game's board: art, attack/health,
+  tavern tier, golden frame, taunt, divine shield, reborn, venom, windfury.
+- **Opponents panel** (OP) with everyone's last boards. *(from the original project)*
+
+![Ratings next to the portraits](docs/images/portrait-ratings.png)
+![Last seen board](docs/images/last-board.png)
+
+**Minion list** (ML), like HDT's and Firestone's
+- Buttons for tavern tiers, the lobby's five tribes and keywords (Battlecry,
+  Deathrattle, End of Turn, Rally, Start of Combat, Avenge, Divine Shield, Taunt,
+  Reborn, Magnetic, Blood Gems, spell synergy), tavern spells and comp guides.
+- A tier shows its minions grouped by tribe (spells at the bottom); a tribe or
+  keyword shows its minions grouped by tier. Only the lobby's tribes are listed.
+- Minions Bob is offering right now are highlighted.
+- Hover a minion to see the full card and its golden version, plus its text.
+
+**Comp guides** (CG), from HSReplay (the guides on the HDT / HSReplay site)
+- Each comp with its tier, tribe, difficulty and signature minion; comps for tribes
+  not in your lobby go to the bottom.
+- Click a comp for its core and add-on minions, when to commit and how to play.
+
+![Comp guides](docs/images/comps.png) ![A comp](docs/images/comp-guide.png)
+
+**Your game**
+- **Counters strip:** lingering buffs and economy that the game hides, non-zero only:
+  Blood Gem, tavern spell, Elemental, Pirate and Volumizer buffs, gold next turn,
+  free refreshes, fodders in the next refresh, plus "this game" tallies.
+- **Session panel:** today's games (a day starts at 06:00), top-4 wins/losses,
+  average placement, your rating at the start vs now, and the last game's change.
+- **Combat odds** against your next opponent. *(from the original project, needs Node.js)*
+- **Hero stats** during hero selection (HG). *(from the original project, uses HSReplay)*
+- **Turn counter.** *(from the original project)*
+
+**Quality of life**
+- Movable and resizable panels, remembered per panel.
+- 2x size on 4K screens automatically, with a manual size option.
+- Updates itself from this repo's releases (never mid-game).
+- Quits 15 seconds after Hearthstone closes.
+
+## Requirements
+
+- Linux, 64-bit (x86-64).
+- Hearthstone running through **Steam/Proton, Lutris or Bottles** (Battle.net under
+  Wine). The tracker finds the game's log folder in all three.
+- A desktop: **GNOME** (works through XWayland), or **KDE, Sway, Hyprland** (through
+  the layer-shell overlay protocol).
+- **Optional:** Node.js 18+ for combat odds (`brew install node` on Bazzite or other
+  systems with Homebrew, or your distro's `nodejs` package).
+
+## Install
+
+1. Download **`BG_Tracker_MMR-x86_64.AppImage`** from the
+   [latest release](https://github.com/HeIIKaiser/bg-tracker-linux/releases/latest).
+2. Make it executable and run it:
+   ```sh
+   mkdir -p ~/Applications
+   mv ~/Downloads/BG_Tracker_MMR-x86_64.AppImage ~/Applications/
+   chmod +x ~/Applications/BG_Tracker_MMR-x86_64.AppImage
+   ~/Applications/BG_Tracker_MMR-x86_64.AppImage
+   ```
+3. Start (or restart) Hearthstone. On the first run the tracker turns on the game's
+   logging (`log.config`); Hearthstone only picks that up when it starts, so if it
+   was already running, restart it once.
+4. Allow memory reading (next section). Strongly recommended.
+
+You can start the tracker before or after Hearthstone. It closes itself 15 seconds
+after the game does.
+
+### App launcher / dock icon (optional)
+
+```sh
+mkdir -p ~/.local/share/applications ~/.local/share/icons
+curl -L -o ~/.local/share/icons/bg-tracker.svg \
+  https://raw.githubusercontent.com/HeIIKaiser/bg-tracker-linux/main/assets/battlegrounds-tracker.svg
+cat > ~/.local/share/applications/bg-tracker.desktop <<EOF
+[Desktop Entry]
+Type=Application
+Name=BG Tracker
+Exec=$HOME/Applications/BG_Tracker_MMR-x86_64.AppImage
+Icon=$HOME/.local/share/icons/bg-tracker.svg
+Categories=Game;
+Terminal=false
+EOF
+```
+"BG Tracker" then shows up in your app list; on GNOME right-click it and choose
+**Pin to Dash**. (Gear Lever, on Flathub, can do the same for any AppImage.)
+
+## Permissions: what to allow and why
+
+### Reading the game's memory (recommended)
+
+HDT and Firestone read a few things straight out of Hearthstone's memory, because
+the game doesn't write them to its log: the lobby's tribes, every player's name,
+which portrait you're hovering, which screen you're on and your exact rating after a
+game. This tracker does the same. Under Proton/Wine, Hearthstone is a normal Linux
+process, so its memory can be read through `/proc/<pid>/mem`. It is **read-only**;
+nothing is ever written to the game.
+
+Linux only allows one program to read another program's memory when the kernel
+setting `kernel.yama.ptrace_scope` is `0`. Check yours:
+
+```sh
+cat /proc/sys/kernel/yama/ptrace_scope
+```
+
+If it prints `1` (or more), allow it permanently with:
+
+```sh
+echo 'kernel.yama.ptrace_scope = 0' | sudo tee /etc/sysctl.d/60-bg-tracker.conf
+sudo sysctl --system
+```
+
+What this means: any program running as your user can then read the memory of your
+other programs (many distros ship with `0` already). To undo it, delete
+`/etc/sysctl.d/60-bg-tracker.conf` and reboot.
+
+To check that it works, start a Battlegrounds game and run:
+
+```sh
+~/Applications/BG_Tracker_MMR-x86_64.AppImage --memory-probe
+```
+
+It prints each step and ends with the lobby's tribes and player names.
+
+**Without memory reading** everything still works, with fallbacks: the lobby's
+tribes are worked out from the minions you see, ratings are read by hovering a
+portrait (the tracker reads the name from the tooltip with OCR) and shown in a
+"Lobby MMR" box, and the menu is recognised from the screen.
+
+### Network access
+
+The tracker downloads:
+- the Battlegrounds leaderboard (8,000+) from Blizzard's public website, every 5 minutes;
+- card data and card images from HearthstoneJSON, and golden card images from
+  Firestone's public image server (cached on disk);
+- comp guides and hero stats from HSReplay;
+- new versions from this repository's GitHub releases.
+
+Nothing about you is uploaded, except what the original project's hero-stats
+feature sends to HSReplay to get a trial token (your game account id).
+
+### Hearthstone's log files
+
+The tracker adds a `log.config` to Hearthstone's folder so the game writes
+`Power.log`, the same file HDT uses. That's all it changes.
+
+## Using it
+
+### Control bar (top right of the game)
+
+| Button | What it does |
+| --- | --- |
+| **Turn** | Current turn. |
+| **HG** | Hero stats (during hero selection). |
+| **CG** | Comp guides (opens the minion list's Comps view). |
+| **OP** | Opponents panel with everyone's last boards. |
+| **ML** | Minion list on/off. It shares the right side with HG; opening one puts the other away. |
+| **⇲** | Layout mode: move and resize panels (see below). Click again when done. |
+| **↺** | (in layout mode) Put every panel back to its default place and size. |
+| **A / 1x / 2x** | Overall size: A = automatic (2x on 4K), 1x or 2x. Restarts the tracker. |
+
+### Moving and resizing panels
+
+Click **⇲**. Every panel gets a dashed outline and takes the mouse:
+- **drag** a panel to move it;
+- **scroll the mouse wheel** over a panel to make it bigger or smaller (50%–250%);
+- click **↺** to reset everything.
+
+Click **⇲** again to finish. Positions and sizes are saved per panel and kept relative
+to the game window, so they survive restarts and resolution changes. Outside layout
+mode, display-only panels let clicks through to the game; the control bar and the
+minion list take clicks.
+
+Layout mode currently works on GNOME (the XWayland overlay). On KDE, Sway and
+Hyprland the panels sit in their default spots.
+
+### Minion list
+
+Click a tier number, a tribe or a keyword to open that list; click it again to close
+it. Hover a minion for the card (normal and golden) and its text. Minions in Bob's
+tavern right now are highlighted in gold. Your current tier is underlined.
+
+### Opponents
+
+With memory reading allowed, ratings sit next to the portraits on their own. Without
+it, hover a portrait for a moment: the name is read from the tooltip and the rating
+appears in a badge and the "Lobby MMR" box. Hovering a portrait also shows that
+opponent's last seen board.
+
+## Settings
+
+Most people never need these. Set them in the environment before starting the
+tracker, e.g. `BGT_MINIONS=0 ~/Applications/BG_Tracker_MMR-x86_64.AppImage`.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `HEARTHSTONE_LOG` | found automatically | Path to Hearthstone's `Logs` folder or `Power.log`, if it's somewhere unusual |
+| `BGT_MEMORY` | on | `0` stops reading the game's memory |
+| `BGT_MMR` | on | `0` turns ratings off |
+| `BGT_REGIONS` | `EU,US,AP` | Leaderboard regions to load; the first wins when names collide |
+| `BGT_MINIONS` | on | `0` hides the minion list |
+| `BGT_SESSION` | on | `0` hides the session panel |
+| `BGT_AUTO_UPDATE` | on | `0` turns off update checks |
+| `BGT_QUIT_WITH_GAME` | on | `0` keeps the tracker running after Hearthstone closes |
+| `BGT_OVERLAY` | auto | `x11` or `layer-shell`, to override the desktop detection |
+| `BGT_MMR_DEBUG` | on | `0` stops saving OCR crops (fallback mode only) |
+| `BGT_TESSERACT` | bundled | A different `tesseract` binary for the OCR fallback |
+
+## Files
+
+| Where | What |
+| --- | --- |
+| `~/bglnx-tracker/layout.json` | Panel positions and sizes, overall size, minion list on/off |
+| `~/bglnx-tracker/session.json` | Today's games and ratings |
+| `~/bglnx-tracker/logs/tracker.log` | Log of this run (`tracker.log.1` is the previous run) |
+| `~/bglnx-tracker/mmr-debug/` | OCR crops (fallback mode only) |
+| `~/.cache/battlegrounds-tracker/` | Card images |
+| `~/.local/share/battlegrounds-tracker/` | Card data, last-board history |
+
+## Troubleshooting
+
+- **Nothing shows in game.** Restart Hearthstone once after the tracker's first run
+  (it needs `log.config`). Check `~/bglnx-tracker/logs/tracker.log` for the log path
+  it found; set `HEARTHSTONE_LOG` if it's wrong.
+- **Ratings only on hover / "Lobby MMR" box / tribes show "?".** Memory reading isn't
+  working: see *Permissions*, then run `--memory-probe` in a game.
+- **Panels too small or too big.** Use the size button (A/1x/2x) for everything, or
+  layout mode (⇲ + mouse wheel) for single panels.
+- **Combat odds say "Install Node.js".** Install Node.js 18+ (see *Requirements*).
+- **A Hearthstone patch broke something memory-related.** The tracker falls back to the
+  OCR/inference paths automatically; open an issue with the `--memory-probe` output.
+
+Useful log lines:
+```sh
+grep -a -E "Panel size|Memory:|Lobby tribes|MMR:" ~/bglnx-tracker/logs/tracker.log | tail -30
+```
+
+## How it works
+
+- **Power.log**: the game's own log, parsed live: boards, stats, tags behind the
+  counters, placements, turns. Exact and patch-proof, so it's used wherever possible.
+- **Game memory** (read-only): the walk follows Firestone's open-source reader
+  ([unity-spy-.net4.5](https://github.com/Zero-to-Heroes/unity-spy-.net4.5), MIT):
+  `mono-2.0-bdwgc.dll` → Mono root domain → `Assembly-CSharp` → `GameState`,
+  `SceneMgr`, `PlayerLeaderboardManager`.
+- **Blizzard's public leaderboard** for ratings (it only lists 8,000+).
+- **OCR fallback** (bundled tesseract) on the portrait tooltip and the menu rating,
+  using X11 window capture (no screenshots flashing on GNOME).
+- **GNOME** has no layer-shell protocol, so there the UI runs under XWayland and places
+  its own override-redirect windows above the game.
+- Built in Rust with GTK4, packaged as an AppImage by GitHub Actions on every change.
+
+## Building from source
+
+```sh
+# Rust (stable), GTK4 and gtk4-layer-shell development packages, tesseract, Node.js 22
+cargo build --release
+cargo test -- --skip test_default_log_path --test-threads=1
+./scripts/build-appimage.sh
+```
+
+Releases: bump `version` in `Cargo.toml` and push to `main`; the workflow in
+`.github/workflows/release.yml` builds the AppImage and publishes `v<version>`.
+More notes for developers are in [FORK.md](FORK.md) and [docs/](docs/).
+
+## Credits
+
+- **steffektif**: the original [Battlegrounds Tracker for Linux](https://codeberg.org/steffektif/battlegrounds-tracker-linux),
+  which this fork builds on.
+- **Firestone** / Zero-to-Heroes: the open-source memory reader this one follows,
+  and the golden card images.
+- **HearthSim** (HSReplay, HDT, HearthstoneJSON): card data, card art and comp guides.
+- **Blizzard**: the public leaderboard. Hearthstone® is a trademark of Blizzard
+  Entertainment; this project is not affiliated with or endorsed by Blizzard.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

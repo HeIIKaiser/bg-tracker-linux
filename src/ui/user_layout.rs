@@ -23,6 +23,9 @@ pub struct UserLayout {
     /// The minion list bar is switched off.
     #[serde(default)]
     pub hide_minions: bool,
+    /// Per-panel size factor (1.0 = normal), keyed like `offsets`.
+    #[serde(default)]
+    pub zoom: HashMap<String, f64>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -71,9 +74,28 @@ pub fn set_offset(name: &str, dx: f64, dy: f64) {
     });
 }
 
-/// Forgets all moved positions.
+/// A panel's size factor (1.0 = normal).
+pub fn zoom(name: &str) -> f64 {
+    with(|l| l.zoom.get(name).copied().unwrap_or(1.0))
+}
+
+/// Sets a panel's size factor (not saved until [`save`]).
+pub fn set_zoom(name: &str, z: f64) {
+    with(|l| {
+        if (z - 1.0).abs() < 0.01 {
+            l.zoom.remove(name);
+        } else {
+            l.zoom.insert(name.to_string(), z);
+        }
+    });
+}
+
+/// Forgets all moved positions and panel sizes.
 pub fn reset_offsets() {
-    with(|l| l.offsets.clear());
+    with(|l| {
+        l.offsets.clear();
+        l.zoom.clear();
+    });
     save();
     info!("Layout: panel positions reset");
 }
