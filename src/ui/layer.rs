@@ -77,13 +77,28 @@ pub unsafe fn select_gdk_backend() {
         unsafe { std::env::set_var("GDK_BACKEND", "x11") };
         // Panel size: GTK draws everything 2x on 4K so it looks as designed
         // for 1080p. User choice from layout.json, else automatic.
-        if std::env::var_os("GDK_SCALE").is_none() {
-            let scale = crate::ui::user_layout::ui_scale_choice().unwrap_or_else(auto_ui_scale);
-            if scale > 1 {
-                // SAFETY: caller guarantees no other threads are running yet.
-                unsafe { std::env::set_var("GDK_SCALE", scale.to_string()) };
+        // The size button's choice wins, then a GDK_SCALE the user set
+        // themselves (not one inherited from our own restart), then auto.
+        let ours = std::env::var_os("BGT_GDK_SCALE_SET").is_some();
+        let from_env = std::env::var("GDK_SCALE")
+            .ok()
+            .filter(|_| !ours)
+            .and_then(|v| v.trim().parse::<i32>().ok())
+            .filter(|v| (1..=4).contains(v));
+        let (scale, source) = match (crate::ui::user_layout::ui_scale_choice(), from_env) {
+            (Some(c), _) => (c, "size button".to_string()),
+            (None, Some(e)) => (e, "GDK_SCALE from the environment".to_string()),
+            (None, None) => {
+                let (s, h) = auto_ui_scale();
+                (s, format!("automatic, X screen height {h}"))
             }
+        };
+        // SAFETY: caller guarantees no other threads are running yet.
+        unsafe {
+            std::env::set_var("GDK_SCALE", scale.to_string());
+            std::env::set_var("BGT_GDK_SCALE_SET", "1");
         }
+        let _ = SCALE_SOURCE.set(format!("{scale}x ({source})"));
         // GPU rendering of see-through X11 windows comes out black on some
         // setups (seen on GNOME + NVIDIA); the panels are small, so draw
         // them in software, which keeps transparency working.
@@ -94,15 +109,23 @@ pub unsafe fn select_gdk_backend() {
 }
 
 /// 2 when the X screen is at least 2160 px tall (a 4K monitor), else 1.
-fn auto_ui_scale() -> i32 {
+fn auto_ui_scale() -> (i32, u16) {
     use x11rb::connection::Connection;
     match x11rb::connect(None) {
         Ok((c, screen)) => {
             let h = c.setup().roots.get(screen).map(|r| r.height_in_pixels).unwrap_or(0);
-            if h >= 2000 { 2 } else { 1 }
+            (if h >= 2000 { 2 } else { 1 }, h)
         }
-        Err(_) => 1,
+        Err(_) => (1, 0),
     }
+}
+
+/// How the UI size was picked (for the log).
+static SCALE_SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// How the UI size was picked, e.g. "2x (automatic, X screen height 2160)".
+pub fn scale_source() -> Option<&'static str> {
+    SCALE_SOURCE.get().map(String::as_str)
 }
 
 /// GTK's UI scale for this run (1 or 2).

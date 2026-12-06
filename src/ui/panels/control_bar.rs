@@ -141,20 +141,6 @@ impl ControlBarWindow {
             ml_button.add_css_class("active");
         }
         container.append(&ml_button);
-        {
-            let click = gtk4::GestureClick::new();
-            let b = ml_button.clone();
-            click.connect_released(move |_, _, _, _| {
-                let hide = !crate::ui::user_layout::minions_hidden();
-                crate::ui::user_layout::set_minions_hidden(hide);
-                if hide {
-                    b.remove_css_class("active");
-                } else {
-                    b.add_css_class("active");
-                }
-            });
-            ml_button.add_controller(click);
-        }
 
         // Layout mode: drag panels anywhere; positions are remembered.
         let layout_button = Label::new(Some("⇲"));
@@ -233,6 +219,7 @@ impl ControlBarWindow {
         let active_guide_for_hg = Rc::clone(&active_guide);
         let hg_button_for_hg = hg_button.clone();
         let cg_button_for_hg = cg_button.clone();
+        let ml_for_hg = ml_button.clone();
         hg_click.connect_released(move |_, _, _, _| {
             if active_guide_for_hg.get() == ActiveGuide::HeroGuide {
                 // Already active - toggle off
@@ -244,6 +231,9 @@ impl ControlBarWindow {
                 active_guide_for_hg.set(ActiveGuide::HeroGuide);
                 hg_button_for_hg.add_css_class("active");
                 cg_button_for_hg.remove_css_class("active");
+                // The guides and the minion list share the right side.
+                crate::ui::user_layout::set_minions_hidden(true);
+                ml_for_hg.remove_css_class("active");
                 tracing::debug!("Switched to Hero Guide");
             }
         });
@@ -254,6 +244,7 @@ impl ControlBarWindow {
         let active_guide_for_cg = Rc::clone(&active_guide);
         let hg_button_for_cg = hg_button.clone();
         let cg_button_for_cg = cg_button.clone();
+        let ml_for_cg = ml_button.clone();
         cg_click.connect_released(move |_, _, _, _| {
             if active_guide_for_cg.get() == ActiveGuide::CompositionGuide {
                 // Already active - toggle off
@@ -265,10 +256,35 @@ impl ControlBarWindow {
                 active_guide_for_cg.set(ActiveGuide::CompositionGuide);
                 cg_button_for_cg.add_css_class("active");
                 hg_button_for_cg.remove_css_class("active");
+                crate::ui::user_layout::set_minions_hidden(true);
+                ml_for_cg.remove_css_class("active");
                 tracing::debug!("Switched to Composition Guide");
             }
         });
         cg_button.add_controller(cg_click);
+
+        // ML: the minion list (on/off, remembered). Showing it puts away
+        // the hero/comp guide, which sits in the same spot.
+        {
+            let click = gtk4::GestureClick::new();
+            let b = ml_button.clone();
+            let guide = Rc::clone(&active_guide);
+            let hg = hg_button.clone();
+            let cg = cg_button.clone();
+            click.connect_released(move |_, _, _, _| {
+                let hide = !crate::ui::user_layout::minions_hidden();
+                crate::ui::user_layout::set_minions_hidden(hide);
+                if hide {
+                    b.remove_css_class("active");
+                } else {
+                    b.add_css_class("active");
+                    guide.set(ActiveGuide::None);
+                    hg.remove_css_class("active");
+                    cg.remove_css_class("active");
+                }
+            });
+            ml_button.add_controller(click);
+        }
 
         // State tracking for opponents panel - starts collapsed (matching opponent_list behavior)
         let opponents_expanded = Rc::new(Cell::new(false));

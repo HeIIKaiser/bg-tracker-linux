@@ -511,6 +511,12 @@ fn main() -> glib::ExitCode {
         .unwrap_or_else(LogWatcher::default_log_path);
 
     info!("Will watch log file: {:?}", log_path);
+    info!(
+        "Panel size: {} (GDK_SCALE={:?}, GDK_BACKEND={:?})",
+        battlegrounds_tracker::ui::layer::scale_source().unwrap_or("not set (not GNOME/X11)"),
+        std::env::var("GDK_SCALE").ok(),
+        std::env::var("GDK_BACKEND").ok()
+    );
 
     // Load configuration
     let _config = Config::load();
@@ -710,6 +716,7 @@ fn main() -> glib::ExitCode {
         // Counters strip and session stats (they poll shared state).
         let counters_panel = battlegrounds_tracker::ui::panels::counters_panel::CountersPanel::new();
         let session_panel = battlegrounds_tracker::ui::panels::session_panel::SessionPanel::new();
+        info!("GTK scale factor: {}", battlegrounds_tracker::ui::layer::ui_scale());
         let minion_panel = battlegrounds_tracker::ui::panels::minion_tiers::MinionTiersPanel::new(
             Arc::clone(&activate_composition_vm),
         );

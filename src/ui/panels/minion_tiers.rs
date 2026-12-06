@@ -68,6 +68,7 @@ pub struct MinionTiersPanel {
     /// Header key last built, to skip rebuilding the bar.
     header_key: RefCell<String>,
     popup: CardPopup,
+    last_why: RefCell<String>,
 }
 
 /// Full card (normal and golden) next to the panel while a row is hovered.
@@ -236,6 +237,7 @@ impl MinionTiersPanel {
             comps,
             header_key: RefCell::new(String::new()),
             popup: CardPopup::new(),
+            last_why: RefCell::new(String::new()),
         });
         let weak = Rc::downgrade(&panel);
         glib::timeout_add_local(Duration::from_millis(300), move || match weak.upgrade() {
@@ -253,6 +255,18 @@ impl MinionTiersPanel {
         let in_menu = crate::services::mmr::MENU_VISIBLE.load(Ordering::Relaxed);
         let live = minion_pool::live();
         let show = live.in_game && !in_menu && minion_pool::pool().is_some() && !forced_off();
+        let why = format!(
+            "in game {}, menu {}, card pool {}, switched off {}, game window {}",
+            live.in_game,
+            in_menu,
+            minion_pool::pool().is_some(),
+            forced_off(),
+            game.is_some()
+        );
+        if *self.last_why.borrow() != why {
+            tracing::info!("Minion list: {why}");
+            *self.last_why.borrow_mut() = why;
+        }
         let Some(game) = game.filter(|_| show) else {
             if self.window.is_visible() {
                 self.window.set_visible(false);
