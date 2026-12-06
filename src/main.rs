@@ -447,6 +447,12 @@ fn service_pending_combat_sim(
 }
 
 fn main() -> glib::ExitCode {
+    // `--memory-probe`: check that the game's memory can be read, then exit.
+    if std::env::args().any(|a| a == "--memory-probe") {
+        let code = battlegrounds_tracker::services::hs_memory::probe();
+        return if code == 0 { glib::ExitCode::SUCCESS } else { glib::ExitCode::FAILURE };
+    }
+
     // GNOME has no layer-shell: run the UI under XWayland so the overlay
     // can be placed above the game. Must happen before any thread starts.
     // SAFETY: first statement of main, single-threaded.
@@ -1138,6 +1144,7 @@ async fn run_log_watcher(
         ),
     }
     battlegrounds_tracker::services::minion_pool::init(&card_db);
+    battlegrounds_tracker::services::hs_memory::start();
     let card_db = Arc::new(card_db);
 
     // Initialize HSReplay API client

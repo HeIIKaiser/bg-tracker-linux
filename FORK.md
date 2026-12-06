@@ -50,12 +50,23 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
   golden version beside the list (images from Firestone's image server, cached
   in `~/.cache/battlegrounds-tracker/renders`), plus the card text. Minions Bob
   is offering right now are highlighted.
-  Lobby tribes aren't in Power.log (HDT and Firestone read them from the game's
-  memory), so they're worked out from the minions seen in the tavern; until all
-  five are known, every tribe is listed. **Comps** lists HSReplay's comp guides
+  The lobby's tribes are read from the game's memory, like HDT and Firestone do
+  (see below); if that isn't possible they're worked out from the minions seen in
+  the tavern, and until all five are known every tribe is listed. **Comps** lists HSReplay's comp guides
   (ones for tribes not in the lobby last); click a comp to see its core and
   add-on minions plus when to commit and how to play. The ML button on the
   control bar switches the bar off and on.
+- **Reading the game's memory.** Under Proton/Wine Hearthstone is a normal Linux
+  process, so the tracker reads (never writes) its memory through
+  `/proc/<pid>/mem`, following Firestone's open-source reader
+  ([unity-spy-.net4.5](https://github.com/Zero-to-Heroes/unity-spy-.net4.5), MIT):
+  `mono-2.0-bdwgc.dll` → root domain → `Assembly-CSharp` → `GameState.s_instance`
+  → `m_availableRacesInBattlegroundsExcludingAmalgam`. Linux only allows this when
+  `kernel.yama.ptrace_scope` is 0 (`cat /proc/sys/kernel/yama/ptrace_scope`); to set
+  it permanently: `echo 'kernel.yama.ptrace_scope = 0' | sudo tee
+  /etc/sysctl.d/60-bg-tracker.conf && sudo sysctl --system`.
+  `BG_Tracker_MMR-x86_64.AppImage --memory-probe` checks every step with the game
+  open and prints the lobby's tribes.
 - **Generic x86-64 builds.** `scripts/build-appimage.sh` builds with
   `-C target-cpu=x86-64`, so the AppImage runs on any 64-bit CPU.
 - **Quits with the game.** 15 seconds after Hearthstone closes, the tracker exits
@@ -83,6 +94,7 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
 | `BGT_AUTO_UPDATE` | on | `0` turns off update checks |
 | `BGT_SESSION` | on | `0` hides the session panel |
 | `BGT_MINIONS` | on | `0` hides the minion list bar |
+| `BGT_MEMORY` | on | `0` stops reading the game's memory |
 
 ## Releasing
 

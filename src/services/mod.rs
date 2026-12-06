@@ -7,6 +7,7 @@ pub mod api;
 pub mod card_art;
 pub mod game_id;
 pub mod hover_detector;
+pub mod hs_memory;
 pub mod leaderboard;
 pub mod minion_pool;
 pub mod mmr;

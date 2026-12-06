@@ -38,6 +38,7 @@ fn main() -> glib::ExitCode {
             shop,
             tier: 3,
             max_tier: 6,
+            ..Default::default()
         });
         let vm = Arc::new(RwLock::new(CompositionGuidesViewModel::new()));
         if let Ok(path) = std::env::var("DEMO_COMPS") {

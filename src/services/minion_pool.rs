@@ -434,12 +434,14 @@ pub struct Live {
     pub tier: i32,
     /// Highest tier in this game (7 when tier 7 is on).
     pub max_tier: i32,
+    /// `tribes` came from the game's memory.
+    pub tribes_exact: bool,
 }
 
 impl Live {
-    /// Lobby tribes once all five are known.
+    /// Lobby tribes once all of them are known.
     pub fn known_tribes(&self) -> Option<&[Tribe]> {
-        (self.tribes.len() >= LOBBY_TRIBES).then_some(&self.tribes[..])
+        (self.tribes.len() >= LOBBY_TRIBES || self.tribes_exact).then_some(&self.tribes[..])
     }
 }
 
@@ -452,6 +454,8 @@ struct Tracking {
     last_len: usize,
     /// A look was skipped; do one once the log goes quiet.
     dirty: bool,
+    /// The lobby's tribes as read from the game's memory (exact).
+    memory_tribes: Option<Vec<Tribe>>,
 }
 
 static TRACK: Mutex<Option<Tracking>> = Mutex::new(None);
@@ -468,6 +472,23 @@ pub fn demo_set_live(live: Live) {
     if let Ok(mut t) = TRACK.lock() {
         t.get_or_insert_with(Tracking::default).live = live;
     }
+    LIVE_REV.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The lobby's tribes read from the game's memory; these win over the
+/// tribes worked out from the minions seen.
+pub fn set_memory_tribes(mut tribes: Vec<Tribe>) {
+    tribes.sort();
+    tribes.dedup();
+    let Ok(mut g) = TRACK.lock() else { return };
+    let t = g.get_or_insert_with(Tracking::default);
+    if t.memory_tribes.as_ref() == Some(&tribes) {
+        return;
+    }
+    tracing::info!("Lobby tribes from memory: {:?}", tribes);
+    t.memory_tribes = Some(tribes.clone());
+    t.live.tribes = tribes;
+    t.live.tribes_exact = true;
     LIVE_REV.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -568,7 +589,10 @@ pub fn observe_state(state: &GameState) {
     }
     let mut ranked: Vec<(Tribe, usize)> = t.evidence.iter().map(|(k, v)| (*k, v.len())).collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    let mut tribes: Vec<Tribe> = ranked.into_iter().take(LOBBY_TRIBES).map(|(k, _)| k).collect();
+    let mut tribes: Vec<Tribe> = match &t.memory_tribes {
+        Some(m) => m.clone(),
+        None => ranked.into_iter().take(LOBBY_TRIBES).map(|(k, _)| k).collect(),
+    };
     tribes.sort();
 
     // Heroes carry the game's top tavern tier (6, or 7 when tier 7 is on).
@@ -588,6 +612,7 @@ pub fn observe_state(state: &GameState) {
         shop,
         tier: me.map(|p| p.tavern_tier).unwrap_or(1),
         max_tier,
+        tribes_exact: t.memory_tribes.is_some(),
     };
     let changed = live.in_game != t.live.in_game
         || live.tribes != t.live.tribes
