@@ -435,6 +435,38 @@ impl<M: Memory> Mono<M> {
         Ok(None)
     }
 
+    /// A game service by type name (Hearthstone's service locator).
+    fn service(&mut self, name: &str) -> Result<u64, MemError> {
+        let builders = self.static_object("HearthstoneJobs", "s_dependencyBuilder")?;
+        let first = self.ref_list(builders)?.into_iter().next().unwrap_or(0);
+        let locator = self.obj_ptr(first, "m_serviceLocator")?;
+        let services = self.obj_ptr(locator, "m_services")?;
+        if services == 0 {
+            return Ok(0);
+        }
+        let count = self.obj_i32(services, "_count")?.clamp(0, 4096) as u64;
+        let entries = self.obj_ptr(services, "_entries")?;
+        if entries == 0 {
+            return Ok(0);
+        }
+        let size = self.array_elem_size(entries)?;
+        if size != 24 {
+            return Err(MemError::NotFound(format!("service entries are {size} bytes, expected 24")));
+        }
+        let n = self.r.ptr(entries + off::ARRAY_LENGTH)?;
+        for i in 0..count.min(n) {
+            let info = self.r.ptr(entries + off::ARRAY_DATA + i * 24 + 16)?;
+            if info == 0 {
+                continue;
+            }
+            let ty = self.string(self.obj_ptr(info, "<ServiceTypeName>k__BackingField")?)?;
+            if ty == name {
+                return self.obj_ptr(info, "<Service>k__BackingField");
+            }
+        }
+        Ok(0)
+    }
+
     /// Every player's name in the current game, by player id.
     pub fn player_names(&mut self) -> Result<Vec<(i32, String)>, MemError> {
         let gs = self.static_object("GameState", "s_instance")?;
@@ -452,6 +484,29 @@ impl<M: Memory> Mono<M> {
                 out.push((id, name));
             }
         }
+        // Names the game has shown (filled for everyone in the lobby).
+        let shown: Vec<(i32, String)> = (|| -> Result<Vec<(i32, String)>, MemError> {
+            let mgr = self.service("GameMgr")?;
+            let map = self.obj_ptr(mgr, "m_lastDisplayedPlayerNames")?;
+            let mut v = Vec::new();
+            for (id, s) in self.int_map(map)? {
+                let name = self.string(s)?;
+                if !name.is_empty() {
+                    v.push((id, name));
+                }
+            }
+            Ok(v)
+        })()
+        .unwrap_or_else(|e| {
+            debug!("Memory: shown names: {e}");
+            Vec::new()
+        });
+        for (id, name) in shown {
+            if !out.iter().any(|(i, _)| *i == id) {
+                out.push((id, name));
+            }
+        }
+        out.sort();
         Ok(out)
     }
 
@@ -478,6 +533,46 @@ impl<M: Memory> Mono<M> {
             return Ok(None);
         }
         Ok(Some(self.obj_i32(mgr, "m_mode")?))
+    }
+
+    /// `List<T>` of object references.
+    fn ref_list(&self, list: u64) -> Result<Vec<u64>, MemError> {
+        if list == 0 {
+            return Ok(Vec::new());
+        }
+        let size = self.obj_i32(list, "_size")?.clamp(0, 64) as u64;
+        let items = self.obj_ptr(list, "_items")?;
+        if items == 0 {
+            return Ok(Vec::new());
+        }
+        let n = self.r.ptr(items + off::ARRAY_LENGTH)?;
+        (0..size.min(n)).map(|i| self.r.ptr(items + off::ARRAY_DATA + i * 8)).collect()
+    }
+
+    /// The leaderboard as the game shows it: (player id, place 1-8).
+    pub fn leaderboard(&mut self) -> Result<Vec<(i32, i32)>, MemError> {
+        let mgr = self.static_object("PlayerLeaderboardManager", "s_instance")?;
+        if mgr == 0 {
+            return Ok(Vec::new());
+        }
+        let tiles = self.ref_list(self.obj_ptr(mgr, "m_playerTiles")?)?;
+        let mut out = Vec::new();
+        for tile in tiles {
+            if tile == 0 {
+                continue;
+            }
+            let entity = self.obj_ptr(tile, "m_entity")?;
+            if entity == 0 {
+                continue;
+            }
+            let Some(id) = self.entity_tag(entity, 30)? else { continue };
+            let place = self.obj_i32(entity, "m_realTimePlayerLeaderboardPlace")?;
+            if (1..=8).contains(&place) {
+                out.push((id, place));
+            }
+        }
+        out.sort();
+        Ok(out)
     }
 
     /// Player id of the leaderboard portrait under the mouse.
@@ -685,6 +780,10 @@ pub fn probe() -> i32 {
         }
         Err(e) => println!("  Player names: {e}"),
     }
+    match mono.leaderboard() {
+        Ok(l) => println!("  Leaderboard (player id, place): {l:?}"),
+        Err(e) => println!("  Leaderboard: {e}"),
+    }
     match mono.hovered_player() {
         Ok(h) => println!("  Hovered portrait: {h:?}  (hover one and run again to test)"),
         Err(e) => println!("  Hovered portrait: {e}"),
@@ -733,6 +832,8 @@ pub struct MemView {
     pub scene: Option<i32>,
     /// Player id of the leaderboard portrait under the mouse.
     pub hovered: Option<i32>,
+    /// (player id, leaderboard place) as the game shows it.
+    pub places: Vec<(i32, i32)>,
 }
 
 static VIEW: std::sync::Mutex<MemView> = std::sync::Mutex::new(MemView {
@@ -740,6 +841,7 @@ static VIEW: std::sync::Mutex<MemView> = std::sync::Mutex::new(MemView {
     names: Vec::new(),
     scene: None,
     hovered: None,
+    places: Vec::new(),
 });
 /// Bumped when `view()` changes.
 pub static VIEW_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -856,10 +958,23 @@ fn run() {
                     update_view(|v| v.hovered = h);
                     let _ = hover_channel().0.send_blocking(h);
                 }
+                // Leaderboard places: every second.
+                if tick % 10 == 3 {
+                    match m.leaderboard() {
+                        Ok(places) => {
+                            if !places.is_empty() && view().places != places {
+                                debug!("Memory: leaderboard {:?}", places);
+                                update_view(|v| v.places = places);
+                            }
+                        }
+                        Err(e) => debug!("Memory: leaderboard: {e}"),
+                    }
+                }
                 // Names and tribes: every 3 s.
                 if tick % 30 == 5 {
                     let names = m.player_names()?;
-                    if !names.is_empty() {
+                    if !names.is_empty() && view().names != names {
+                        info!("Memory: player names {:?}", names);
                         update_view(|v| v.names = names);
                     }
                     let races = m.available_races()?;

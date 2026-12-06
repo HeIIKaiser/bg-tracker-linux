@@ -142,6 +142,29 @@ impl ControlBarWindow {
         }
         container.append(&ml_button);
 
+        // Opponents' ratings on/off (remembered).
+        let mmr_button = Label::new(Some("MMR"));
+        mmr_button.add_css_class("control-bar-button");
+        mmr_button.set_tooltip_text(Some("Opponents' ratings next to their portraits"));
+        if !crate::ui::user_layout::ratings_hidden() {
+            mmr_button.add_css_class("active");
+        }
+        container.append(&mmr_button);
+        {
+            let click = gtk4::GestureClick::new();
+            let b = mmr_button.clone();
+            click.connect_released(move |_, _, _, _| {
+                let hide = !crate::ui::user_layout::ratings_hidden();
+                crate::ui::user_layout::set_ratings_hidden(hide);
+                if hide {
+                    b.remove_css_class("active");
+                } else {
+                    b.add_css_class("active");
+                }
+            });
+            mmr_button.add_controller(click);
+        }
+
         // Layout mode: drag panels anywhere; positions are remembered.
         let layout_button = Label::new(Some("⇲"));
         layout_button.add_css_class("control-bar-button");

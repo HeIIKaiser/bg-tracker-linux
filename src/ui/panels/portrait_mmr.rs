@@ -119,7 +119,11 @@ impl PortraitMmr {
         let show = live.in_game
             && !MENU_VISIBLE.load(Ordering::Relaxed)
             && !ratings.is_empty()
+            && !crate::ui::user_layout::ratings_hidden()
             && std::env::var("BGT_MMR").map(|v| v != "0").unwrap_or(true);
+        // The game's own leaderboard order when readable, else the log's.
+        let mem_places = crate::services::hs_memory::view().places;
+        let places = if mem_places.is_empty() { live.places.clone() } else { mem_places };
         let Some(game) = game.filter(|_| show) else {
             self.hide_all();
             self.key.set(u64::MAX);
@@ -129,7 +133,7 @@ impl PortraitMmr {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         use std::hash::{Hash, Hasher};
         (game.x, game.y, game.width, game.height).hash(&mut h);
-        live.places.hash(&mut h);
+        places.hash(&mut h);
         PLAYER_RATINGS_REV.load(Ordering::Relaxed).hash(&mut h);
         crate::ui::layer::edit_mode().hash(&mut h);
         let key = h.finish();
@@ -144,12 +148,18 @@ impl PortraitMmr {
         let h_units = (LABEL_H + 4) as f64 * units;
         for (i, slot) in self.slots.iter().enumerate() {
             let place = i as i32 + 1;
-            let player = live.places.iter().find(|(_, p)| *p == place).map(|(id, _)| *id);
-            let r = player.and_then(|id| ratings.iter().find(|r| r.player_id == id));
-            let Some(r) = r else {
+            let Some(player) = places.iter().find(|(_, p)| *p == place).map(|(id, _)| *id) else {
                 slot.window.set_visible(false);
                 continue;
             };
+            let unknown = PlayerRating { player_id: player, name: String::new(), rating: None, rank: None, region: None };
+            let r = ratings.iter().find(|r| r.player_id == player).unwrap_or(&unknown);
+            if r.name.is_empty() {
+                slot.rating.set_text("?");
+                slot.rating.add_css_class("low");
+                slot.rank.set_text("name unknown");
+                slot.rank.set_visible(true);
+            } else {
             match r.rating {
                 Some(v) => {
                     slot.rating.set_text(&crate::services::mmr::format_rating(v));
@@ -161,9 +171,10 @@ impl PortraitMmr {
                 None => {
                     slot.rating.set_text("<8k");
                     slot.rating.add_css_class("low");
-                    slot.rank.set_text("not ranked");
+                    slot.rank.set_text("under 8,000");
                     slot.rank.set_visible(true);
                 }
+            }
             }
             slot.window.set_tooltip_text(Some(&r.name));
             let center = PORTRAIT_Y0 + PORTRAIT_H / 2.0 + i as f64 * PORTRAIT_PITCH;

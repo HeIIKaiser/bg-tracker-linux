@@ -23,6 +23,9 @@ pub struct UserLayout {
     /// The minion list bar is switched off.
     #[serde(default)]
     pub hide_minions: bool,
+    /// Opponents' ratings are switched off.
+    #[serde(default)]
+    pub hide_ratings: bool,
     /// Per-panel size factor (1.0 = normal), keyed like `offsets`.
     #[serde(default)]
     pub zoom: HashMap<String, f64>,
@@ -119,5 +122,16 @@ pub fn minions_hidden() -> bool {
 /// Switches the minion list bar on or off (saved).
 pub fn set_minions_hidden(hidden: bool) {
     with(|l| l.hide_minions = hidden);
+    save();
+}
+
+/// Whether opponents' ratings are switched off.
+pub fn ratings_hidden() -> bool {
+    with(|l| l.hide_ratings)
+}
+
+/// Switches opponents' ratings off or on (saved).
+pub fn set_ratings_hidden(hidden: bool) {
+    with(|l| l.hide_ratings = hidden);
     save();
 }

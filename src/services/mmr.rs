@@ -845,18 +845,23 @@ pub struct PlayerRating {
 pub static PLAYER_RATINGS: Mutex<Vec<PlayerRating>> = Mutex::new(Vec::new());
 pub static PLAYER_RATINGS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Looks the game's player names up on the leaderboard (exact names only:
-/// these aren't OCR readings).
-fn rate_players(lb: &Leaderboard, names: &[(i32, String)]) -> Vec<PlayerRating> {
-    names
-        .iter()
-        .map(|(id, raw)| {
+/// Looks the game's players up on the leaderboard (exact names only:
+/// these aren't OCR readings). Players on the leaderboard whose name
+/// isn't known get an entry with an empty name.
+fn rate_players(lb: &Leaderboard, names: &[(i32, String)], places: &[(i32, i32)]) -> Vec<PlayerRating> {
+    let mut ids: Vec<i32> = names.iter().map(|(id, _)| *id).chain(places.iter().map(|(id, _)| *id)).collect();
+    ids.sort();
+    ids.dedup();
+    ids.into_iter()
+        .map(|id| {
+            let raw = names.iter().find(|(i, _)| *i == id).map(|(_, n)| n.as_str()).unwrap_or("");
             let name = raw.split('#').next().unwrap_or(raw).trim().to_string();
-            let hit = lb
-                .lookup(&name)
+            let hit = (!name.is_empty())
+                .then(|| lb.lookup(&name))
+                .flatten()
                 .filter(|h| h.entry.name.to_lowercase() == name.to_lowercase());
             PlayerRating {
-                player_id: *id,
+                player_id: id,
                 name,
                 rating: hit.as_ref().map(|h| h.entry.rating),
                 rank: hit.as_ref().map(|h| h.entry.rank),
@@ -936,7 +941,7 @@ fn run(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Opti
         let mem_key = (crate::services::hs_memory::VIEW_REV.load(std::sync::atomic::Ordering::Relaxed), lb.len());
         if mem_key != last_mem_key {
             last_mem_key = mem_key;
-            let rated = if mem_names { rate_players(&lb, &mem.names) } else { Vec::new() };
+            let rated = if mem_names { rate_players(&lb, &mem.names, &mem.places) } else { Vec::new() };
             if let Ok(mut r) = PLAYER_RATINGS.lock() {
                 if *r != rated {
                     if !rated.is_empty() {
@@ -1034,7 +1039,8 @@ fn run(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Opti
         // there: no screenshots.
         let slot = slot
             .filter(|_| !MENU_VISIBLE.load(std::sync::atomic::Ordering::Relaxed))
-            .filter(|_| !mem_names);
+            .filter(|_| !mem_names)
+            .filter(|_| !crate::ui::user_layout::ratings_hidden());
         match (hover, slot) {
             (Some((k, _, _)), Some(s)) if k == s => {}
             (_, Some(s)) => {

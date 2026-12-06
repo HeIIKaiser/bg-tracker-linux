@@ -25,7 +25,7 @@ or Firestone.
 **Opponents**
 - **Ratings next to the portraits.** Every player's MMR (8,000+, from Blizzard's
   public leaderboard) appears as a small number left of their portrait as soon as
-  the game starts; below 8,000 shows `<8k`.
+  the game starts; players below 8,000 show `<8k`. The **MMR** button turns it off.
 - **Last seen board on hover.** Hover an opponent's portrait and their board from the
   last time you saw it pops up, drawn like the game's board: art, attack/health,
   tavern tier, golden frame, taunt, divine shield, reborn, venom, windfury.
@@ -184,6 +184,7 @@ The tracker adds a `log.config` to Hearthstone's folder so the game writes
 | **CG** | Comp guides (opens the minion list's Comps view). |
 | **OP** | Opponents panel with everyone's last boards. |
 | **ML** | Minion list on/off. It shares the right side with HG; opening one puts the other away. |
+| **MMR** | Opponents' ratings on/off (next to the portraits, or the hover badge and Lobby MMR box). |
 | **⇲** | Layout mode: move and resize panels (see below). Click again when done. |
 | **↺** | (in layout mode) Put every panel back to its default place and size. |
 | **A / 1x / 2x** | Overall size: A = automatic (2x on 4K), 1x or 2x. Restarts the tracker. |

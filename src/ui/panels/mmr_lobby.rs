@@ -115,7 +115,9 @@ impl MmrLobbyPanel {
         }
         // Ratings sit next to the portraits when the game's memory is
         // readable; this box is only the fallback.
-        if crate::services::mmr::PLAYER_RATINGS.lock().is_ok_and(|r| !r.is_empty()) {
+        if crate::services::mmr::PLAYER_RATINGS.lock().is_ok_and(|r| !r.is_empty())
+            || crate::ui::user_layout::ratings_hidden()
+        {
             self.window.set_visible(false);
         }
         let now = GAME_GENERATION.load(Ordering::Relaxed);
