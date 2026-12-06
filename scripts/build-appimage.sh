@@ -180,6 +180,40 @@ export NO_STRIP=1
     --executable "${APPDIR}/usr/bin/${APP_NAME}" \
     "${EXTRA_EXEC[@]}" \
     --desktop-file "${APPDIR}/usr/share/applications/${APP_NAME}.desktop" \
+    --icon-file "${APPDIR}/usr/share/icons/hicolor/scalable/apps/${APP_NAME}.svg"
+
+# --- License notices ----------------------------------------------------------
+# Our own license and third-party notices, plus the distro copyright file of
+# every bundled shared library (and tesseract), found through dpkg.
+log "Adding license notices..."
+mkdir -p "${APPDIR}/usr/share/doc/bg-tracker"
+cp "${PROJECT_DIR}/LICENSE" "${PROJECT_DIR}/THIRD_PARTY_NOTICES.md" "${APPDIR}/usr/share/doc/bg-tracker/" 2>/dev/null || true
+if command -v dpkg >/dev/null 2>&1; then
+    for f in "${APPDIR}"/usr/lib/*.so* "${APPDIR}/usr/bin/tesseract"; do
+        [[ -e "$f" ]] || continue
+        name=$(basename "$f")
+        if [[ "$name" == "tesseract" ]]; then sys="${TESS_BIN}"; else sys=$(ldconfig -p 2>/dev/null | awk -v n="$name" '$1==n {print $NF; exit}' || true); fi
+        [[ -n "$sys" ]] || continue
+        pkg=$(dpkg -S "$(readlink -f "$sys")" 2>/dev/null | head -1 | cut -d: -f1 || true)
+        if [[ -z "$pkg" ]]; then pkg=$(dpkg -S "$sys" 2>/dev/null | head -1 | cut -d: -f1 || true); fi
+        if [[ -n "$pkg" && -f "/usr/share/doc/${pkg}/copyright" ]]; then
+            mkdir -p "${APPDIR}/usr/share/doc/${pkg}"
+            cp "/usr/share/doc/${pkg}/copyright" "${APPDIR}/usr/share/doc/${pkg}/"
+        fi
+    done
+fi
+for d in "${APPDIR}"/usr/lib/${APP_NAME}/sidecar/node_modules/* "${APPDIR}"/usr/lib/${APP_NAME}/sidecar/node_modules/@*/*; do
+    [[ -d "$d" ]] || continue
+    for lic in "$d"/LICENSE*; do
+        [[ -f "$lic" ]] || continue
+        mkdir -p "${APPDIR}/usr/share/doc/bg-tracker/node_modules/$(basename "$d")"
+        cp "$lic" "${APPDIR}/usr/share/doc/bg-tracker/node_modules/$(basename "$d")/"
+    done
+done
+
+"${LINUXDEPLOY}" \
+    --appdir "${APPDIR}" \
+    --desktop-file "${APPDIR}/usr/share/applications/${APP_NAME}.desktop" \
     --icon-file "${APPDIR}/usr/share/icons/hicolor/scalable/apps/${APP_NAME}.svg" \
     --output appimage
 

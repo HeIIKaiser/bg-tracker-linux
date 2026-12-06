@@ -296,11 +296,19 @@ More notes for developers are in [FORK.md](FORK.md) and [docs/](docs/).
 
 ## Credits
 
-- **steffektif**: the original [Battlegrounds Tracker for Linux](https://codeberg.org/steffektif/battlegrounds-tracker-linux),
-  which this fork builds on.
-- **Firestone** / Zero-to-Heroes: the open-source memory reader this one follows,
-  and the golden card images.
-- **HearthSim** (HSReplay, HDT, HearthstoneJSON): card data, card art and comp guides.
+- **steffektif**: the original [Battlegrounds Tracker for Linux](https://codeberg.org/steffektif/battlegrounds-tracker-linux)
+  (MIT), which this fork builds on.
+- **Firestone / Zero-to-Heroes**: the battle simulator behind the combat odds
+  ([@firestone-hs/simulate-bgs-battle](https://www.npmjs.com/package/@firestone-hs/simulate-bgs-battle), MIT),
+  the open-source memory reader this one follows
+  ([unity-spy-.net4.5](https://github.com/Zero-to-Heroes/unity-spy-.net4.5), MIT, based on
+  [UnitySpy](https://github.com/hackf5/unityspy) by **hackf5**), the minion list and
+  portrait tag designs, and golden card images.
+- **HearthSim** ([HDT](https://github.com/HearthSim/Hearthstone-Deck-Tracker),
+  [HSReplay](https://hsreplay.net/), [HearthstoneJSON](https://hearthstonejson.com/)):
+  the features that inspired this, card data and art, comp guides and hero stats.
+- **Tesseract OCR** (Apache-2.0), **GTK** (LGPL) and the other libraries bundled in the
+  AppImage. The full list with licenses is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **Blizzard**: the public leaderboard. Hearthstone® is a trademark of Blizzard
   Entertainment; this project is not affiliated with or endorsed by Blizzard.
 
