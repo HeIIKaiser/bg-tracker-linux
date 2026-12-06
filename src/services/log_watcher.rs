@@ -424,6 +424,42 @@ Verbose=True
     /// * `Ok(None)` - No CREATE_GAME found in the file
     /// * `Err(_)` - IO error occurred
     pub fn find_latest_game_position(path: &Path) -> std::io::Result<Option<u64>> {
+        // Hearthstone logs each game twice: GameState first, then
+        // PowerTaskList. The player names (BattleTags) are printed between
+        // the two, so starting at the PowerTaskList copy would miss them,
+        // and with them every counter Hearthstone reports by BattleTag.
+        let latest_any = Self::find_latest_pattern(path, b"CREATE_GAME")?;
+        let latest_gamestate = Self::find_latest_pattern(path, b"GameState.DebugPrintPower() - CREATE_GAME")?;
+        Ok(match (latest_gamestate, latest_any) {
+            // The GameState line of the latest game comes shortly before
+            // its PowerTaskList line; take it when no newer game follows.
+            (Some(g), Some(a)) if a >= g && a - g < 8_000_000 => {
+                let between = Self::count_pattern_between(path, g, a, b"GameState.DebugPrintPower() - CREATE_GAME")?;
+                if between == 0 { Some(g) } else { Some(a) }
+            }
+            (g, a) => a.or(g),
+        })
+    }
+
+    /// Times `pattern` occurs after the line at `from` and before `to`.
+    fn count_pattern_between(path: &Path, from: u64, to: u64, pattern: &[u8]) -> std::io::Result<usize> {
+        let mut file = std::fs::File::open(path)?;
+        if to <= from {
+            return Ok(0);
+        }
+        let mut buf = vec![0u8; (to - from) as usize];
+        file.seek(std::io::SeekFrom::Start(from))?;
+        file.read_exact(&mut buf)?;
+        // Skip the line at `from` itself.
+        let body = match buf.iter().position(|&b| b == b'\n') {
+            Some(nl) => &buf[nl + 1..],
+            None => return Ok(0),
+        };
+        Ok(body.windows(pattern.len()).filter(|w| *w == pattern).count())
+    }
+
+    /// Start of the line holding the last occurrence of `pattern`.
+    fn find_latest_pattern(path: &Path, pattern: &[u8]) -> std::io::Result<Option<u64>> {
         if !path.exists() {
             debug!("Log file does not exist: {:?}", path);
             return Ok(None);
@@ -437,11 +473,10 @@ Verbose=True
             return Ok(None);
         }
 
-        // Pattern we're looking for
-        const PATTERN: &[u8] = b"CREATE_GAME";
+        let pattern_len = pattern.len();
 
         // Buffer for reading chunks, plus overlap for pattern spanning boundaries
-        let mut buffer = vec![0u8; BACKWARD_SCAN_CHUNK_SIZE + PATTERN.len()];
+        let mut buffer = vec![0u8; BACKWARD_SCAN_CHUNK_SIZE + pattern_len];
         let mut overlap = Vec::new();
 
         // Track the last found position (we want the latest/closest to EOF)
@@ -456,7 +491,7 @@ Verbose=True
 
             // Read the chunk
             file.seek(std::io::SeekFrom::Start(chunk_start))?;
-            let _bytes_to_read = chunk_len + overlap.len().min(PATTERN.len() - 1);
+            let _bytes_to_read = chunk_len + overlap.len().min(pattern_len - 1);
             let read_len = chunk_len.min(buffer.len());
             file.read_exact(&mut buffer[..read_len])?;
 
@@ -470,7 +505,7 @@ Verbose=True
             };
 
             // Search for CREATE_GAME pattern (find last occurrence in this chunk)
-            if let Some(rel_pos) = Self::find_pattern_reverse(&search_data, PATTERN) {
+            if let Some(rel_pos) = Self::find_pattern_reverse(&search_data, pattern) {
                 // Found! Now find the start of this line
                 let absolute_pos = chunk_start + rel_pos as u64;
                 let line_start = Self::find_line_start(&mut file, absolute_pos)?;
@@ -488,7 +523,7 @@ Verbose=True
             }
 
             // Save overlap for next iteration (start of current chunk)
-            overlap = buffer[..PATTERN.len().saturating_sub(1).min(read_len)].to_vec();
+            overlap = buffer[..pattern_len.saturating_sub(1).min(read_len)].to_vec();
 
             chunk_end = chunk_start;
         }
@@ -909,6 +944,17 @@ Verbose=True
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn catchup_starts_at_the_gamestate_copy_with_player_names() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/power_log_bg_sample.log");
+        let pos = LogWatcher::find_latest_game_position(&path).unwrap().expect("a game");
+        let text = std::fs::read(&path).unwrap();
+        let rest = String::from_utf8_lossy(&text[pos as usize..]);
+        let first = rest.lines().next().unwrap();
+        assert!(first.contains("GameState.DebugPrintPower() - CREATE_GAME"), "{first}");
+        assert!(rest.contains("PlayerName=TestPlayer#1234"));
+    }
     use tempfile::{NamedTempFile, TempDir};
 
     #[test]
