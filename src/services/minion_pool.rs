@@ -244,6 +244,8 @@ pub struct PoolCard {
     /// Plain card text.
     pub text: String,
     pub is_spell: bool,
+    /// The golden version's card id.
+    pub golden_id: Option<String>,
 }
 
 impl PoolCard {
@@ -275,6 +277,12 @@ pub fn plain_text(raw: &str) -> String {
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn golden_id(db: &CardDatabase, c: &CardInfo) -> Option<String> {
+    c.bg_premium_dbf_id
+        .and_then(|d| db.dbf_id_to_card_id(d))
+        .map(str::to_owned)
 }
 
 pub struct Pool {
@@ -318,6 +326,7 @@ impl Pool {
                 health: c.health.unwrap_or(0),
                 text,
                 is_spell,
+                golden_id: golden_id(db, c),
             });
         }
         cards.sort_by(|a, b| a.tier.cmp(&b.tier).then_with(|| a.name.cmp(&b.name)));
@@ -356,6 +365,7 @@ impl Pool {
                     health: c.health.unwrap_or(0),
                     text: plain_text(c.text.as_deref().unwrap_or("")),
                     is_spell: false,
+                    golden_id: golden_id(db, c),
                 },
             );
         }
@@ -671,5 +681,6 @@ mod tests {
         // Golden maps to the normal card.
         assert_eq!(pool.by_card_id("TB_BaconUps_079").map(|c| c.dbf_id), Some(ww.dbf_id));
         assert!(pool.cards.iter().any(|c| c.keywords.contains(&Keyword::Deathrattle)));
+        assert_eq!(ww.golden_id.as_deref(), Some("TB_BaconUps_079"));
     }
 }

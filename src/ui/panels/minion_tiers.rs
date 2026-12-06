@@ -24,7 +24,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     Box as GtkBox, CssProvider, DrawingArea, EventControllerMotion, GestureClick, Label, Orientation,
-    PolicyType, ScrolledWindow, Window,
+    Picture, PolicyType, ScrolledWindow, Window,
 };
 
 use crate::services::card_art::CardArtService;
@@ -67,6 +67,100 @@ pub struct MinionTiersPanel {
     comps: Arc<RwLock<CompositionGuidesViewModel>>,
     /// Header key last built, to skip rebuilding the bar.
     header_key: RefCell<String>,
+    popup: CardPopup,
+}
+
+/// Full card (normal and golden) next to the panel while a row is hovered.
+struct CardPopup {
+    window: Window,
+    normal: Picture,
+    golden: Picture,
+    renders: Arc<CardArtService>,
+    /// Card shown (or being loaded); stale loads are dropped.
+    current: Rc<RefCell<String>>,
+    /// Bumped on every enter/leave, so a delayed hide can tell it's stale.
+    generation: Rc<Cell<u64>>,
+}
+
+const CARD_W: i32 = 200;
+const CARD_H: i32 = 262;
+
+impl CardPopup {
+    fn new() -> Self {
+        let window = Window::builder()
+            .title("Battlegrounds Card")
+            .decorated(false)
+            .resizable(false)
+            .build();
+        window.init_layer_shell();
+        window.set_layer(Layer::Overlay);
+        window.set_namespace("battlegrounds-tracker-minion-card");
+        window.set_exclusive_zone(-1);
+        window.set_keyboard_mode(KeyboardMode::None);
+        window.set_anchor(Edge::Top, true);
+        window.set_anchor(Edge::Right, true);
+        window.set_anchor(Edge::Left, false);
+        window.set_anchor(Edge::Bottom, false);
+        window.add_css_class("bgt-mt-card-window");
+        let row = GtkBox::new(Orientation::Horizontal, 4);
+        row.add_css_class("bgt-mt-card");
+        let pic = || {
+            let p = Picture::new();
+            p.set_size_request(CARD_W, CARD_H);
+            p.set_can_shrink(true);
+            p.set_content_fit(gtk4::ContentFit::Contain);
+            p
+        };
+        let normal = pic();
+        let golden = pic();
+        row.append(&normal);
+        row.append(&golden);
+        window.set_child(Some(&row));
+        crate::ui::layer::set_click_through(&window, true);
+        Self {
+            window,
+            normal,
+            golden,
+            renders: Arc::new(CardArtService::card_renders()),
+            current: Rc::new(RefCell::new(String::new())),
+            generation: Rc::new(Cell::new(0)),
+        }
+    }
+
+    fn load(&self, pic: &Picture, id: String) {
+        pic.set_paintable(None::<&gdk4::Paintable>);
+        let renders = Arc::clone(&self.renders);
+        let current = Rc::clone(&self.current);
+        let key = current.borrow().clone();
+        let pic = pic.clone();
+        glib::spawn_future_local(async move {
+            if let Ok(path) = renders.get(&id).await {
+                if *current.borrow() == key {
+                    pic.set_filename(Some(&path));
+                }
+            }
+        });
+    }
+
+    fn hide_soon(&self) {
+        let g = self.generation.get() + 1;
+        self.generation.set(g);
+        let generation = Rc::clone(&self.generation);
+        let w = self.window.clone();
+        let current = Rc::clone(&self.current);
+        glib::timeout_add_local_once(Duration::from_millis(120), move || {
+            if generation.get() == g {
+                w.set_visible(false);
+                current.borrow_mut().clear();
+            }
+        });
+    }
+
+    fn hide(&self) {
+        self.generation.set(self.generation.get() + 1);
+        self.window.set_visible(false);
+        self.current.borrow_mut().clear();
+    }
 }
 
 impl MinionTiersPanel {
@@ -141,6 +235,7 @@ impl MinionTiersPanel {
             card_art,
             comps,
             header_key: RefCell::new(String::new()),
+            popup: CardPopup::new(),
         });
         let weak = Rc::downgrade(&panel);
         glib::timeout_add_local(Duration::from_millis(300), move || match weak.upgrade() {
@@ -161,6 +256,7 @@ impl MinionTiersPanel {
         let Some(game) = game.filter(|_| show) else {
             if self.window.is_visible() {
                 self.window.set_visible(false);
+                self.popup.hide();
             }
             self.placed_for.set(None);
             return;
@@ -313,6 +409,7 @@ impl MinionTiersPanel {
     }
 
     fn build_list(self: &Rc<Self>, live: &Live) {
+        self.popup.hide();
         self.fill_list(live);
         // Overlay windows open at their minimum size, so the list's
         // height has to be its minimum too.
@@ -551,7 +648,74 @@ impl MinionTiersPanel {
             &row,
             format!("{} (tier {}, {}{}){}\n{}", c.name, c.tier, kind, stats, shop, c.text),
         );
+        self.hover_card(&row, c);
         row
+    }
+
+    /// Shows the full card (and its golden version) beside the panel.
+    fn hover_card(self: &Rc<Self>, row: &GtkBox, c: &PoolCard) {
+        let motion = EventControllerMotion::new();
+        let weak = Rc::downgrade(self);
+        let id = c.card_id.clone();
+        let golden = c.golden_id.clone();
+        let r = row.clone();
+        motion.connect_enter(move |_, _, _| {
+            if let Some(p) = weak.upgrade() {
+                p.show_card(&r, &id, golden.as_deref());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        motion.connect_leave(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.popup.hide_soon();
+            }
+        });
+        row.add_controller(motion);
+    }
+
+    fn show_card(&self, row: &GtkBox, id: &str, golden: Option<&str>) {
+        if crate::ui::layer::edit_mode() {
+            return;
+        }
+        let pop = &self.popup;
+        pop.generation.set(pop.generation.get() + 1);
+        if *pop.current.borrow() != id {
+            *pop.current.borrow_mut() = id.to_string();
+            pop.load(&pop.normal, id.to_string());
+            match golden {
+                Some(g) => {
+                    pop.golden.set_visible(true);
+                    pop.load(&pop.golden, format!("{g}_golden"));
+                }
+                None => pop.golden.set_visible(false),
+            }
+        }
+        let Some(game) = GAME_GEOMETRY.lock().ok().and_then(|g| *g) else { return };
+        // Work in 1080p units, like the panel anchors.
+        let scale = crate::ui::layer::ui_scale().max(1) as f64;
+        let k = scale * 1080.0 / game.height.max(1) as f64;
+        let (ox, oy) = crate::ui::user_layout::offset("battlegrounds-tracker-minions");
+        let GameAnchor::TopRight { right: base_r, y: base_y } = ANCHOR else { return };
+        let panel_right = base_r - ox;
+        let panel_w = self.window.width() as f64 * k;
+        let cards = if golden.is_some() { 2.0 } else { 1.0 };
+        let pop_w = (CARD_W as f64 * cards + 12.0) * k;
+        let pop_h = (CARD_H as f64 + 8.0) * k;
+        let game_w = game.width as f64 * 1080.0 / game.height.max(1) as f64;
+        let mut right = panel_right + panel_w + 6.0;
+        if right + pop_w > game_w {
+            // No room on the left: go right of the panel.
+            right = (panel_right - pop_w - 6.0).max(0.0);
+        }
+        let row_y = row
+            .compute_point(&self.window, &gtk4::graphene::Point::new(0.0, 0.0))
+            .map(|p| p.y() as f64)
+            .unwrap_or(0.0);
+        let y = (base_y + oy + row_y * k - pop_h / 3.0).clamp(0.0, (1080.0 - pop_h).max(0.0));
+        game_anchor::place(&pop.window, &game, GameAnchor::TopRight { right, y });
+        if !pop.window.is_visible() {
+            game_anchor::refit(&pop.window);
+        }
     }
 
     fn hover_text(self: &Rc<Self>, w: &GtkBox, text: String) {
@@ -623,6 +787,8 @@ fn clear(b: &GtkBox) {
 
 const CSS: &str = r"
 window.bgt-mt-window { background-color: rgb(28, 23, 38); }
+window.bgt-mt-card-window { background-color: rgb(20, 16, 28); }
+.bgt-mt-card { padding: 4px; background-color: rgb(20, 16, 28); border: 2px solid #8a6d3b; }
 .bgt-mt { background-color: rgb(28, 23, 38); border: 2px solid #8a6d3b; }
 .bgt-mt-header { padding: 5px 6px; background-color: rgb(20, 16, 28); }
 .bgt-mt-title { font-size: 8pt; color: #8f86a0; min-width: 34px; }

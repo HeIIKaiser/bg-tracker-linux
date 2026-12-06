@@ -66,6 +66,10 @@ pub struct CardInfo {
     #[serde(rename = "isBattlegroundsDuosExclusive", default)]
     pub bg_duos_exclusive: bool,
 
+    /// For a normal card: the golden version's DBF id.
+    #[serde(rename = "battlegroundsPremiumDbfId", default)]
+    pub bg_premium_dbf_id: Option<i32>,
+
     /// For a golden card: the normal version's DBF id.
     #[serde(rename = "battlegroundsNormalDbfId", default)]
     pub bg_normal_dbf_id: Option<i32>,

@@ -46,7 +46,9 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
   Blood Gems, spell synergy), tavern spells and comp guides. Click one to open the
   list: a tier shows its minions grouped by tribe with that tier's spells at the
   bottom; a tribe or keyword shows its minions grouped by tier. Each row has the
-  card's art strip, stats and tier; hovering it shows the card text. Minions Bob
+  card's art strip, stats and tier; hovering it shows the full card and its
+  golden version beside the list (images from Firestone's image server, cached
+  in `~/.cache/battlegrounds-tracker/renders`), plus the card text. Minions Bob
   is offering right now are highlighted.
   Lobby tribes aren't in Power.log (HDT and Firestone read them from the game's
   memory), so they're worked out from the minions seen in the tavern; until all
