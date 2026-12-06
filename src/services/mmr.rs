@@ -321,18 +321,20 @@ fn tpl_stats(t: &Gray) -> (f64, f64) {
     (mean, norm)
 }
 
-/// Finds the "Playing as..." line; returns (top of "Playing", score).
-fn find_playing_tpl(strip: &Gray, window_h: u32) -> Option<(i32, f64)> {
-    static TPL: OnceLock<Option<Gray>> = OnceLock::new();
-    let base = TPL.get_or_init(|| parse_pgm(PLAYING_TPL_PGM)).as_ref()?;
+/// Best match of `base` (cut from a 2160p client) in `img`, scaled to a
+/// client of `window_h` pixels: coarse search at 1/`f` scale, refined at
+/// full scale. Returns (score, x, y, scale).
+fn best_match(img: &Gray, base: &Gray, window_h: u32, f: usize) -> Option<(f64, usize, usize, f64)> {
     let scale = window_h as f64 / 2160.0;
-    let tpl = if (scale - 1.0).abs() < 0.01 { Gray { w: base.w, h: base.h, px: base.px.clone(), red: Vec::new() } } else { resize(base, scale) };
-    if strip.w < tpl.w || strip.h < tpl.h {
+    let tpl = if (scale - 1.0).abs() < 0.01 {
+        Gray { w: base.w, h: base.h, px: base.px.clone(), red: Vec::new() }
+    } else {
+        resize(base, scale)
+    };
+    if img.w < tpl.w || img.h < tpl.h {
         return None;
     }
-    // Coarse search at 1/4 scale, then refine at full scale.
-    let f = 4usize;
-    let cs = resize(strip, 1.0 / f as f64);
+    let cs = resize(img, 1.0 / f as f64);
     let ct = resize(&tpl, 1.0 / f as f64);
     let (cm, cn) = tpl_stats(&ct);
     let mut best = (f64::MIN, 0usize, 0usize);
@@ -350,19 +352,114 @@ fn find_playing_tpl(strip: &Gray, window_h: u32) -> Option<(i32, f64)> {
     let (cx, cy) = (best.1 * f, best.2 * f);
     let r = 2 * f;
     let mut fine = (f64::MIN, cx, cy);
-    for y in cy.saturating_sub(r)..=(cy + r).min(strip.h - tpl.h) {
-        for x in cx.saturating_sub(r)..=(cx + r).min(strip.w - tpl.w) {
-            let sc = ncc_at(strip, &tpl, tm, tn, x, y);
+    for y in cy.saturating_sub(r)..=(cy + r).min(img.h - tpl.h) {
+        for x in cx.saturating_sub(r)..=(cx + r).min(img.w - tpl.w) {
+            let sc = ncc_at(img, &tpl, tm, tn, x, y);
             if sc > fine.0 {
                 fine = (sc, x, y);
             }
         }
     }
+    Some((fine.0, fine.1, fine.2, scale))
+}
+
+/// Finds the "Playing as..." line; returns (top of "Playing", score).
+fn find_playing_tpl(strip: &Gray, window_h: u32) -> Option<(i32, f64)> {
+    static TPL: OnceLock<Option<Gray>> = OnceLock::new();
+    let base = TPL.get_or_init(|| parse_pgm(PLAYING_TPL_PGM)).as_ref()?;
+    let (score, _x, y, scale) = best_match(strip, base, window_h, 4)?;
+    let fine = (score, 0usize, y);
     debug!("MMR: \"Playing as\" match score {:.2} at y={}", fine.0, fine.2);
     if fine.0 < PLAYING_MIN_SCORE {
         return None;
     }
     Some((fine.2 as i32 + (PLAYING_TPL_TOP_OFFSET_4K * scale).round() as i32, fine.0))
+}
+
+// --- Your rating on the Battlegrounds menu -------------------------------
+
+/// The purple "Rating" label above your rating on the Battlegrounds menu,
+/// cut from a 3840x2160 client.
+const RATING_LABEL_TPL_PGM: &[u8] = include_bytes!("../../assets/mmr_rating_label_4k.pgm");
+/// Where the label sits (top-left, 1080p units) and how far we search.
+const RATING_LABEL_X: f64 = 1385.0;
+const RATING_LABEL_Y: f64 = 164.0;
+const RATING_SEARCH: f64 = 40.0;
+const RATING_MIN_SCORE: f64 = 0.6;
+/// The number box relative to the label's top-left (1080p units).
+const RATING_NUM_DX: f64 = -25.0;
+const RATING_NUM_DY: f64 = 48.5;
+const RATING_NUM_W: f64 = 170.0;
+const RATING_NUM_H: f64 = 42.5;
+/// How often to look for the menu.
+const MENU_CHECK_EVERY: Duration = Duration::from_secs(3);
+
+/// Set while the Battlegrounds menu (with your rating) is on screen.
+pub static MENU_VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Bumped each time the menu appears; the UI treats that as "no game is
+/// running" (catches games whose end the log didn't show).
+pub static MENU_SEEN_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Finds the "Rating" label in `area` (grayscale, game-window crop).
+fn find_rating_label(area: &Gray, window_h: u32) -> Option<(usize, usize, f64)> {
+    static TPL: OnceLock<Option<Gray>> = OnceLock::new();
+    let base = TPL.get_or_init(|| parse_pgm(RATING_LABEL_TPL_PGM)).as_ref()?;
+    let (score, x, y, _) = best_match(area, base, window_h, 2)?;
+    debug!("MMR: rating label match {:.2}", score);
+    (score >= RATING_MIN_SCORE).then_some((x, y, score))
+}
+
+/// Reads the digits of a rating box image.
+fn read_rating_digits(bin: &Path, num: &Gray) -> Option<u32> {
+    let tmp = std::env::temp_dir().join(format!("bgt-mmr-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).ok()?;
+    let p = tmp.join("rating.pgm");
+    for thr in [200u8, 170, 220] {
+        num.binarize_bright(thr).upscale2().write_pgm(&p).ok()?;
+        let out = tess_cmd(bin)
+            .arg(&p)
+            .arg("-")
+            .args(["--psm", "7", "-l", "eng", "-c", "tessedit_char_whitelist=0123456789"])
+            .output()
+            .ok()?;
+        let digits: String = String::from_utf8_lossy(&out.stdout).chars().filter(char::is_ascii_digit).collect();
+        if (1..=5).contains(&digits.len())
+            && let Ok(v) = digits.parse::<u32>()
+            && v <= 30_000
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Looks for the Battlegrounds menu; returns your rating if it's showing
+/// and readable, `Ok(None)` if the menu is showing but unreadable, `Err`
+/// if the menu isn't on screen.
+fn read_menu_rating(conn: &impl Connection, xid: u32, g: &WindowGeometry) -> Result<Option<u32>, ()> {
+    let lay = Layout::new(g);
+    let x0 = lay.x(RATING_LABEL_X - RATING_SEARCH).max(0);
+    let y0 = lay.y(RATING_LABEL_Y - RATING_SEARCH).max(0);
+    let x1 = lay.x(RATING_LABEL_X + 115.0 + RATING_SEARCH).min(g.width as i32);
+    let y1 = lay.y(RATING_LABEL_Y + 36.0 + RATING_SEARCH + RATING_NUM_DY + RATING_NUM_H).min(g.height as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return Err(());
+    }
+    let area = capture(conn, xid, x0, y0, (x1 - x0) as u32, (y1 - y0) as u32).map_err(|_| ())?;
+    rating_from_area(&area, &lay, g.height)
+}
+
+/// The rating-reading half of [`read_menu_rating`], on an already
+/// captured search area (top-left at the search origin).
+fn rating_from_area(area: &Gray, lay: &Layout, window_h: u32) -> Result<Option<u32>, ()> {
+    let g_height = window_h;
+    let label_area = area.crop(0, 0, area.w, ((lay.y(36.0 + 2.0 * RATING_SEARCH)) as usize).min(area.h));
+    let (lx, ly, _) = find_rating_label(&label_area, g_height).ok_or(())?;
+    let nx = (lx as i32 + lay.y(RATING_NUM_DX)).max(0) as usize;
+    let ny = (ly as i32 + lay.y(RATING_NUM_DY)).max(0) as usize;
+    let num = area.crop(nx, ny, nx + lay.y(RATING_NUM_W) as usize, ny + lay.y(RATING_NUM_H) as usize);
+    let Some(bin) = tesseract_bin() else { return Ok(None) };
+    Ok(read_rating_digits(&bin, &num))
 }
 
 fn tesseract_bin() -> Option<PathBuf> {
@@ -750,6 +847,9 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
     let mut names: HashMap<String, (String, Option<LookupResult>)> = HashMap::new();
     let mut seq: u64 = 0;
     let mut last_own_name: Option<String> = None;
+    let mut last_menu_check = Instant::now() - MENU_CHECK_EVERY;
+    let mut menu_pending: Option<u32> = None;
+    let mut menu_accepted: Option<u32> = None;
 
     loop {
         // Refresh the leaderboard when stale (retry failures every 2 min).
@@ -796,6 +896,35 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         };
+
+        // Battlegrounds menu: your exact rating, and proof no game is running.
+        if hover.is_none() && last_menu_check.elapsed() >= MENU_CHECK_EVERY {
+            last_menu_check = Instant::now();
+            let reading = read_menu_rating(&conn, xid, &g);
+            let visible = reading.is_ok();
+            let was = MENU_VISIBLE.swap(visible, std::sync::atomic::Ordering::Relaxed);
+            if visible && !was {
+                info!("MMR: Battlegrounds menu on screen");
+                MENU_SEEN_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            match reading {
+                Ok(Some(v)) => {
+                    // The rating counts up after a game; take it once two
+                    // readings 3 s apart agree.
+                    if menu_pending == Some(v) && menu_accepted != Some(v) {
+                        menu_accepted = Some(v);
+                        crate::services::session::record_menu_rating(v);
+                    }
+                    menu_pending = Some(v);
+                }
+                Ok(None) => menu_pending = None,
+                Err(()) => {
+                    menu_pending = None;
+                    // Back in a game: the next menu visit may show a new rating.
+                    menu_accepted = None;
+                }
+            }
+        }
 
         let lay = Layout::new(&g);
         let slot = conn
@@ -925,6 +1054,29 @@ mod tests {
             red.push(is_drop_red(r, g, b));
         }
         Gray { w, h, px, red }
+    }
+
+    /// Menu rating on full 4K screenshots: BGT_TEST_MENU="path:8961,path:none"
+    #[test]
+    #[ignore]
+    fn menu_rating_from_screenshots() {
+        let spec = std::env::var("BGT_TEST_MENU").unwrap();
+        let g = WindowGeometry { x: 0, y: 0, width: 3840, height: 2160 };
+        let lay = Layout::new(&g);
+        for item in spec.split(',') {
+            let (path, expect) = item.rsplit_once(':').unwrap();
+            let full = read_strip(path);
+            let x0 = lay.x(RATING_LABEL_X - RATING_SEARCH) as usize;
+            let y0 = lay.y(RATING_LABEL_Y - RATING_SEARCH) as usize;
+            let x1 = lay.x(RATING_LABEL_X + 115.0 + RATING_SEARCH) as usize;
+            let y1 = lay.y(RATING_LABEL_Y + 36.0 + RATING_SEARCH + RATING_NUM_DY + RATING_NUM_H) as usize;
+            let area = full.crop(x0, y0, x1, y1);
+            let got = rating_from_area(&area, &lay, 2160);
+            match expect {
+                "none" => assert!(got.is_err(), "{path}: expected no menu, got {got:?}"),
+                v => assert_eq!(got, Ok(Some(v.parse().unwrap())), "{path}"),
+            }
+        }
     }
 
     /// Name reading on strips captured on Roman's machine (4K client).

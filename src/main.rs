@@ -859,6 +859,25 @@ fn main() -> glib::ExitCode {
             });
         }
 
+        // The Battlegrounds menu on screen means no game is running: close
+        // out a game whose end the log didn't show.
+        {
+            let handler = Rc::clone(&message_handler);
+            let seen = std::cell::Cell::new(
+                battlegrounds_tracker::services::mmr::MENU_SEEN_GENERATION
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            );
+            glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
+                let now = battlegrounds_tracker::services::mmr::MENU_SEEN_GENERATION
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                if now != seen.get() {
+                    seen.set(now);
+                    handler.on_menu_seen();
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+
         // Set up message receiver in the glib main context
         let rx_clone = rx.clone();
         glib::spawn_future_local(async move {

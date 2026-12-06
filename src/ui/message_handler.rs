@@ -297,6 +297,17 @@ impl UiMessageHandler {
         }
     }
 
+    /// The Battlegrounds menu is on screen, so no game is running. If we
+    /// still think one is (its end wasn't in the log, e.g. the tracker was
+    /// restarted mid-game), close it out like a normal game end.
+    pub fn on_menu_seen(&self) {
+        crate::services::session::clear_counters();
+        if self.bg_active.get() {
+            info!("Battlegrounds menu on screen while a game was active - treating it as ended");
+            self.handle_game(&GameCommand::Ended);
+        }
+    }
+
     /// Handle game lifecycle commands.
     fn handle_game(&self, cmd: &GameCommand) {
         match cmd {

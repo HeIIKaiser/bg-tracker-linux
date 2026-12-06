@@ -158,16 +158,26 @@ impl SessionPanel {
         let firsts = if s.firsts() > 0 { format!(" · 1st ×{}", s.firsts()) } else { String::new() };
         self.record.set_text(&format!("Top 4: {} W – {} L{}{}", s.wins(), s.losses(), firsts, avg));
 
+        let mut note = Vec::new();
         match &s.current {
-            Some(c) => self.note.set_text(&format!(
-                "{} #{} · leaderboard as of {}",
+            Some(c) if c.from_menu() => {
+                if let Some(d) = s.last_change {
+                    note.push(format!("last game {}{}", if d > 0 { "+" } else { "" }, d));
+                }
+                if let Some(lb) = &s.leaderboard {
+                    note.push(format!("{} #{} on leaderboard", lb.region, lb.rank));
+                }
+            }
+            Some(c) => note.push(format!(
+                "{} #{} · leaderboard as of {} (menu not read yet)",
                 c.region,
                 c.rank,
                 c.at.map(|t| t.format("%H:%M").to_string()).unwrap_or_default()
             )),
-            None => self.note.set_text(""),
+            None => {}
         }
-        self.note.set_visible(s.current.is_some());
+        self.note.set_text(&note.join(" · "));
+        self.note.set_visible(!note.is_empty());
 
         game_anchor::place(&self.window, &game, ANCHOR);
         game_anchor::refit(&self.window);

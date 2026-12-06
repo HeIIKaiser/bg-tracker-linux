@@ -21,8 +21,12 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
   player's tags in Power.log.
 - **Session panel.** Today's games (the day starts at 06:00), top-4 wins/losses,
   firsts, average placement, and your rating at the start of the session vs
-  now, from the public leaderboard (8000+ only; refreshed every 5 minutes).
+  now. The rating is read off the Battlegrounds menu screen (exact, and the
+  difference between readings is the last game's change); the public
+  leaderboard (8000+ only, lags behind) is used until the menu has been seen.
   Saved in `~/bglnx-tracker/session.json`.
+- **Menu = no game.** When the Battlegrounds menu is on screen, in-game panels
+  hide, and a game whose end wasn't in the log is closed out.
 - **Overlay on GNOME.** GNOME has no wlr-layer-shell, so the panels used to land as
   ordinary windows on whatever monitor GNOME chose. On GNOME the UI now runs under
   XWayland (like the game) and places its own override-redirect windows above the

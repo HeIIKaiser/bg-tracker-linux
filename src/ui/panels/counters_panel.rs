@@ -95,8 +95,10 @@ impl CountersPanel {
 
     fn tick(&self) {
         let game = GAME_GEOMETRY.lock().ok().and_then(|g| *g);
-        let Some(game) = game else {
+        let in_menu = crate::services::mmr::MENU_VISIBLE.load(Ordering::Relaxed);
+        let Some(game) = game.filter(|_| !in_menu) else {
             self.window.set_visible(false);
+            self.placed_for.set(None);
             return;
         };
         let rev = COUNTERS_REV.load(Ordering::Relaxed);

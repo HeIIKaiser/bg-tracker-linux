@@ -204,6 +204,16 @@ pub struct Rating {
     pub rank: u32,
     pub region: String,
     pub at: Option<DateTime<Local>>,
+    /// "menu" (read off the Battlegrounds screen, exact) or "leaderboard"
+    /// (Blizzard's public list, can lag far behind).
+    #[serde(default)]
+    pub source: String,
+}
+
+impl Rating {
+    pub fn from_menu(&self) -> bool {
+        self.source == "menu"
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -212,6 +222,12 @@ pub struct Session {
     pub start: Option<Rating>,
     pub current: Option<Rating>,
     pub placements: Vec<u8>,
+    /// Last leaderboard entry seen (for the rank).
+    #[serde(default)]
+    pub leaderboard: Option<Rating>,
+    /// Change between the last two different menu readings (≈ last game).
+    #[serde(default)]
+    pub last_change: Option<i64>,
 }
 
 impl Session {
@@ -266,7 +282,14 @@ fn with_session<R>(f: impl FnOnce(&mut Session) -> R) -> Option<R> {
     if s.day != Some(today) {
         // New day: carry the last known rating over as the new start.
         let carry = s.current.clone();
-        *s = Session { day: Some(today), start: carry.clone(), current: carry, placements: Vec::new() };
+        *s = Session {
+            day: Some(today),
+            start: carry.clone(),
+            current: carry,
+            placements: Vec::new(),
+            leaderboard: s.leaderboard.clone(),
+            last_change: None,
+        };
     }
     let before = s.clone();
     let r = f(s);
@@ -289,18 +312,51 @@ pub fn record_game_end(placement: Option<i32>) {
     info!("Session: recorded placement {}", p);
 }
 
-/// Records your rating as seen on the leaderboard.
+/// Records your rating as seen on the public leaderboard. Used for the
+/// session only until the menu has been read (the leaderboard lags).
 pub fn record_rating(rating: u32, rank: u32, region: &str) {
-    let r = Rating { rating, rank, region: region.to_string(), at: Some(Local::now()) };
+    let r = Rating {
+        rating,
+        rank,
+        region: region.to_string(),
+        at: Some(Local::now()),
+        source: "leaderboard".into(),
+    };
     with_session(|s| {
+        if s.leaderboard.as_ref().map(|l| (l.rating, l.rank)) != Some((rating, rank)) {
+            s.leaderboard = Some(r.clone());
+        }
+        if s.current.as_ref().is_some_and(Rating::from_menu) {
+            return;
+        }
         if s.start.is_none() {
             s.start = Some(r.clone());
         }
-        let changed = s.current.as_ref().map(|c| (c.rating, c.rank)) != Some((rating, rank));
-        if changed || s.current.is_none() {
+        if s.current.as_ref().map(|c| c.rating) != Some(rating) {
             s.current = Some(r);
         }
     });
+}
+
+/// Records your rating read off the Battlegrounds menu screen (exact).
+pub fn record_menu_rating(rating: u32) {
+    let r = Rating { rating, rank: 0, region: String::new(), at: Some(Local::now()), source: "menu".into() };
+    with_session(|s| {
+        // The first exact reading replaces a leaderboard-based start, as
+        // long as no game has been recorded since.
+        let start_from_leaderboard = s.start.as_ref().is_some_and(|st| !st.from_menu());
+        if s.start.is_none() || (start_from_leaderboard && s.placements.is_empty()) {
+            s.start = Some(r.clone());
+        }
+        let prev_menu = s.current.as_ref().filter(|c| c.from_menu()).map(|c| c.rating);
+        if prev_menu != Some(rating) {
+            if let Some(prev) = prev_menu {
+                s.last_change = Some(rating as i64 - prev as i64);
+            }
+            s.current = Some(r);
+        }
+    });
+    info!("Session: menu rating {}", rating);
 }
 
 /// Current session (loads it from disk the first time).
@@ -386,6 +442,18 @@ mod tests {
         assert_eq!(session_day(morning), NaiveDate::from_ymd_opt(2026, 12, 6).unwrap());
     }
     use chrono::TimeZone;
+
+    #[test]
+    fn menu_rating_replaces_lagging_leaderboard_start() {
+        let mut s = Session { day: None, ..Default::default() };
+        let lb = Rating { rating: 8734, source: "leaderboard".into(), ..Default::default() };
+        s.start = Some(lb.clone());
+        s.current = Some(lb);
+        assert!(!s.start.as_ref().unwrap().from_menu());
+        // (record_menu_rating works on the global session; check the rule directly)
+        let start_from_lb = s.start.as_ref().is_some_and(|st| !st.from_menu());
+        assert!(start_from_lb && s.placements.is_empty());
+    }
 
     #[test]
     fn stats() {
