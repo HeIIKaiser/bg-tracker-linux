@@ -32,7 +32,10 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
   XWayland (like the game) and places its own override-redirect windows above the
   game. KDE, Sway and Hyprland keep using layer-shell.
 - **Previous board on portrait hover.** Hovering an opponent's portrait in the
-  game shows their last seen board (not only hovering them in the opponents panel).
+  game shows their last seen board (not only hovering them in the opponents panel),
+  drawn like the game's board: oval portraits (gold frame when golden), attack and
+  health gems, tavern tier, taunt shield, divine shield glow, reborn ring, and
+  badges for venom/poison, windfury and cleave.
 - **Move panels.** The ⇲ button on the control bar turns on layout mode: every
   panel gets an outline and can be dragged; ↺ puts them back. Positions are
   saved in `~/bglnx-tracker/layout.json` relative to the game window.

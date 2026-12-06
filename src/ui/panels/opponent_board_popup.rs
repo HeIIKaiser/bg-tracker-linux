@@ -20,7 +20,7 @@ use gdk4::gdk_pixbuf;
 use gdk4::prelude::GdkCairoContextExt;
 use gtk4::cairo;
 use gtk4::prelude::*;
-use gtk4::{Box as GtkBox, DrawingArea, Label, Orientation, Overlay, Window};
+use gtk4::{Box as GtkBox, DrawingArea, Label, Orientation, Window};
 use crate::ui::layer::{Edge, KeyboardMode, Layer, OverlayLayer};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -38,10 +38,8 @@ pub const OPPONENT_BOARD_POPUP_ID: &str = "opponent_board_popup";
 /// Kel'Thuzad ghost.
 pub const GHOST_BADGE_TEXT: &str = "Ghost (eliminated)";
 
-/// Tile geometry: circular art diameter.
-const TILE_ART_SIZE: i32 = 64;
 /// Horizontal width of one minion tile.
-const TILE_WIDTH: i32 = 86;
+const TILE_WIDTH: i32 = 98;
 /// Minions per row before wrapping.
 const TILES_PER_ROW: usize = 7;
 /// Natural content width of the tile grid (tiles + inter-tile spacing):
@@ -169,7 +167,29 @@ struct ArtTile {
     golden: bool,
     pixbuf: RefCell<Option<gdk_pixbuf::Pixbuf>>,
     fallback_text: RefCell<String>,
+    /// Drawn as an in-game minion (oval portrait, stat gems, keywords)
+    /// instead of a plain disc.
+    minion: Option<MinionLook>,
 }
+
+/// What a minion tile shows besides its art.
+#[derive(Debug, Clone)]
+struct MinionLook {
+    attack: i64,
+    health: i64,
+    tier: Option<i32>,
+    taunt: bool,
+    divine_shield: bool,
+    reborn: bool,
+    stealth: bool,
+    venom: bool,
+    windfury: bool,
+    cleave: bool,
+}
+
+/// Minion tile size (logical px).
+const MINION_W: i32 = 96;
+const MINION_H: i32 = 118;
 
 impl ArtTile {
     /// Create the tile and hook its draw function.
@@ -183,10 +203,32 @@ impl ArtTile {
             golden,
             pixbuf: RefCell::new(None),
             fallback_text: RefCell::new(fallback_text.to_owned()),
+            minion: None,
         });
         let draw_state = Rc::clone(&tile);
         tile.area.set_draw_func(move |_, ctx, w, h| {
             Self::draw(&draw_state, ctx, w, h);
+        });
+        tile
+    }
+
+    /// A tile drawn like a minion on the board.
+    fn new_minion(look: MinionLook, golden: bool, fallback_text: &str) -> Rc<Self> {
+        let area = DrawingArea::new();
+        area.set_size_request(MINION_W, MINION_H);
+        area.add_css_class("tile-art");
+        let tile = Rc::new(Self {
+            area,
+            golden,
+            pixbuf: RefCell::new(None),
+            fallback_text: RefCell::new(fallback_text.to_owned()),
+            minion: Some(look),
+        });
+        let draw_state = Rc::clone(&tile);
+        tile.area.set_draw_func(move |_, ctx, w, h| {
+            if let Some(look) = &draw_state.minion {
+                draw_minion(&draw_state, look, ctx, f64::from(w), f64::from(h));
+            }
         });
         tile
     }
@@ -283,6 +325,183 @@ impl ArtTile {
     }
 }
 
+/// Short stat text the way the game shows it ("1.1k").
+fn stat_text(v: i64) -> String {
+    if v >= 10_000 {
+        format!("{}k", v / 1000)
+    } else if v >= 1000 {
+        format!("{:.1}k", v as f64 / 1000.0)
+    } else {
+        v.to_string()
+    }
+}
+
+/// Outlined bold number centred at (x, y).
+fn draw_number(ctx: &cairo::Context, text: &str, x: f64, y: f64, size: f64) {
+    ctx.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    let size = if text.len() >= 4 { size * 0.72 } else if text.len() == 3 { size * 0.85 } else { size };
+    ctx.set_font_size(size);
+    let Ok(ext) = ctx.text_extents(text) else { return };
+    ctx.move_to(x - ext.width() / 2.0 - ext.x_bearing(), y + ext.height() / 2.0);
+    ctx.text_path(text);
+    ctx.set_source_rgb(0.0, 0.0, 0.0);
+    ctx.set_line_width(size * 0.22);
+    ctx.set_line_join(cairo::LineJoin::Round);
+    let _ = ctx.stroke_preserve();
+    ctx.set_source_rgb(1.0, 1.0, 1.0);
+    let _ = ctx.fill();
+}
+
+/// A minion as it looks on the board: oval portrait (gold frame when
+/// golden), taunt shield, divine shield glow, reborn ring, tier badge,
+/// attack and health gems, small badges for venom/windfury/cleave.
+fn draw_minion(state: &ArtTile, look: &MinionLook, ctx: &cairo::Context, w: f64, h: f64) {
+    use std::f64::consts::{PI, TAU};
+    let cx = w / 2.0;
+    let cy = h * 0.44;
+    let rx = w * 0.36;
+    let ry = h * 0.36;
+    let ellipse = |ctx: &cairo::Context, grow: f64| {
+        ctx.save().ok();
+        ctx.translate(cx, cy);
+        ctx.scale(rx + grow, ry + grow);
+        ctx.arc(0.0, 0.0, 1.0, 0.0, TAU);
+        ctx.restore().ok();
+    };
+
+    // Taunt: a stone shield behind the portrait.
+    if look.taunt {
+        let (l, r, t, b) = (cx - rx - 9.0, cx + rx + 9.0, cy - ry - 8.0, cy + ry + 6.0);
+        ctx.move_to(cx, t);
+        ctx.line_to(r, t + 10.0);
+        ctx.line_to(r, cy + 6.0);
+        ctx.curve_to(r, b - 8.0, cx + 10.0, b, cx, b + 6.0);
+        ctx.curve_to(cx - 10.0, b, l, b - 8.0, l, cy + 6.0);
+        ctx.line_to(l, t + 10.0);
+        ctx.close_path();
+        ctx.set_source_rgb(0.55, 0.53, 0.52);
+        let _ = ctx.fill_preserve();
+        ctx.set_source_rgb(0.22, 0.2, 0.2);
+        ctx.set_line_width(2.0);
+        let _ = ctx.stroke();
+    }
+
+    // Portrait.
+    ellipse(ctx, 0.0);
+    match state.pixbuf.borrow().as_ref() {
+        Some(p) => {
+            ctx.save().ok();
+            ctx.clip();
+            let (pw, ph) = (f64::from(p.width()), f64::from(p.height()));
+            let k = ((2.0 * rx) / pw).max((2.0 * ry) / ph) * 1.2;
+            ctx.translate(cx - pw * k / 2.0, cy - ph * k * 0.47);
+            ctx.scale(k, k);
+            ctx.set_source_pixbuf(p, 0.0, 0.0);
+            let _ = ctx.paint();
+            ctx.restore().ok();
+        }
+        None => {
+            ctx.set_source_rgb(0.15, 0.15, 0.2);
+            let _ = ctx.fill();
+        }
+    }
+    if look.stealth {
+        ellipse(ctx, 0.0);
+        ctx.set_source_rgba(0.05, 0.05, 0.1, 0.45);
+        let _ = ctx.fill();
+    }
+
+    // Frame.
+    ellipse(ctx, 1.5);
+    if state.golden {
+        ctx.set_source_rgb(0.95, 0.78, 0.3);
+        ctx.set_line_width(5.0);
+    } else {
+        ctx.set_source_rgb(0.45, 0.43, 0.42);
+        ctx.set_line_width(4.0);
+    }
+    let _ = ctx.stroke();
+    ellipse(ctx, 4.0);
+    ctx.set_source_rgba(0.0, 0.0, 0.0, 0.7);
+    ctx.set_line_width(1.2);
+    let _ = ctx.stroke();
+
+    if look.reborn {
+        ellipse(ctx, -3.0);
+        ctx.set_source_rgba(0.45, 0.95, 1.0, 0.9);
+        ctx.set_line_width(2.5);
+        ctx.set_dash(&[5.0, 3.0], 0.0);
+        let _ = ctx.stroke();
+        ctx.set_dash(&[], 0.0);
+    }
+    if look.divine_shield {
+        ellipse(ctx, 5.0);
+        ctx.set_source_rgba(1.0, 0.86, 0.3, 0.28);
+        let _ = ctx.fill_preserve();
+        ctx.set_source_rgba(1.0, 0.9, 0.45, 0.95);
+        ctx.set_line_width(2.5);
+        let _ = ctx.stroke();
+    }
+
+    // Tier badge on top.
+    if let Some(t) = look.tier {
+        let (bx, by) = (cx, cy - ry - 2.0);
+        ctx.arc(bx, by, 9.0, 0.0, TAU);
+        ctx.set_source_rgb(0.45, 0.18, 0.5);
+        let _ = ctx.fill_preserve();
+        ctx.set_source_rgb(0.95, 0.8, 0.35);
+        ctx.set_line_width(1.5);
+        let _ = ctx.stroke();
+        draw_number(ctx, &t.to_string(), bx, by, 11.0);
+    }
+
+    // Attack gem (bottom left) and health drop (bottom right).
+    let gy = cy + ry * 0.78;
+    let gr = 13.0;
+    let (ax, hx) = (cx - rx + 1.0, cx + rx - 1.0);
+    ctx.arc(ax, gy, gr, 0.0, TAU);
+    ctx.set_source_rgb(0.96, 0.74, 0.12);
+    let _ = ctx.fill_preserve();
+    ctx.set_source_rgb(0.35, 0.22, 0.02);
+    ctx.set_line_width(1.8);
+    let _ = ctx.stroke();
+    // Drop: circle with a point on top.
+    ctx.move_to(hx, gy - gr - 8.0);
+    ctx.curve_to(hx + 4.0, gy - gr, hx + gr, gy - gr * 0.5, hx + gr, gy + 1.0);
+    ctx.arc(hx, gy + 1.0, gr, 0.0, PI);
+    ctx.curve_to(hx - gr, gy - gr * 0.5, hx - 4.0, gy - gr, hx, gy - gr - 8.0);
+    ctx.close_path();
+    ctx.set_source_rgb(0.84, 0.16, 0.12);
+    let _ = ctx.fill_preserve();
+    ctx.set_source_rgb(0.3, 0.03, 0.02);
+    ctx.set_line_width(1.8);
+    let _ = ctx.stroke();
+    draw_number(ctx, &stat_text(look.attack), ax, gy, 17.0);
+    draw_number(ctx, &stat_text(look.health), hx, gy + 1.0, 17.0);
+
+    // Keyword badges (top right).
+    let mut badges: Vec<(&str, (f64, f64, f64))> = Vec::new();
+    if look.venom {
+        badges.push(("V", (0.25, 0.7, 0.2)));
+    }
+    if look.windfury {
+        badges.push(("W", (0.35, 0.6, 0.85)));
+    }
+    if look.cleave {
+        badges.push(("C", (0.7, 0.4, 0.2)));
+    }
+    for (i, (txt, (r, g, b))) in badges.iter().enumerate() {
+        let (bx, by) = (cx + rx - 2.0, cy - ry + 10.0 + i as f64 * 17.0);
+        ctx.arc(bx, by, 7.5, 0.0, TAU);
+        ctx.set_source_rgb(*r, *g, *b);
+        let _ = ctx.fill_preserve();
+        ctx.set_source_rgb(0.0, 0.0, 0.0);
+        ctx.set_line_width(1.0);
+        let _ = ctx.stroke();
+        draw_number(ctx, txt, bx, by, 9.5);
+    }
+}
+
 /// Naive wrap for the fallback disc text (up to 3 short lines).
 fn wrap_fallback_text(text: &str, per_line: usize) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
@@ -313,7 +532,7 @@ fn spawn_art_load(
             Ok(path) => {
                 // Fetch happened off-thread; decoding the small 256×256
                 // crop into a pixbuf on the main loop is fine.
-                match gdk_pixbuf::Pixbuf::from_file_at_size(&path, TILE_ART_SIZE, TILE_ART_SIZE) {
+                match gdk_pixbuf::Pixbuf::from_file_at_size(&path, 256, 256) {
                     Ok(pixbuf) => {
                         tile.set_pixbuf(pixbuf);
                         if let Some(caption) = caption {
@@ -340,61 +559,42 @@ fn spawn_art_load(
 /// One minion tile: circular art (or text fallback) + stat gems + keyword
 /// pips, in a fixed-width box. Row wrapping is done by the caller.
 fn build_tile(tile: &TileSpec, card_art: &Arc<CardArtService>) -> gtk4::Widget {
-    let tile_box = GtkBox::new(Orientation::Vertical, 2);
+    let tile_box = GtkBox::new(Orientation::Vertical, 0);
     tile_box.set_width_request(TILE_WIDTH);
     tile_box.add_css_class("minion-tile");
 
-    // Circular art tile with stat gems overlaid at the bottom corners.
-    let attack_label = Label::new(Some(&tile.attack.to_string()));
-    attack_label.add_css_class("tile-stat");
-    attack_label.add_css_class("tile-attack");
-    attack_label.set_halign(gtk4::Align::Start);
-    attack_label.set_valign(gtk4::Align::End);
-    attack_label.set_margin_bottom(6);
-    attack_label.set_margin_start(6);
+    let has = |c: char| tile.keyword_codes.contains(c);
+    let look = MinionLook {
+        attack: tile.attack,
+        health: tile.health,
+        tier: crate::services::minion_pool::pool()
+            .and_then(|p| p.by_card_id(&tile.card_id))
+            .map(|c| c.tier),
+        taunt: has('T'),
+        divine_shield: has('D'),
+        reborn: has('R'),
+        stealth: has('S'),
+        venom: has('P') || has('V'),
+        windfury: has('W'),
+        cleave: has('C'),
+    };
+    let art = ArtTile::new_minion(look, tile.golden, &tile.card_id);
+    tile_box.append(art.as_widget());
 
-    let health_label = Label::new(Some(&tile.health.to_string()));
-    health_label.add_css_class("tile-stat");
-    health_label.add_css_class("tile-health");
-    health_label.set_halign(gtk4::Align::End);
-    health_label.set_valign(gtk4::Align::End);
-    health_label.set_margin_bottom(6);
-    health_label.set_margin_end(6);
-
-    let art = ArtTile::new(TILE_ART_SIZE, tile.golden, &tile.card_id);
-
-    let overlay = Overlay::new();
-    overlay.set_child(Some(art.as_widget()));
-    overlay.add_overlay(&attack_label);
-    overlay.add_overlay(&health_label);
-    tile_box.append(&overlay);
-
-    // Keyword pips ('T','D','P',…) in display order; hidden when none apply.
-    let pips_label = Label::new(Some(&tile.keyword_codes));
-    pips_label.add_css_class("tile-pips");
-    pips_label.set_visible(!tile.keyword_codes.is_empty());
-    tile_box.append(&pips_label);
-
-    // Caption: card name via the shared card DB (cheap cached read), else
-    // the raw card id. Visible until art arrives; stays as the readable
-    // text fallback when art is unavailable.
-    let caption_text = resolve_card_name(&tile.card_id).unwrap_or_else(|| tile.card_id.clone());
+    // Name under the minion; also the readable fallback without art.
+    let caption_text = crate::services::minion_pool::pool()
+        .and_then(|p| p.by_card_id(&tile.card_id))
+        .map(|c| c.name.clone())
+        .or_else(|| resolve_card_name(&tile.card_id))
+        .unwrap_or_else(|| tile.card_id.clone());
     let caption = Label::new(Some(&caption_text));
     caption.add_css_class("tile-caption");
-    caption.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
-    caption.set_width_chars(10);
-    caption.set_max_width_chars(10);
+    caption.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    caption.set_width_chars(11);
+    caption.set_max_width_chars(11);
     tile_box.append(&caption);
 
-    // Async art load: tiles render immediately; when the fetch delivers a
-    // cached JPG, repaint the disc and drop the caption. Never blocks
-    // popup open on network.
-    spawn_art_load(
-        Rc::clone(&art),
-        Arc::clone(card_art),
-        tile.card_id.clone(),
-        Some(caption),
-    );
+    spawn_art_load(Rc::clone(&art), Arc::clone(card_art), tile.card_id.clone(), None);
 
     tile_box.upcast()
 }

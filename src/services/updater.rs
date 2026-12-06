@@ -43,15 +43,33 @@ pub static UPDATE_READY: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// allows one instance). Returns false if that can't be arranged.
 pub fn spawn_restart() -> bool {
     let Some(appimage) = std::env::var_os("APPIMAGE") else { return false };
-    std::process::Command::new("sh")
-        .arg("-c")
-        .arg("sleep 2; exec \"$0\"")
+    let mut cmd = std::process::Command::new("sh");
+    // Wait until this process is really gone (a second copy started while
+    // the first is still shutting down would just hand over to it and
+    // exit, leaving nothing running), then start the AppImage.
+    cmd.arg("-c")
+        .arg("while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; sleep 0.3; exec \"$0\"")
         .arg(&appimage)
+        .arg(std::process::id().to_string())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .is_ok()
+        .stderr(std::process::Stdio::null());
+    // Display settings we picked ourselves are picked again by the new copy
+    // (a different UI size may have been chosen).
+    if std::env::var_os("BGT_ENV_SET").is_some() {
+        for v in ["GDK_BACKEND", "GDK_SCALE", "GSK_RENDERER", "BGT_ENV_SET", "BGT_GDK_SCALE_SET"] {
+            cmd.env_remove(v);
+        }
+    }
+    if cmd.spawn().is_err() {
+        return false;
+    }
+    // Make sure we do exit even if something holds the main loop up.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        std::process::exit(0);
+    });
+    true
 }
 
 #[derive(Debug, Deserialize)]

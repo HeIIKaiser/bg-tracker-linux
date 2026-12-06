@@ -60,16 +60,25 @@ pub fn backend() -> Backend {
 /// Must be called at the very start of `main`, before any other thread
 /// exists (it sets an environment variable).
 pub unsafe fn select_gdk_backend() {
-    if std::env::var_os("GDK_BACKEND").is_some() {
-        return;
+    // Variables an earlier copy of the tracker set (inherited through a
+    // restart) are ours to decide again, not the user's.
+    if std::env::var_os("BGT_ENV_SET").is_some() || std::env::var_os("BGT_GDK_SCALE_SET").is_some() {
+        for v in ["GDK_BACKEND", "GDK_SCALE", "GSK_RENDERER", "BGT_GDK_SCALE_SET"] {
+            // SAFETY: caller guarantees no other threads are running yet.
+            unsafe { std::env::remove_var(v) };
+        }
     }
+    // SAFETY: as above.
+    unsafe { std::env::set_var("BGT_ENV_SET", "1") };
+    let explicit = std::env::var("GDK_BACKEND").ok().map(|b| b.to_lowercase());
     let pref = std::env::var("BGT_OVERLAY").unwrap_or_default().to_lowercase();
     let desktop = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
         .to_lowercase();
-    let use_x11 = match pref.as_str() {
-        "x11" => true,
-        "layer-shell" | "layershell" | "wayland" => false,
+    let use_x11 = match (explicit.as_deref(), pref.as_str()) {
+        (Some(b), _) => b.split(',').next() == Some("x11"),
+        (None, "x11") => true,
+        (None, "layer-shell" | "layershell" | "wayland") => false,
         _ => desktop.split(':').any(|d| d == "gnome" || d == "ubuntu" || d == "unity"),
     };
     if use_x11 && std::env::var_os("DISPLAY").is_some() {
@@ -78,11 +87,9 @@ pub unsafe fn select_gdk_backend() {
         // Panel size: GTK draws everything 2x on 4K so it looks as designed
         // for 1080p. User choice from layout.json, else automatic.
         // The size button's choice wins, then a GDK_SCALE the user set
-        // themselves (not one inherited from our own restart), then auto.
-        let ours = std::env::var_os("BGT_GDK_SCALE_SET").is_some();
+        // themselves, then automatic.
         let from_env = std::env::var("GDK_SCALE")
             .ok()
-            .filter(|_| !ours)
             .and_then(|v| v.trim().parse::<i32>().ok())
             .filter(|v| (1..=4).contains(v));
         let (scale, source) = match (crate::ui::user_layout::ui_scale_choice(), from_env) {
@@ -96,7 +103,6 @@ pub unsafe fn select_gdk_backend() {
         // SAFETY: caller guarantees no other threads are running yet.
         unsafe {
             std::env::set_var("GDK_SCALE", scale.to_string());
-            std::env::set_var("BGT_GDK_SCALE_SET", "1");
         }
         let _ = SCALE_SOURCE.set(format!("{scale}x ({source})"));
         // GPU rendering of see-through X11 windows comes out black on some
