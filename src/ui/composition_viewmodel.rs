@@ -44,6 +44,12 @@ pub struct CompositionGuideDisplay {
     pub when_to_commit: String,
     /// Common enablers (card references stripped)
     pub common_enablers: String,
+    /// HSReplay race id of the main tribe.
+    pub primary_tribe: i32,
+    /// DBF ids of the core minions.
+    pub core_cards: Vec<i32>,
+    /// DBF ids of the add-on minions.
+    pub addon_cards: Vec<i32>,
 }
 
 impl CompositionGuideDisplay {
@@ -61,6 +67,9 @@ impl CompositionGuideDisplay {
             how_to_play: strip_card_references(&guide.how_to_play),
             when_to_commit: strip_card_references(&guide.when_to_commit),
             common_enablers: strip_card_references(&guide.common_enablers),
+            primary_tribe: guide.primary_tribe,
+            core_cards: guide.core_cards.clone(),
+            addon_cards: guide.addon_cards.clone(),
         }
     }
 

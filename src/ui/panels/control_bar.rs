@@ -133,6 +133,29 @@ impl ControlBarWindow {
         op_button.set_tooltip_text(Some("Opponents Panel"));
         container.append(&op_button);
 
+        // Minion list bar on/off (remembered).
+        let ml_button = Label::new(Some("ML"));
+        ml_button.add_css_class("control-bar-button");
+        ml_button.set_tooltip_text(Some("Minion list: tiers, tribes, keywords, comps"));
+        if !crate::ui::user_layout::minions_hidden() {
+            ml_button.add_css_class("active");
+        }
+        container.append(&ml_button);
+        {
+            let click = gtk4::GestureClick::new();
+            let b = ml_button.clone();
+            click.connect_released(move |_, _, _, _| {
+                let hide = !crate::ui::user_layout::minions_hidden();
+                crate::ui::user_layout::set_minions_hidden(hide);
+                if hide {
+                    b.remove_css_class("active");
+                } else {
+                    b.add_css_class("active");
+                }
+            });
+            ml_button.add_controller(click);
+        }
+
         // Layout mode: drag panels anywhere; positions are remembered.
         let layout_button = Label::new(Some("⇲"));
         layout_button.add_css_class("control-bar-button");

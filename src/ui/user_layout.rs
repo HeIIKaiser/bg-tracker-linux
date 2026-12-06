@@ -20,6 +20,9 @@ pub struct UserLayout {
     /// Per-panel offset (dx, dy) in 1080p units.
     #[serde(default)]
     pub offsets: HashMap<String, (f64, f64)>,
+    /// The minion list bar is switched off.
+    #[serde(default)]
+    pub hide_minions: bool,
 }
 
 fn path() -> Option<PathBuf> {
@@ -83,5 +86,16 @@ pub fn ui_scale_choice() -> Option<i32> {
 /// Stores the UI size choice and saves.
 pub fn set_ui_scale_choice(scale: Option<i32>) {
     with(|l| l.ui_scale = scale);
+    save();
+}
+
+/// Whether the minion list bar is switched off.
+pub fn minions_hidden() -> bool {
+    with(|l| l.hide_minions)
+}
+
+/// Switches the minion list bar on or off (saved).
+pub fn set_minions_hidden(hidden: bool) {
+    with(|l| l.hide_minions = hidden);
     save();
 }

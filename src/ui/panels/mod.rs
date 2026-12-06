@@ -7,6 +7,7 @@ pub mod hero_picking_window;
 pub mod counters_panel;
 pub mod game_anchor;
 pub mod mmr_badge;
+pub mod minion_tiers;
 pub mod mmr_lobby;
 pub mod session_panel;
 pub mod odds_panel;

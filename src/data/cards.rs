@@ -12,7 +12,7 @@ use tracing::{debug, info};
 const CARDS_JSON_URL: &str = "https://api.hearthstonejson.com/v1/latest/enUS/cards.json";
 
 /// Information about a single card.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CardInfo {
     /// String card ID (e.g., "TB_BaconShop_HERO_01")
     #[serde(rename = "id")]
@@ -41,6 +41,48 @@ pub struct CardInfo {
     /// Used to map skin variants to their base hero for guide lookups.
     #[serde(rename = "battlegroundsSkinParentId", default)]
     pub skin_parent_id: Option<i32>,
+
+    /// Battlegrounds tavern tier (1-7).
+    #[serde(rename = "techLevel", default)]
+    pub tech_level: Option<i32>,
+
+    /// Tribes ("MURLOC", "MECH", "ALL", ...).
+    #[serde(default)]
+    pub races: Vec<String>,
+
+    /// Keywords/mechanics ("BATTLECRY", "DEATHRATTLE", "BACON_TIMEWARPED", ...).
+    #[serde(default)]
+    pub mechanics: Vec<String>,
+
+    /// Minion in the Battlegrounds tavern pool.
+    #[serde(rename = "isBattlegroundsPoolMinion", default)]
+    pub is_bg_pool_minion: bool,
+
+    /// Tavern spell in the Battlegrounds pool.
+    #[serde(rename = "isBattlegroundsPoolSpell", default)]
+    pub is_bg_pool_spell: bool,
+
+    /// Only offered in Duos.
+    #[serde(rename = "isBattlegroundsDuosExclusive", default)]
+    pub bg_duos_exclusive: bool,
+
+    /// For a golden card: the normal version's DBF id.
+    #[serde(rename = "battlegroundsNormalDbfId", default)]
+    pub bg_normal_dbf_id: Option<i32>,
+
+    /// Keywords mentioned in the text ("DIVINE_SHIELD", "BACON_BLOOD_GEM_TOOLTIP", ...).
+    #[serde(rename = "referencedTags", default)]
+    pub referenced_tags: Vec<String>,
+
+    #[serde(default)]
+    pub attack: Option<i32>,
+
+    #[serde(default)]
+    pub health: Option<i32>,
+
+    /// Card text (with <b> markup).
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 impl CardInfo {
@@ -113,6 +155,11 @@ impl CardDatabase {
     }
 
     /// Get card info by CardID.
+    /// All cards.
+    pub fn iter(&self) -> impl Iterator<Item = &CardInfo> {
+        self.by_card_id.values()
+    }
+
     pub fn get_by_card_id(&self, card_id: &str) -> Option<&CardInfo> {
         self.by_card_id.get(card_id)
     }
@@ -343,6 +390,7 @@ mod tests {
             set: "BATTLEGROUNDS".to_string(),
             battlegrounds: true,
             skin_parent_id: None,
+            ..Default::default()
         };
         assert!(bg_hero.is_bg_hero());
 
@@ -354,6 +402,7 @@ mod tests {
             set: "".to_string(),
             battlegrounds: false,
             skin_parent_id: None,
+            ..Default::default()
         };
         assert!(bg_hero2.is_bg_hero());
 
@@ -365,6 +414,7 @@ mod tests {
             set: "CORE".to_string(),
             battlegrounds: false,
             skin_parent_id: None,
+            ..Default::default()
         };
         assert!(!regular_hero.is_bg_hero());
 
@@ -376,6 +426,7 @@ mod tests {
             set: "BATTLEGROUNDS".to_string(),
             battlegrounds: true,
             skin_parent_id: None,
+            ..Default::default()
         };
         assert!(!minion.is_bg_hero());
     }

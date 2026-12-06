@@ -198,6 +198,7 @@ impl CompositionGuide {
             24 => "Dragon",
             43 => "Quilboar",
             92 => "Naga",
+            126 => "Aberration",
             _ => "Mixed",
         }
     }

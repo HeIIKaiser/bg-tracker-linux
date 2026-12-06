@@ -39,6 +39,21 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
 - **Panel size.** On a 4K screen panels are drawn 2x automatically (they look as
   designed for 1080p). The size button on the control bar cycles A (auto) / 1x /
   2x and restarts the tracker to apply it.
+- **Minion list** (like HDT's and Firestone's). A bar on the right of the game
+  with buttons for tavern tiers (your current tier underlined; tier 7 only when
+  the game has it), the lobby's tribes, keywords (Battlecry, Deathrattle, End of
+  Turn, Rally, Start of Combat, Avenge, Divine Shield, Taunt, Reborn, Magnetic,
+  Blood Gems, spell synergy), tavern spells and comp guides. Click one to open the
+  list: a tier shows its minions grouped by tribe with that tier's spells at the
+  bottom; a tribe or keyword shows its minions grouped by tier. Each row has the
+  card's art strip, stats and tier; hovering it shows the card text. Minions Bob
+  is offering right now are highlighted.
+  Lobby tribes aren't in Power.log (HDT and Firestone read them from the game's
+  memory), so they're worked out from the minions seen in the tavern; until all
+  five are known, every tribe is listed. **Comps** lists HSReplay's comp guides
+  (ones for tribes not in the lobby last); click a comp to see its core and
+  add-on minions plus when to commit and how to play. The ML button on the
+  control bar switches the bar off and on.
 - **Generic x86-64 builds.** `scripts/build-appimage.sh` builds with
   `-C target-cpu=x86-64`, so the AppImage runs on any 64-bit CPU.
 - **Quits with the game.** 15 seconds after Hearthstone closes, the tracker exits
@@ -65,6 +80,7 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
 | `BGT_QUIT_WITH_GAME` | on | `0` keeps the tracker running after Hearthstone closes |
 | `BGT_AUTO_UPDATE` | on | `0` turns off update checks |
 | `BGT_SESSION` | on | `0` hides the session panel |
+| `BGT_MINIONS` | on | `0` hides the minion list bar |
 
 ## Releasing
 

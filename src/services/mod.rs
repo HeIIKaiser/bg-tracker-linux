@@ -8,6 +8,7 @@ pub mod card_art;
 pub mod game_id;
 pub mod hover_detector;
 pub mod leaderboard;
+pub mod minion_pool;
 pub mod mmr;
 pub mod log_parser;
 pub mod log_watcher;

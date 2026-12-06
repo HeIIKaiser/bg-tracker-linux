@@ -36,6 +36,8 @@ use tokio::sync::{Mutex, Semaphore, watch};
 
 /// Base URL for art crops; occurrences of `{}` are replaced by the card id.
 pub const CROP_URL_TEMPLATE: &str = "https://art.hearthstonejson.com/v1/256x/{}.jpg";
+/// Row tiles, as deck trackers show them.
+pub const TILE_URL_TEMPLATE: &str = "https://art.hearthstonejson.com/v1/tiles/{}.png";
 
 /// How long a failed lookup suppresses retry attempts.
 const NEGATIVE_TTL: Duration = Duration::from_secs(10 * 60);
@@ -99,6 +101,14 @@ impl CardArtService {
     }
 
     /// Directory under which art files are cached (`<root>/art`).
+    /// Deck-tracker style row tiles (256x59 PNG with a transparent left
+    /// end), cached next to the portrait art.
+    pub fn tiles() -> Self {
+        let mut s = Self::with_cache_dir(xdg_art_cache_dir().with_file_name("tiles"));
+        s.base_crop_url = TILE_URL_TEMPLATE.to_owned();
+        s
+    }
+
     pub fn cache_dir(&self) -> &PathBuf {
         &self.cache_dir
     }

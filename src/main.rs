@@ -704,7 +704,10 @@ fn main() -> glib::ExitCode {
         // Counters strip and session stats (they poll shared state).
         let counters_panel = battlegrounds_tracker::ui::panels::counters_panel::CountersPanel::new();
         let session_panel = battlegrounds_tracker::ui::panels::session_panel::SessionPanel::new();
-        std::mem::forget((counters_panel, session_panel));
+        let minion_panel = battlegrounds_tracker::ui::panels::minion_tiers::MinionTiersPanel::new(
+            Arc::clone(&activate_composition_vm),
+        );
+        std::mem::forget((counters_panel, session_panel, minion_panel));
 
         // Which in-game portrait the cursor is on (from the MMR service);
         // drives the previous-board popup further down.
@@ -1134,6 +1137,7 @@ async fn run_log_watcher(
             e
         ),
     }
+    battlegrounds_tracker::services::minion_pool::init(&card_db);
     let card_db = Arc::new(card_db);
 
     // Initialize HSReplay API client
@@ -1207,6 +1211,15 @@ async fn run_log_watcher(
             match tokio::time::timeout(timeout, rx.recv()).await {
                 Ok(line) => line,
                 Err(_elapsed) => continue, // retry deadline reached
+            }
+        } else if battlegrounds_tracker::services::minion_pool::needs_rescan() {
+            // Catch up the minion list (shop, tribes) once the log goes quiet.
+            match tokio::time::timeout(Duration::from_millis(450), rx.recv()).await {
+                Ok(line) => line,
+                Err(_elapsed) => {
+                    battlegrounds_tracker::services::minion_pool::observe_state_now(controller.state());
+                    continue;
+                }
             }
         } else {
             rx.recv().await
@@ -1378,6 +1391,7 @@ fn process_and_dispatch(
     // Counters panel + own name for the session panel.
     battlegrounds_tracker::services::session::observe_state(controller.state());
     battlegrounds_tracker::services::session::observe_battle_tag(controller.local_battle_tag());
+    battlegrounds_tracker::services::minion_pool::observe_state(controller.state());
 
     // Dispatch each state change to the UI
     for change in state_changes {
@@ -1398,6 +1412,7 @@ fn process_and_dispatch(
                     },
                 };
                 if fresh {
+                    battlegrounds_tracker::services::minion_pool::new_game();
                     // A new game invalidates any simulation pending from the previous one.
                     sim_wiring.pending = None;
                     sim_wiring.game_id = Some(game_id.clone());
@@ -1418,6 +1433,7 @@ fn process_and_dispatch(
 
                 battlegrounds_tracker::services::session::record_game_end(placement);
                 battlegrounds_tracker::services::session::clear_counters();
+                battlegrounds_tracker::services::minion_pool::game_ended();
 
                 // Drop any simulation pending from the final combat.
                 sim_wiring.pending = None;
