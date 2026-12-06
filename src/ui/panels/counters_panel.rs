@@ -108,6 +108,7 @@ impl CountersPanel {
         self.placed_for.set(key);
 
         let items = counters();
+        tracing::info!("Counters: {} to show", items.len());
         for b in [&self.buffs, &self.tallies] {
             while let Some(c) = b.first_child() {
                 b.remove(&c);

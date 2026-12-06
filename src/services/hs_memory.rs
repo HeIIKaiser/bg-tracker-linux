@@ -892,6 +892,7 @@ fn run() {
     let mut last_error = String::new();
     let mut last_races: Vec<i32> = Vec::new();
     let mut last_hover: Option<i32> = None;
+    let mut last_lb_error = String::new();
     let mut last_rating: Option<i32> = None;
     let mut tick: u64 = 0;
     let mut next_attach = std::time::Instant::now();
@@ -963,11 +964,17 @@ fn run() {
                     match m.leaderboard() {
                         Ok(places) => {
                             if !places.is_empty() && view().places != places {
-                                debug!("Memory: leaderboard {:?}", places);
+                                info!("Memory: leaderboard (player id, place) {:?}", places);
                                 update_view(|v| v.places = places);
                             }
                         }
-                        Err(e) => debug!("Memory: leaderboard: {e}"),
+                        Err(e) => {
+                            let msg = format!("Memory: leaderboard: {e}");
+                            if msg != last_lb_error {
+                                info!("{msg}");
+                                last_lb_error = msg;
+                            }
+                        }
                     }
                 }
                 // Names and tribes: every 3 s.

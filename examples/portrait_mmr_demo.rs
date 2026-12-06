@@ -16,8 +16,8 @@ fn main() -> glib::ExitCode {
             .unwrap_or((1920u32, 1080u32));
         *battlegrounds_tracker::services::mmr::GAME_GEOMETRY.lock().unwrap() =
             Some(WindowGeometry { x: 0, y: 0, width: w, height: h });
-        let rows = [("Fujurenix", Some(11616), 64), ("Snebben", Some(9404), 245), ("HellKaiser", Some(9079), 315),
-            ("abazio", None, 0), ("Леший", Some(17526), 1), ("Chilman", None, 0), ("Dejlity", Some(8001), 2660), ("Mathrais", Some(17120), 2)];
+        let rows = [("Fireside", Some(11616), 64), ("Bobsbuddy", Some(9404), 245), ("HellKaiser", Some(9079), 315),
+            ("tavernrat", None, 0), ("Леший", Some(17526), 1), ("", None, 0), ("Murlocking", Some(8001), 2660), ("TripleGold", Some(17120), 2)];
         *PLAYER_RATINGS.lock().unwrap() = rows.iter().enumerate().map(|(i, (n, r, k))| PlayerRating {
             player_id: i as i32 + 1, name: n.to_string(), rating: *r, rank: r.map(|_| *k as u32), region: r.map(|_| "EU".into()),
         }).collect();

@@ -1,6 +1,6 @@
-//! Ratings next to the leaderboard portraits, like HDT's MMR addon:
-//! a small number left of each portrait, for everyone in the lobby at
-//! once. Names come from the game's memory, places from the log.
+//! Name and rating on each leaderboard portrait, the way Firestone does
+//! it: a small dark tag over the top-left of the portrait, for everyone
+//! in the lobby at once. Names come from the game's memory.
 //!
 //! Each label is its own small window (see-through windows come out
 //! black on some X11 setups, so one tall window over the column won't do).
@@ -22,16 +22,11 @@ use crate::ui::panels::game_anchor::{self, GameAnchor};
 /// Portrait column (1080p units), as in the MMR service's layout.
 const PORTRAIT_X: f64 = 262.0;
 const PORTRAIT_Y0: f64 = 170.0;
-const PORTRAIT_H: f64 = 84.0;
 const PORTRAIT_PITCH: f64 = 92.5;
-/// Label size (logical px).
-const LABEL_W: i32 = 62;
-const LABEL_H: i32 = 34;
-
 struct Slot {
     window: Window,
+    name: Label,
     rating: Label,
-    rank: Label,
 }
 
 pub struct PortraitMmr {
@@ -44,11 +39,11 @@ impl PortraitMmr {
         let css = CssProvider::new();
         css.load_from_string(
             r"
-            window.bgt-pmmr-window { background-color: rgb(20, 16, 28); }
-            .bgt-pmmr { background-color: rgb(20, 16, 28); border: 1px solid #8a6d3b; padding: 1px 4px; }
-            .bgt-pmmr-rating { font-size: 9.5pt; font-weight: bold; color: #ffd978; }
-            .bgt-pmmr-rating.low { color: #8f86a0; font-weight: normal; font-size: 8pt; }
-            .bgt-pmmr-rank { font-size: 7pt; color: #a99fbb; }
+            window.bgt-pmmr-window { background-color: rgb(12, 10, 16); }
+            .bgt-pmmr { background-color: rgb(12, 10, 16); padding: 1px 6px 2px 6px; }
+            .bgt-pmmr-name { font-size: 7pt; color: #ffffff; }
+            .bgt-pmmr-rating { font-size: 7.5pt; font-weight: bold; color: #ffd978; }
+            .bgt-pmmr-rating.low { color: #a99fbb; font-weight: normal; }
             ",
         );
         let mut slots = Vec::new();
@@ -71,16 +66,16 @@ impl PortraitMmr {
             window.add_css_class("bgt-pmmr-window");
             let b = GtkBox::new(Orientation::Vertical, 0);
             b.add_css_class("bgt-pmmr");
-            b.set_size_request(LABEL_W, LABEL_H);
-            b.set_valign(gtk4::Align::Center);
+            let name = Label::new(None);
+            name.add_css_class("bgt-pmmr-name");
+            name.set_xalign(0.0);
+            name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            name.set_max_width_chars(14);
             let rating = Label::new(None);
             rating.add_css_class("bgt-pmmr-rating");
-            rating.set_xalign(1.0);
-            let rank = Label::new(None);
-            rank.add_css_class("bgt-pmmr-rank");
-            rank.set_xalign(1.0);
+            rating.set_xalign(0.0);
+            b.append(&name);
             b.append(&rating);
-            b.append(&rank);
             window.set_child(Some(&b));
             if i == 0 {
                 gtk4::style_context_add_provider_for_display(
@@ -90,7 +85,7 @@ impl PortraitMmr {
                 );
             }
             crate::ui::layer::set_click_through(&window, true);
-            slots.push(Slot { window, rating, rank });
+            slots.push(Slot { window, name, rating });
         }
         let panel = Rc::new(Self { slots, key: Cell::new(u64::MAX) });
         let weak = Rc::downgrade(&panel);
@@ -142,10 +137,6 @@ impl PortraitMmr {
         }
         self.key.set(key);
 
-        let scale = crate::ui::layer::ui_scale().max(1) as f64;
-        let units = scale * 1080.0 / game.height.max(1) as f64; // logical px -> 1080p units
-        let w_units = LABEL_W as f64 * units;
-        let h_units = (LABEL_H + 4) as f64 * units;
         for (i, slot) in self.slots.iter().enumerate() {
             let place = i as i32 + 1;
             let Some(player) = places.iter().find(|(_, p)| *p == place).map(|(id, _)| *id) else {
@@ -154,34 +145,29 @@ impl PortraitMmr {
             };
             let unknown = PlayerRating { player_id: player, name: String::new(), rating: None, rank: None, region: None };
             let r = ratings.iter().find(|r| r.player_id == player).unwrap_or(&unknown);
-            if r.name.is_empty() {
-                slot.rating.set_text("?");
-                slot.rating.add_css_class("low");
-                slot.rank.set_text("name unknown");
-                slot.rank.set_visible(true);
-            } else {
+            slot.name.set_text(if r.name.is_empty() { "?" } else { &r.name });
             match r.rating {
                 Some(v) => {
-                    slot.rating.set_text(&crate::services::mmr::format_rating(v));
+                    slot.rating.set_text(&format!(
+                        "{}  {} #{}",
+                        crate::services::mmr::format_rating(v),
+                        r.region.clone().unwrap_or_default(),
+                        r.rank.unwrap_or(0)
+                    ));
                     slot.rating.remove_css_class("low");
-                    let region = r.region.clone().unwrap_or_default();
-                    slot.rank.set_text(&format!("{region} #{}", r.rank.unwrap_or(0)));
-                    slot.rank.set_visible(true);
+                }
+                None if r.name.is_empty() => {
+                    slot.rating.set_text("name unknown");
+                    slot.rating.add_css_class("low");
                 }
                 None => {
-                    slot.rating.set_text("<8k");
+                    slot.rating.set_text("under 8,000");
                     slot.rating.add_css_class("low");
-                    slot.rank.set_text("under 8,000");
-                    slot.rank.set_visible(true);
                 }
             }
-            }
-            slot.window.set_tooltip_text(Some(&r.name));
-            let center = PORTRAIT_Y0 + PORTRAIT_H / 2.0 + i as f64 * PORTRAIT_PITCH;
-            let anchor = GameAnchor::TopLeft {
-                x: (PORTRAIT_X - 10.0 - w_units).max(0.0),
-                y: center - h_units / 2.0,
-            };
+            // Over the top-left of the portrait.
+            let top = PORTRAIT_Y0 + i as f64 * PORTRAIT_PITCH;
+            let anchor = GameAnchor::TopLeft { x: PORTRAIT_X + 8.0, y: top + 4.0 };
             game_anchor::place(&slot.window, &game, anchor);
             game_anchor::refit(&slot.window);
         }

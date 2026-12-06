@@ -23,15 +23,16 @@ or Firestone.
 ## Features
 
 **Opponents**
-- **Ratings next to the portraits.** Every player's MMR (8,000+, from Blizzard's
-  public leaderboard) appears as a small number left of their portrait as soon as
-  the game starts; players below 8,000 show `<8k`. The **MMR** button turns it off.
+- **Names and ratings on the portraits** (like Firestone). Every player's name and
+  MMR (8,000+, from Blizzard's public leaderboard) appears in a small tag over their
+  portrait as soon as the game starts; players below 8,000 say so. The **MMR** button
+  turns it off.
 - **Last seen board on hover.** Hover an opponent's portrait and their board from the
   last time you saw it pops up, drawn like the game's board: art, attack/health,
   tavern tier, golden frame, taunt, divine shield, reborn, venom, windfury.
 - **Opponents panel** (OP) with everyone's last boards. *(from the original project)*
 
-![Ratings next to the portraits](docs/images/portrait-ratings.png)
+![Names and ratings on the portraits](docs/images/portrait-ratings.png)
 ![Last seen board](docs/images/last-board.png)
 
 **Minion list** (ML), like HDT's and Firestone's
