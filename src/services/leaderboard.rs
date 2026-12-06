@@ -22,7 +22,7 @@ const API_URL: &str = "https://hearthstone.blizzard.com/en-us/api/community/lead
 pub const ALL_REGIONS: [&str; 3] = ["EU", "US", "AP"];
 
 /// How long a downloaded leaderboard stays fresh.
-pub const REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
+pub const REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// Safety cap on pages per region (25 rows per page).
 const MAX_PAGES: u32 = 200;

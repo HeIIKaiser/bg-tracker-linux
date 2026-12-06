@@ -4,6 +4,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+
+use crate::services::leaderboard::ocr_fold;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -13,23 +15,24 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, CssProvider, Label, Orientation, Window};
 
-use crate::services::mmr::{format_rating, LobbyRow, MmrEvent, GAME_GENERATION};
+use crate::services::mmr::{format_rating, LobbyRow, MmrEvent, GAME_END_GENERATION, GAME_GENERATION};
 use crate::services::x11_geometry::WindowGeometry;
 use crate::ui::layer::{Edge, KeyboardMode, Layer, OverlayLayer};
 
 /// Gap to the game window's right edge and top, at 1080p (scaled).
 const RIGHT_GAP_1080: f64 = 12.0;
 const TOP_GAP_1080: f64 = 400.0;
-/// Rows kept: you plus seven opponents.
-const MAX_ROWS: usize = 8;
+/// Players in a Battlegrounds lobby (you plus seven opponents).
+const LOBBY_SIZE: usize = 8;
 
 /// The lobby panel.
 pub struct MmrLobbyPanel {
     window: Window,
     list: GtkBox,
     header: Label,
-    rows: Rc<RefCell<HashMap<String, LobbyRow>>>,
+    rows: Rc<RefCell<Vec<Player>>>,
     generation: Rc<Cell<u64>>,
+    end_generation: Rc<Cell<u64>>,
 }
 
 impl MmrLobbyPanel {
@@ -91,8 +94,9 @@ impl MmrLobbyPanel {
             window,
             list,
             header,
-            rows: Rc::new(RefCell::new(HashMap::new())),
+            rows: Rc::new(RefCell::new(Vec::new())),
             generation: Rc::new(Cell::new(GAME_GENERATION.load(Ordering::Relaxed))),
+            end_generation: Rc::new(Cell::new(GAME_END_GENERATION.load(Ordering::Relaxed))),
         });
 
         // Clear as soon as a new game starts, even before the next hover.
@@ -111,6 +115,7 @@ impl MmrLobbyPanel {
         let now = GAME_GENERATION.load(Ordering::Relaxed);
         if now != self.generation.get() {
             self.generation.set(now);
+            self.end_generation.set(GAME_END_GENERATION.load(Ordering::Relaxed));
             self.rows.borrow_mut().clear();
             self.window.set_visible(false);
         }
@@ -124,16 +129,13 @@ impl MmrLobbyPanel {
         };
         {
             let mut rows = self.rows.borrow_mut();
-            // Same player read slightly differently (e.g. before the
-            // leaderboard loaded) - keep the newest.
-            rows.retain(|k, _| !k.eq_ignore_ascii_case(&row.name));
-            rows.insert(row.name.clone(), row.clone());
-            if rows.len() > MAX_ROWS {
-                // Shouldn't happen in one lobby; drop unrated extras.
-                if let Some(k) = rows.iter().find(|(_, r)| r.rating.is_none()).map(|(k, _)| k.clone()) {
-                    rows.remove(&k);
-                }
+            // The previous game ended since the last read: this is a new lobby.
+            let ended = GAME_END_GENERATION.load(Ordering::Relaxed);
+            if ended != self.end_generation.get() {
+                self.end_generation.set(ended);
+                rows.clear();
             }
+            add_reading(&mut rows, row);
         }
         self.rebuild();
         self.place(game);
@@ -149,7 +151,8 @@ impl MmrLobbyPanel {
             self.list.remove(&child);
         }
         let rows = self.rows.borrow();
-        let mut sorted: Vec<&LobbyRow> = rows.values().collect();
+        let shown: Vec<LobbyRow> = rows.iter().map(Player::row).collect();
+        let mut sorted: Vec<&LobbyRow> = shown.iter().collect();
         sorted.sort_by(|a, b| {
             b.rating
                 .cmp(&a.rating)
@@ -218,5 +221,209 @@ impl MmrLobbyPanel {
         self.window.set_monitor(&m);
         self.window.set_margin(Edge::Right, right.max(0));
         self.window.set_margin(Edge::Top, top.max(0));
+    }
+}
+
+/// Adds one tooltip reading to the lobby. A lobby has at most 8 players,
+/// so an overflow means a one-off misread: drop the unrated entry read the
+/// fewest times (oldest first).
+fn add_reading(rows: &mut Vec<Player>, row: &LobbyRow) {
+    match rows.iter_mut().find(|p| p.matches(row)) {
+        Some(p) => p.add(row),
+        None => rows.push(Player::new(row)),
+    }
+    while rows.len() > LOBBY_SIZE {
+        let weakest = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.rated.is_none())
+            .min_by_key(|(i, p)| (p.reads(), *i))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        rows.remove(weakest);
+    }
+}
+
+/// One lobby player, possibly read with slightly different spellings on
+/// different hovers (OCR). Shows the spelling read most often; a
+/// leaderboard match always wins.
+struct Player {
+    spellings: HashMap<String, u32>,
+    latest: LobbyRow,
+    rated: Option<LobbyRow>,
+}
+
+impl Player {
+    fn new(row: &LobbyRow) -> Self {
+        let mut p = Self { spellings: HashMap::new(), latest: row.clone(), rated: None };
+        p.add(row);
+        p
+    }
+
+    fn add(&mut self, row: &LobbyRow) {
+        *self.spellings.entry(row.name.clone()).or_insert(0) += 1;
+        self.latest = row.clone();
+        if row.rating.is_some() {
+            self.rated = Some(row.clone());
+        }
+    }
+
+    fn reads(&self) -> u32 {
+        self.spellings.values().sum()
+    }
+
+    fn matches(&self, row: &LobbyRow) -> bool {
+        if let (Some(a), Some(_)) = (&self.rated, row.rating) {
+            return a.name.eq_ignore_ascii_case(&row.name);
+        }
+        self.spellings.keys().any(|k| same_player(k, &row.name))
+    }
+
+    fn row(&self) -> LobbyRow {
+        if let Some(r) = &self.rated {
+            return r.clone();
+        }
+        let best = self
+            .spellings
+            .iter()
+            .max_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.chars().count().cmp(&b.0.chars().count())))
+            .map(|(n, _)| n.clone())
+            .unwrap_or_else(|| self.latest.name.clone());
+        LobbyRow { name: best, ..self.latest.clone() }
+    }
+}
+
+/// Folds Cyrillic letters that look like Latin ones (and OCR's usual
+/// confusions) so "ВИН" and "BUH" compare equal.
+fn look_alike_fold(name: &str) -> String {
+    let lowered: String = name
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'в' => 'b',
+            'и' | 'й' | 'ц' => 'u',
+            'н' => 'h',
+            'к' => 'k',
+            'м' => 'm',
+            'т' => 't',
+            'г' => 'r',
+            'п' => 'n',
+            'ь' | 'ъ' => 'b',
+            'з' => '3',
+            'ч' => '4',
+            other => other,
+        })
+        .collect();
+    ocr_fold(&lowered)
+}
+
+/// Levenshtein distance, capped (returns `cap + 1` once exceeded).
+fn edit_distance(a: &str, b: &str, cap: usize) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.len().abs_diff(b.len()) > cap {
+        return cap + 1;
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur[j + 1] = (prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        if cur.iter().min().copied().unwrap_or(0) > cap {
+            return cap + 1;
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// True when two OCR readings are probably the same player name.
+fn same_player(a: &str, b: &str) -> bool {
+    let (fa, fb) = (look_alike_fold(a), look_alike_fold(b));
+    if fa.is_empty() || fb.is_empty() {
+        return false;
+    }
+    if fa == fb {
+        return true;
+    }
+    let len = fa.chars().count().min(fb.chars().count());
+    let cap = if len >= 8 { 2 } else if len >= 4 { 1 } else { 0 };
+    edit_distance(&fa, &fb, cap) <= cap
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn misreads_from_roman_log_match() {
+        // Pairs read for the same players in one lobby (tracker.log 2026-12-06).
+        for (a, b) in [
+            ("Riemse", "Rlemse"),
+            ("ВИН", "BUH"),
+            ("хитрыистраус", "ХитрыйСтраус"),
+            ("Maxence21War", "Maxence21Wa"),
+            ("Schokobon", "Schokobon"),
+        ] {
+            assert!(same_player(a, b), "{a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn different_players_stay_apart() {
+        for (a, b) in [
+            ("micri", "Luxxn"),
+            ("HellKaiser", "Schokobon"),
+            ("DIFANTOS", "satanClaws"),
+            ("NORE", "меп"),
+            ("BananaKing", "spaux"),
+        ] {
+            assert!(!same_player(a, b), "{a} vs {b}");
+        }
+    }
+
+    fn row(name: &str, rating: Option<u32>) -> LobbyRow {
+        LobbyRow { name: name.into(), rating, region: rating.map(|_| "EU".into()), rank: rating.map(|_| 1) }
+    }
+
+    /// Every reading from one real lobby (Roman's tracker.log, 16:11-16:34).
+    #[test]
+    fn real_lobby_settles_on_eight() {
+        let reads = [
+            ("micri", None), ("ВИН", None), ("scnoRobpon", None), ("Maxence21War", None),
+            ("Riemse", None), ("Luxxn", None), ("HellKaiser", Some(8734)), ("хитрыистраус", None),
+            ("Schokobon", Some(8466)), ("Schokobon", Some(8466)), ("Rlemse", None),
+            ("Schokobon", Some(8466)), ("Rlemse", None), ("HellKaiser", Some(8734)),
+            ("ХитрыйСтраус", None), ("micri", None), ("BUH", None), ("Maxence21Wa", None),
+            ("Maxence21Wa", None), ("Luxxn", None),
+        ];
+        let mut rows = Vec::new();
+        for (n, r) in reads {
+            add_reading(&mut rows, &row(n, r));
+        }
+        let mut names: Vec<String> = rows.iter().map(|p| p.row().name).collect();
+        names.sort();
+        assert_eq!(rows.len(), 8, "{names:?}");
+        for must in ["HellKaiser", "Schokobon", "micri", "Luxxn"] {
+            assert!(names.iter().any(|n| n == must), "{must} missing from {names:?}");
+        }
+        assert!(!names.iter().any(|n| n == "scnoRobpon"), "{names:?}");
+    }
+
+    #[test]
+    fn most_read_spelling_wins() {
+        let mut p = Player::new(&row("Rlemse", None));
+        p.add(&row("Riemse", None));
+        p.add(&row("Riemse", None));
+        assert_eq!(p.row().name, "Riemse");
+    }
+
+    #[test]
+    fn rated_reading_wins() {
+        let mut p = Player::new(&row("HeIlKaiser", None));
+        assert!(p.matches(&row("HellKaiser", Some(8734))));
+        p.add(&row("HellKaiser", Some(8734)));
+        assert_eq!(p.row().rating, Some(8734));
     }
 }

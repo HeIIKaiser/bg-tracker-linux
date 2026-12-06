@@ -15,6 +15,29 @@ fn main() -> glib::ExitCode {
         let badge = MmrBadge::new();
         let lobby = MmrLobbyPanel::new();
         let game = WindowGeometry { x: 0, y: 0, width: 1920, height: 1080 };
+        *battlegrounds_tracker::services::mmr::GAME_GEOMETRY.lock().unwrap() = Some(game);
+
+        // Sample counters + session.
+        use battlegrounds_tracker::core::game_state::{BgPlayer, GameState};
+        use battlegrounds_tracker::core::game_tag::GameTag;
+        let mut st = GameState::new();
+        st.add_player(BgPlayer { entity_id: 2, player_number: 1, is_local: true, name: "HellKaiser#2265".into(), ..Default::default() });
+        let me = st.entities_mut().get_or_create(2);
+        for (t, v) in [("BACON_BLOODGEMBUFFATKVALUE", 2), ("BACON_BLOODGEMBUFFHEALTHVALUE", 3),
+                       ("TAVERN_SPELL_ATTACK_INCREASE", 1), ("TAVERN_SPELL_HEALTH_INCREASE", 1),
+                       ("BACON_PLAYER_EXTRA_GOLD_NEXT_TURN", 2), ("BACON_FODDERS_IN_REFRESH", 2),
+                       ("BACON_FREE_REFRESH_COUNT", 1), ("BATTLECRIES_TRIGGERED_THIS_GAME", 9),
+                       ("NUM_SPELLS_PLAYED_THIS_GAME", 14)] {
+            me.set_tag(GameTag::from_name(t), v);
+        }
+        battlegrounds_tracker::services::session::observe_state(&st);
+        use battlegrounds_tracker::services::session::{record_game_end, record_rating};
+        record_rating(8734, 412, "EU");
+        for p in [4, 2, 6] { record_game_end(Some(p)); }
+        record_rating(8790, 388, "EU");
+        let counters = battlegrounds_tracker::ui::panels::counters_panel::CountersPanel::new();
+        let session = battlegrounds_tracker::ui::panels::session_panel::SessionPanel::new();
+        std::mem::forget((counters, session));
         let rows = [
             ("Mathrais", Some(17120), 2),
             ("haoran9797", None, 0),
@@ -24,7 +47,7 @@ fn main() -> glib::ExitCode {
         ];
         for (i, (n, r, rank)) in rows.iter().enumerate() {
             let ev = MmrEvent::Show {
-                anchor_x: 262,
+                anchor_x: 900,
                 anchor_y: 212 + 92 * i as i32,
                 text: match r {
                     Some(v) => format!("{}  {} MMR · EU #{}", n, v, rank),

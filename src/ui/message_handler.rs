@@ -325,6 +325,8 @@ impl UiMessageHandler {
                 }
             }
             GameCommand::Ended => {
+                crate::services::mmr::GAME_END_GENERATION
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 info!("BG game ended - hiding overlay");
                 self.bg_active.set(false);
                 self.update_odds_gate();
@@ -379,8 +381,15 @@ impl UiMessageHandler {
                     }
                 }
             }
-            GameCommand::TurnChanged(_) | GameCommand::HeroSelectionStarted => {
-                // These are handled by GameViewModel::handle_message
+            GameCommand::HeroSelectionStarted => {
+                // Every game opens with hero selection: a reliable "new
+                // lobby" signal for the MMR list.
+                crate::services::mmr::GAME_GENERATION
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                info!("BG hero selection started");
+            }
+            GameCommand::TurnChanged(_) => {
+                // Handled by GameViewModel::handle_message
             }
             GameCommand::CombatStarted => {
                 if let Ok(mut vm) = self.odds_viewmodel.write() {

@@ -673,6 +673,11 @@ fn main() -> glib::ExitCode {
 
         battlegrounds_tracker::services::updater::start();
 
+        // Counters strip and session stats (they poll shared state).
+        let counters_panel = battlegrounds_tracker::ui::panels::counters_panel::CountersPanel::new();
+        let session_panel = battlegrounds_tracker::ui::panels::session_panel::SessionPanel::new();
+        std::mem::forget((counters_panel, session_panel));
+
         // MMR on hover: OCR the tooltip name, look it up on the 8000+ leaderboard.
         if std::env::var("BGT_MMR").map(|v| v != "0").unwrap_or(true) {
             let badge = battlegrounds_tracker::ui::panels::mmr_badge::MmrBadge::new();
@@ -1295,6 +1300,8 @@ fn process_and_dispatch(
 
     // Process event through controller
     let state_changes = controller.process_event(event, Some(&hero_name_resolver));
+    // Counters panel + own name for the session panel.
+    battlegrounds_tracker::services::session::observe_state(controller.state());
 
     // Dispatch each state change to the UI
     for change in state_changes {
@@ -1332,6 +1339,9 @@ fn process_and_dispatch(
                     "Game ended - placement: {:?}, hero: {:?}, duration: {:?}s",
                     placement, hero_card_id, duration_secs
                 );
+
+                battlegrounds_tracker::services::session::record_game_end(placement);
+                battlegrounds_tracker::services::session::clear_counters();
 
                 // Drop any simulation pending from the final combat.
                 sim_wiring.pending = None;

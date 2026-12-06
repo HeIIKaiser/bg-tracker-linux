@@ -12,7 +12,17 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
   desktop screenshot, so GNOME doesn't flash the screen.
 - **Lobby MMR box.** Everyone you've hovered this game, sorted by rating, with
   their leaderboard rank, on the right side of the game. Clears when a new
-  game starts.
+  game starts. Slightly different OCR readings of the same player (e.g.
+  "Riemse"/"Rlemse", Cyrillic/Latin look-alikes) are merged into one row.
+- **Counters strip.** Lingering buffs and economy along the top of the game,
+  non-zero only: Blood Gem, tavern spells, Elementals, Pirates, Volumizer,
+  gold next turn, free refreshes, fodders in the next refresh; plus "this game"
+  tallies (battlecries, deathrattles, spells cast, ...). Read from the local
+  player's tags in Power.log.
+- **Session panel.** Today's games (the day starts at 06:00), top-4 wins/losses,
+  firsts, average placement, and your rating at the start of the session vs
+  now, from the public leaderboard (8000+ only; refreshed every 5 minutes).
+  Saved in `~/bglnx-tracker/session.json`.
 - **Overlay on GNOME.** GNOME has no wlr-layer-shell, so the panels used to land as
   ordinary windows on whatever monitor GNOME chose. On GNOME the UI now runs under
   XWayland (like the game) and places its own override-redirect windows above the
@@ -38,6 +48,7 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
 | `BGT_TESSERACT` | bundled | Path to a different `tesseract` binary |
 | `BGT_QUIT_WITH_GAME` | on | `0` keeps the tracker running after Hearthstone closes |
 | `BGT_AUTO_UPDATE` | on | `0` turns off update checks |
+| `BGT_SESSION` | on | `0` hides the session panel |
 
 ## Releasing
 

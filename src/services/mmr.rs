@@ -64,6 +64,15 @@ const POLL: Duration = Duration::from_millis(60);
 /// lobby list can start over.
 pub static GAME_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Bumped by the UI when a game ends. The lobby list stays visible on the
+/// results screen and starts over with the next name read after that.
+pub static GAME_END_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Where the Hearthstone window is (absolute X11 coordinates), or `None`
+/// while the game isn't running. Updated every 2 s by the MMR service;
+/// panels use it to place themselves.
+pub static GAME_GEOMETRY: std::sync::Mutex<Option<WindowGeometry>> = std::sync::Mutex::new(None);
+
 /// One player read from a tooltip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LobbyRow {
@@ -694,6 +703,18 @@ fn regions_from_env() -> Vec<String> {
     }
 }
 
+/// Puts your own leaderboard rating into the session stats.
+fn record_own_rating(lb: &Leaderboard) {
+    let Some(me) = crate::services::session::own_name() else { return };
+    match lb.lookup(&me) {
+        Some(hit) if !hit.fuzzy => {
+            info!("MMR: own rating {} ({} #{})", hit.entry.rating, hit.entry.region, hit.entry.rank);
+            crate::services::session::record_rating(hit.entry.rating, hit.entry.rank, &hit.entry.region);
+        }
+        _ => debug!("MMR: {} not on the 8000+ leaderboard", me),
+    }
+}
+
 /// Starts the MMR service on its own thread.
 pub fn start(tx: async_channel::Sender<MmrEvent>) {
     std::thread::Builder::new()
@@ -728,6 +749,7 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
     let mut hover: Option<(usize, Instant, bool)> = None; // slot, since, done
     let mut names: HashMap<String, (String, Option<LookupResult>)> = HashMap::new();
     let mut seq: u64 = 0;
+    let mut last_own_name: Option<String> = None;
 
     loop {
         // Refresh the leaderboard when stale (retry failures every 2 min).
@@ -738,8 +760,19 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
                     info!("MMR: leaderboard loaded, {} players at 8000+", new.len());
                     lb = new;
                     names.clear();
+                    record_own_rating(&lb);
                 }
                 Err(e) => warn!("MMR: leaderboard download failed: {:#}", e),
+            }
+        }
+
+        // Your name arrives from the log after the leaderboard may have
+        // loaded; record your rating as soon as both are known.
+        let me = crate::services::session::own_name();
+        if me != last_own_name {
+            last_own_name = me;
+            if !lb.is_empty() {
+                record_own_rating(&lb);
             }
         }
 
@@ -751,6 +784,9 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
                 .ok()
                 .flatten()
                 .and_then(|w| detector.get_window_geometry(w).ok().map(|g| (w, g)));
+            if let Ok(mut gg) = GAME_GEOMETRY.lock() {
+                *gg = game.map(|(_, g)| g);
+            }
         }
 
         let Some((xid, g)) = game else {

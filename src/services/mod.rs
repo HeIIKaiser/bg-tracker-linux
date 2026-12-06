@@ -13,6 +13,7 @@ pub mod log_parser;
 pub mod log_watcher;
 pub mod opponent_board;
 pub mod sim_mapper;
+pub mod session;
 pub mod simulator;
 pub mod updater;
 pub mod window_detector;
