@@ -67,12 +67,8 @@ impl MmrBadge {
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
 
-        // Never steal clicks from the game.
-        window.connect_realize(|w| {
-            if let Some(surface) = w.surface() {
-                surface.set_input_region(&gtk4::cairo::Region::create());
-            }
-        });
+        // Clicks pass through to the game (except in layout mode).
+        crate::ui::layer::set_click_through(&window, true);
 
         Self { window, label }
     }

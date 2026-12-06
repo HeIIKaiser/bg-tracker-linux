@@ -31,6 +31,14 @@ Fork of [steffektif/battlegrounds-tracker-linux](https://codeberg.org/steffektif
   ordinary windows on whatever monitor GNOME chose. On GNOME the UI now runs under
   XWayland (like the game) and places its own override-redirect windows above the
   game. KDE, Sway and Hyprland keep using layer-shell.
+- **Previous board on portrait hover.** Hovering an opponent's portrait in the
+  game shows their last seen board (not only hovering them in the opponents panel).
+- **Move panels.** The ⇲ button on the control bar turns on layout mode: every
+  panel gets an outline and can be dragged; ↺ puts them back. Positions are
+  saved in `~/bglnx-tracker/layout.json` relative to the game window.
+- **Panel size.** On a 4K screen panels are drawn 2x automatically (they look as
+  designed for 1080p). The size button on the control bar cycles A (auto) / 1x /
+  2x and restarts the tracker to apply it.
 - **Generic x86-64 builds.** `scripts/build-appimage.sh` builds with
   `-C target-cpu=x86-64`, so the AppImage runs on any 64-bit CPU.
 - **Quits with the game.** 15 seconds after Hearthstone closes, the tracker exits

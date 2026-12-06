@@ -14,7 +14,11 @@ fn main() -> glib::ExitCode {
         let hold = app.hold();
         let badge = MmrBadge::new();
         let lobby = MmrLobbyPanel::new();
-        let game = WindowGeometry { x: 0, y: 0, width: 1920, height: 1080 };
+        let (gw, gh) = std::env::var("DEMO_GAME")
+            .ok()
+            .and_then(|v| v.split_once('x').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())))
+            .unwrap_or((1920u32, 1080u32));
+        let game = WindowGeometry { x: 0, y: 0, width: gw, height: gh };
         *battlegrounds_tracker::services::mmr::GAME_GEOMETRY.lock().unwrap() = Some(game);
 
         // Sample counters + session.
@@ -38,6 +42,14 @@ fn main() -> glib::ExitCode {
         let counters = battlegrounds_tracker::ui::panels::counters_panel::CountersPanel::new();
         let session = battlegrounds_tracker::ui::panels::session_panel::SessionPanel::new();
         std::mem::forget((counters, session));
+        if std::env::var("DEMO_MOVE").is_ok() {
+            battlegrounds_tracker::ui::user_layout::set_offset("battlegrounds-tracker-session", -300.0, 150.0);
+        }
+        if std::env::var("DEMO_EDIT").is_ok() {
+            glib::timeout_add_local_once(std::time::Duration::from_secs(2), || {
+                battlegrounds_tracker::ui::layer::set_edit_mode(true);
+            });
+        }
         let rows = [
             ("Mathrais", Some(17120), 2),
             ("haoran9797", None, 0),
@@ -47,8 +59,8 @@ fn main() -> glib::ExitCode {
         ];
         for (i, (n, r, rank)) in rows.iter().enumerate() {
             let ev = MmrEvent::Show {
-                anchor_x: 900,
-                anchor_y: 212 + 92 * i as i32,
+                anchor_x: (900 * gh / 1080) as i32,
+                anchor_y: ((212 + 92 * i as u32) * gh / 1080) as i32,
                 text: match r {
                     Some(v) => format!("{}  {} MMR · EU #{}", n, v, rank),
                     None => format!("{}  under 8,000", n),

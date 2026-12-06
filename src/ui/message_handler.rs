@@ -191,6 +191,22 @@ impl UiMessageHandler {
                     "Hearthstone window geometry: x={}, y={}, {}x{}",
                     geometry.x, geometry.y, geometry.width, geometry.height
                 );
+                // The panels place themselves against GTK's monitor geometry,
+                // which is in scaled units when the UI is drawn 2x (4K); give
+                // them the game window in the same units.
+                let scale = crate::ui::layer::ui_scale();
+                let scaled;
+                let geometry = if scale > 1 {
+                    let mut g = *geometry;
+                    g.x /= scale;
+                    g.y /= scale;
+                    g.width /= scale as u32;
+                    g.height /= scale as u32;
+                    scaled = g;
+                    &scaled
+                } else {
+                    geometry
+                };
 
                 // Always update geometry (even when hidden) so it's ready when we show
                 self.overlay.update_geometry(Some(*geometry));

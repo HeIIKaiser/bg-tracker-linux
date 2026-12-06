@@ -828,19 +828,21 @@ fn record_own_rating(lb: &Leaderboard) {
     }
 }
 
-/// Starts the MMR service on its own thread.
-pub fn start(tx: async_channel::Sender<MmrEvent>) {
+/// Starts the MMR service on its own thread. `hover_tx` gets the hovered
+/// portrait slot (0-based, top to bottom) as soon as it changes, or `None`
+/// when the cursor leaves the portraits.
+pub fn start(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Option<usize>>) {
     std::thread::Builder::new()
         .name("mmr".into())
         .spawn(move || {
-            if let Err(e) = run(tx) {
+            if let Err(e) = run(tx, hover_tx) {
                 warn!("MMR service stopped: {:#}", e);
             }
         })
         .ok();
 }
 
-fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
+fn run(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Option<usize>>) -> anyhow::Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let http = reqwest::Client::builder().user_agent("bglnx-tracker-mmr").build()?;
     let regions = regions_from_env();
@@ -908,6 +910,7 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
         let Some((xid, g)) = game else {
             if hover.take().is_some() {
                 let _ = tx.send_blocking(MmrEvent::Hide);
+                let _ = hover_tx.send_blocking(None);
             }
             std::thread::sleep(Duration::from_millis(500));
             continue;
@@ -960,12 +963,18 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
             .and_then(|c| c.reply().ok())
             .and_then(|p| lay.slot_at(p.root_x as i32 - g.x, p.root_y as i32 - g.y));
 
+        // Portraits mean nothing on the menu (same screen area).
+        let slot = slot.filter(|_| !MENU_VISIBLE.load(std::sync::atomic::Ordering::Relaxed));
         match (hover, slot) {
             (Some((k, _, _)), Some(s)) if k == s => {}
-            (_, Some(s)) => hover = Some((s, Instant::now(), false)),
+            (_, Some(s)) => {
+                hover = Some((s, Instant::now(), false));
+                let _ = hover_tx.send_blocking(Some(s));
+            }
             (Some(_), None) => {
                 hover = None;
                 let _ = tx.send_blocking(MmrEvent::Hide);
+                let _ = hover_tx.send_blocking(None);
             }
             (None, None) => {}
         }

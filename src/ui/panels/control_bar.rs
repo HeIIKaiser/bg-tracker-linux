@@ -133,6 +133,69 @@ impl ControlBarWindow {
         op_button.set_tooltip_text(Some("Opponents Panel"));
         container.append(&op_button);
 
+        // Layout mode: drag panels anywhere; positions are remembered.
+        let layout_button = Label::new(Some("⇲"));
+        layout_button.add_css_class("control-bar-button");
+        layout_button.set_tooltip_text(Some("Move panels (drag them, click again when done)"));
+        container.append(&layout_button);
+        let reset_button = Label::new(Some("↺"));
+        reset_button.add_css_class("control-bar-button");
+        reset_button.set_tooltip_text(Some("Put all panels back where they started"));
+        reset_button.set_visible(false);
+        container.append(&reset_button);
+        {
+            let click = gtk4::GestureClick::new();
+            let lb = layout_button.clone();
+            let rb = reset_button.clone();
+            click.connect_released(move |_, _, _, _| {
+                let on = !crate::ui::layer::edit_mode();
+                crate::ui::layer::set_edit_mode(on);
+                if on {
+                    lb.add_css_class("active");
+                } else {
+                    lb.remove_css_class("active");
+                }
+                rb.set_visible(on);
+            });
+            layout_button.add_controller(click);
+            let click = gtk4::GestureClick::new();
+            click.connect_released(|_, _, _, _| crate::ui::layer::reset_positions());
+            reset_button.add_controller(click);
+        }
+
+        // UI size: Auto (2x on 4K) / 1x / 2x. Applied by restarting.
+        let size_label = |c: Option<i32>| match c {
+            None => "A".to_string(),
+            Some(n) => format!("{n}x"),
+        };
+        let size_button = Label::new(Some(&size_label(crate::ui::user_layout::ui_scale_choice())));
+        size_button.add_css_class("control-bar-button");
+        size_button.set_tooltip_text(Some("Panel size: A = automatic (2x on 4K), 1x, 2x. Restarts the tracker."));
+        container.append(&size_button);
+        {
+            let click = gtk4::GestureClick::new();
+            let sb = size_button.clone();
+            click.connect_released(move |_, _, _, _| {
+                let next = match crate::ui::user_layout::ui_scale_choice() {
+                    None => Some(1),
+                    Some(1) => Some(2),
+                    _ => None,
+                };
+                crate::ui::user_layout::set_ui_scale_choice(next);
+                sb.set_text(&size_label(next));
+                if crate::services::updater::spawn_restart() {
+                    tracing::info!("Restarting to apply panel size {:?}", next);
+                    if let Some(app) = gtk4::gio::Application::default() {
+                        use gtk4::prelude::ApplicationExt;
+                        app.quit();
+                    }
+                } else {
+                    sb.set_tooltip_text(Some("Panel size changes apply the next time the tracker starts."));
+                }
+            });
+            size_button.add_controller(click);
+        }
+
         window.set_child(Some(&container));
 
         // Apply CSS

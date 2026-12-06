@@ -84,11 +84,9 @@ impl MmrLobbyPanel {
             &css,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
-        window.connect_realize(|w| {
-            if let Some(surface) = w.surface() {
-                surface.set_input_region(&gtk4::cairo::Region::create());
-            }
-        });
+
+        // Clicks pass through to the game (except in layout mode).
+        crate::ui::layer::set_click_through(&window, true);
 
         let panel = Rc::new(Self {
             window,

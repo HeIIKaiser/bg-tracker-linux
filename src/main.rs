@@ -706,12 +706,16 @@ fn main() -> glib::ExitCode {
         let session_panel = battlegrounds_tracker::ui::panels::session_panel::SessionPanel::new();
         std::mem::forget((counters_panel, session_panel));
 
+        // Which in-game portrait the cursor is on (from the MMR service);
+        // drives the previous-board popup further down.
+        let (portrait_hover_tx, portrait_hover_rx) = async_channel::unbounded::<Option<usize>>();
+
         // MMR on hover: OCR the tooltip name, look it up on the 8000+ leaderboard.
         if std::env::var("BGT_MMR").map(|v| v != "0").unwrap_or(true) {
             let badge = battlegrounds_tracker::ui::panels::mmr_badge::MmrBadge::new();
             let lobby = battlegrounds_tracker::ui::panels::mmr_lobby::MmrLobbyPanel::new();
             let (mmr_tx, mmr_rx) = async_channel::unbounded();
-            battlegrounds_tracker::services::mmr::start(mmr_tx);
+            battlegrounds_tracker::services::mmr::start(mmr_tx, portrait_hover_tx.clone());
             glib::spawn_future_local(async move {
                 while let Ok(ev) = mmr_rx.recv().await {
                     badge.handle(&ev);
@@ -807,6 +811,30 @@ fn main() -> glib::ExitCode {
                 }
                 None => {
                     popup_clone.hide();
+                }
+            });
+        }
+
+        // Hovering an opponent's portrait in the game shows their last board
+        // (like HDT/Firestone), not only hovering them in the opponents panel.
+        {
+            let popup = Rc::clone(&opponent_popup);
+            let boards = Arc::clone(&opponent_boards);
+            let list = Rc::clone(&opponent_list);
+            glib::spawn_future_local(async move {
+                while let Ok(slot) = portrait_hover_rx.recv().await {
+                    let opp = slot.and_then(|k| list.opponent_at_place(k as i32 + 1));
+                    match opp {
+                        Some(opp) => {
+                            let snapshot = boards.current_snapshot(opp.player_number);
+                            let hero = snapshot.as_ref().map(|s| {
+                                let history = boards.history(&s.game_id, opp.player_number);
+                                resolve_hero_display(s, &history)
+                            });
+                            popup.show(&opp.display_name, snapshot.as_ref(), hero.as_ref(), 0, 0);
+                        }
+                        None => popup.hide(),
+                    }
                 }
             });
         }

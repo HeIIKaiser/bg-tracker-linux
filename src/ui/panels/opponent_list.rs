@@ -209,6 +209,17 @@ impl OpponentListWindow {
     /// Called when opponent data changes (leaderboard updates, eliminations,
     /// etc.). Snapshot availability comes from `has_snapshot` computed by the
     /// caller from the log-derived board memory.
+    /// The opponent currently at a leaderboard place (1-8), if any. The
+    /// in-game portrait column is ordered by place, so portrait N is
+    /// place N (your own portrait has no entry here).
+    pub fn opponent_at_place(&self, place: i32) -> Option<OpponentInfo> {
+        self.opponents
+            .borrow()
+            .values()
+            .find(|o| o.leaderboard_place == place)
+            .cloned()
+    }
+
     pub fn update_opponents(&self, opponents: Vec<OpponentInfo>) {
         info!("Updating opponent list with {} opponents", opponents.len());
 

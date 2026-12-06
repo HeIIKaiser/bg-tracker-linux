@@ -75,6 +75,15 @@ pub unsafe fn select_gdk_backend() {
     if use_x11 && std::env::var_os("DISPLAY").is_some() {
         // SAFETY: caller guarantees no other threads are running yet.
         unsafe { std::env::set_var("GDK_BACKEND", "x11") };
+        // Panel size: GTK draws everything 2x on 4K so it looks as designed
+        // for 1080p. User choice from layout.json, else automatic.
+        if std::env::var_os("GDK_SCALE").is_none() {
+            let scale = crate::ui::user_layout::ui_scale_choice().unwrap_or_else(auto_ui_scale);
+            if scale > 1 {
+                // SAFETY: caller guarantees no other threads are running yet.
+                unsafe { std::env::set_var("GDK_SCALE", scale.to_string()) };
+            }
+        }
         // GPU rendering of see-through X11 windows comes out black on some
         // setups (seen on GNOME + NVIDIA); the panels are small, so draw
         // them in software, which keeps transparency working.
@@ -82,6 +91,28 @@ pub unsafe fn select_gdk_backend() {
             unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
         }
     }
+}
+
+/// 2 when the X screen is at least 2160 px tall (a 4K monitor), else 1.
+fn auto_ui_scale() -> i32 {
+    use x11rb::connection::Connection;
+    match x11rb::connect(None) {
+        Ok((c, screen)) => {
+            let h = c.setup().roots.get(screen).map(|r| r.height_in_pixels).unwrap_or(0);
+            if h >= 2000 { 2 } else { 1 }
+        }
+        Err(_) => 1,
+    }
+}
+
+/// GTK's UI scale for this run (1 or 2).
+pub fn ui_scale() -> i32 {
+    gdk::Display::default()
+        .and_then(|d| d.monitors().item(0))
+        .and_then(|m| m.downcast::<gdk::Monitor>().ok())
+        .map(|m| m.scale_factor())
+        .unwrap_or(1)
+        .max(1)
 }
 
 #[derive(Default)]
@@ -92,6 +123,189 @@ struct X11State {
     monitor: Option<gdk::Monitor>,
     /// Last geometry sent to the X server.
     last: Option<(i32, i32)>,
+    /// Panel name (layer namespace), the key for its saved position.
+    name: Option<String>,
+    /// Clicks pass through to the game (outside layout mode).
+    click_through: bool,
+}
+
+// --- Layout mode: drag panels anywhere, positions remembered --------------
+
+thread_local! {
+    /// Every overlay window placed by this module.
+    static WINDOWS: RefCell<Vec<glib::WeakRef<gtk4::Window>>> = const { RefCell::new(Vec::new()) };
+    static EDIT_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether layout mode (dragging panels) is on.
+pub fn edit_mode() -> bool {
+    EDIT_MODE.with(std::cell::Cell::get)
+}
+
+fn apply_input(window: &gtk4::Window) {
+    let Some(surface) = window.surface() else { return };
+    let through = !edit_mode() && state_of(window).is_some_and(|s| s.borrow().click_through);
+    if through {
+        surface.set_input_region(&gtk4::cairo::Region::create());
+    } else {
+        let all = gtk4::cairo::RectangleInt::new(0, 0, 100_000, 100_000);
+        surface.set_input_region(&gtk4::cairo::Region::create_rectangle(&all));
+    }
+}
+
+/// Makes a panel let clicks through to the game (or not). Use this
+/// instead of setting the input region directly, so layout mode can make
+/// it draggable and restore it afterwards.
+pub fn set_click_through(window: &impl IsA<gtk4::Window>, through: bool) {
+    let w: &gtk4::Window = window.upcast_ref();
+    if let Some(st) = state_of(w) {
+        st.borrow_mut().click_through = through;
+        apply_input(w);
+        let w2 = w.clone();
+        w.connect_realize(move |_| apply_input(&w2));
+    } else if through {
+        // Layer-shell: plain click-through.
+        w.connect_realize(|w| {
+            if let Some(surface) = w.surface() {
+                surface.set_input_region(&gtk4::cairo::Region::create());
+            }
+        });
+    }
+}
+
+/// Turns layout mode on or off. While on, every panel takes the mouse (so
+/// nothing reaches the game), shows an outline and can be dragged; turning
+/// it off saves the positions.
+pub fn set_edit_mode(on: bool) {
+    thread_local! {
+        static CSS: std::cell::OnceCell<()> = const { std::cell::OnceCell::new() };
+    }
+    CSS.with(|c| {
+        c.get_or_init(|| {
+            if let Some(display) = gdk::Display::default() {
+                let css = gtk4::CssProvider::new();
+                css.load_from_string(
+                    "window.bgt-edit-mode { outline: 3px dashed #e0b44c; outline-offset: -3px; } \
+                     window.bgt-edit-mode * { cursor: move; }",
+                );
+                gtk4::style_context_add_provider_for_display(
+                    &display,
+                    &css,
+                    gtk4::STYLE_PROVIDER_PRIORITY_USER,
+                );
+            }
+        });
+    });
+    EDIT_MODE.with(|e| e.set(on));
+    WINDOWS.with(|ws| {
+        ws.borrow_mut().retain(|w| w.upgrade().is_some());
+        for w in ws.borrow().iter().filter_map(glib::WeakRef::upgrade) {
+            if on {
+                w.add_css_class("bgt-edit-mode");
+            } else {
+                w.remove_css_class("bgt-edit-mode");
+            }
+            apply_input(&w);
+        }
+    });
+    if !on {
+        crate::ui::user_layout::save();
+    }
+    tracing::info!("Layout mode {}", if on { "on" } else { "off" });
+}
+
+/// Puts every moved panel back where it started.
+pub fn reset_positions() {
+    crate::ui::user_layout::reset_offsets();
+    WINDOWS.with(|ws| {
+        for w in ws.borrow().iter().filter_map(glib::WeakRef::upgrade) {
+            reposition(&w, true);
+        }
+    });
+}
+
+/// 1080p-units → logical pixels for the current game window.
+fn layout_unit(scale: i32) -> f64 {
+    crate::services::mmr::GAME_GEOMETRY
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .map(|g| g.height as f64 / scale.max(1) as f64 / 1080.0)
+        .unwrap_or(1.0)
+}
+
+fn pointer_root() -> Option<(i32, i32)> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::ConnectionExt;
+    let mut out = None;
+    with_x11(|c| {
+        if let Some(screen) = c.setup().roots.first()
+            && let Ok(cookie) = c.query_pointer(screen.root)
+            && let Ok(r) = cookie.reply()
+        {
+            out = Some((r.root_x as i32, r.root_y as i32));
+        }
+    });
+    out
+}
+
+fn install_drag(window: &gtk4::Window) {
+    let drag = gtk4::GestureDrag::new();
+    drag.set_button(1);
+    drag.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    // (pointer start in root pixels, offset at start in 1080p units)
+    let start: Rc<RefCell<Option<((i32, i32), (f64, f64))>>> = Rc::new(RefCell::new(None));
+    let claimed = Rc::new(std::cell::Cell::new(false));
+    let claimed0 = claimed.clone();
+    let w = window.downgrade();
+    let st0 = start.clone();
+    drag.connect_drag_begin(move |g, _, _| {
+        let Some(w) = w.upgrade() else { return };
+        if !edit_mode() {
+            g.set_state(gtk4::EventSequenceState::Denied);
+            return;
+        }
+        // Not claimed yet: a click without movement still reaches buttons
+        // (e.g. the layout toggle itself).
+        claimed0.set(false);
+        let name = state_of(&w).and_then(|s| s.borrow().name.clone());
+        if let (Some(name), Some(p)) = (name, pointer_root()) {
+            *st0.borrow_mut() = Some((p, crate::ui::user_layout::offset(&name)));
+        }
+    });
+    let w = window.downgrade();
+    let st1 = start.clone();
+    drag.connect_drag_update(move |g, ox, oy| {
+        let (Some(w), Some((p0, off0))) = (w.upgrade(), *st1.borrow()) else { return };
+        if !claimed.get() {
+            if ox.abs() < 4.0 && oy.abs() < 4.0 {
+                return;
+            }
+            claimed.set(true);
+            g.set_state(gtk4::EventSequenceState::Claimed);
+        }
+        let Some(name) = state_of(&w).and_then(|s| s.borrow().name.clone()) else { return };
+        let Some(p) = pointer_root() else { return };
+        let scale = WidgetExt::display(&w)
+            .monitors()
+            .item(0)
+            .and_then(|m| m.downcast::<gdk::Monitor>().ok())
+            .map(|m| m.scale_factor())
+            .unwrap_or(1)
+            .max(1);
+        let unit = layout_unit(scale) * scale as f64;
+        let dx = off0.0 + (p.0 - p0.0) as f64 / unit;
+        let dy = off0.1 + (p.1 - p0.1) as f64 / unit;
+        crate::ui::user_layout::set_offset(&name, dx, dy);
+        reposition(&w, true);
+    });
+    let st2 = start;
+    drag.connect_drag_end(move |_, _, _| {
+        if st2.borrow_mut().take().is_some() {
+            crate::ui::user_layout::save();
+        }
+    });
+    window.add_controller(drag);
 }
 
 fn edge_index(edge: Edge) -> usize {
@@ -207,6 +421,15 @@ fn desired_position(window: &gtk4::Window, st: &X11State) -> Option<(i32, i32)> 
     } else {
         g.y() + (g.height() - h) / 2
     };
+    // Where the user dragged this panel to (layout mode).
+    let (ox, oy) = st
+        .name
+        .as_deref()
+        .map(crate::ui::user_layout::offset)
+        .unwrap_or((0.0, 0.0));
+    let unit = layout_unit(scale);
+    let x = x + (ox * unit).round() as i32;
+    let y = y + (oy * unit).round() as i32;
     Some((x * scale, y * scale))
 }
 
@@ -233,6 +456,11 @@ fn install_x11(window: &gtk4::Window) {
     let st = Rc::new(RefCell::new(X11State::default()));
     // SAFETY: STATE_KEY is only used with Rc<RefCell<X11State>>.
     unsafe { window.set_data(STATE_KEY, st) };
+    WINDOWS.with(|ws| ws.borrow_mut().push(window.downgrade()));
+    install_drag(window);
+    if edit_mode() {
+        window.add_css_class("bgt-edit-mode");
+    }
 
     window.set_decorated(false);
 
@@ -341,8 +569,14 @@ impl<W: IsA<gtk4::Window>> OverlayLayer for W {
     }
 
     fn set_namespace(&self, name_space: &str) {
-        if backend() == Backend::LayerShell {
-            LayerShell::set_namespace(self, name_space);
+        match backend() {
+            Backend::LayerShell => LayerShell::set_namespace(self, name_space),
+            Backend::X11 => {
+                if let Some(st) = state_of(self.upcast_ref()) {
+                    st.borrow_mut().name = Some(name_space.to_string());
+                    reposition(self.upcast_ref(), false);
+                }
+            }
         }
     }
 }

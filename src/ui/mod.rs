@@ -12,6 +12,7 @@ pub mod app;
 pub mod composition_viewmodel;
 pub mod hero_picking_viewmodel;
 pub mod layer;
+pub mod user_layout;
 pub mod message_handler;
 pub mod odds_viewmodel;
 pub mod overlay;
