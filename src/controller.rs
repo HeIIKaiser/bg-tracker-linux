@@ -204,6 +204,17 @@ impl GameController {
         self.mid_combat_reruns = enabled;
     }
 
+    /// The local player's BattleTag ("name#1234"), from the `PlayerName=`
+    /// lines; the player's own name field holds placeholders/hero names.
+    #[must_use]
+    pub fn local_battle_tag(&self) -> Option<&str> {
+        let me = self.state.local_player()?.player_number;
+        self.battle_tags
+            .iter()
+            .find(|(_, id)| **id == me)
+            .map(|(name, _)| name.as_str())
+    }
+
     /// Returns an immutable reference to the game state.
     #[must_use]
     pub fn state(&self) -> &GameState {

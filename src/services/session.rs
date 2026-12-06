@@ -174,21 +174,25 @@ pub fn observe_state(state: &GameState) {
         COUNTERS_REV.fetch_add(1, Ordering::Relaxed);
     }
     if let Some(me) = state.local_player() {
-        // Only a real BattleTag ("HellKaiser#2265"): the player's name field
-        // also holds placeholders ("Player 2") and, later, the hero's name.
-        if let Some((name, tag)) = me.name.split_once('#')
-            && name.trim().chars().count() >= 2
-            && !tag.is_empty()
-            && tag.chars().all(|c| c.is_ascii_digit())
-            && let Ok(mut n) = OWN_NAME.lock()
-            && n.as_deref() != Some(name.trim())
-        {
-            info!("Session: local player is {}", name.trim());
-            *n = Some(name.trim().to_string());
-        }
         if me.leaderboard_place > 0 {
             LAST_PLACE.store(me.leaderboard_place, Ordering::Relaxed);
         }
+    }
+}
+
+/// Records your BattleTag ("HellKaiser#2265") as your name for the
+/// leaderboard lookup. Ignores anything that isn't a BattleTag.
+pub fn observe_battle_tag(tag: Option<&str>) {
+    let Some((name, num)) = tag.and_then(|t| t.split_once('#')) else { return };
+    let name = name.trim();
+    if name.chars().count() < 2 || num.is_empty() || !num.chars().all(|c| c.is_ascii_digit()) {
+        return;
+    }
+    if let Ok(mut n) = OWN_NAME.lock()
+        && n.as_deref() != Some(name)
+    {
+        info!("Session: local player is {}", name);
+        *n = Some(name.to_string());
     }
 }
 

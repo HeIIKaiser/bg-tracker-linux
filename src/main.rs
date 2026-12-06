@@ -1349,6 +1349,7 @@ fn process_and_dispatch(
     let state_changes = controller.process_event(event, Some(&hero_name_resolver));
     // Counters panel + own name for the session panel.
     battlegrounds_tracker::services::session::observe_state(controller.state());
+    battlegrounds_tracker::services::session::observe_battle_tag(controller.local_battle_tag());
 
     // Dispatch each state change to the UI
     for change in state_changes {
