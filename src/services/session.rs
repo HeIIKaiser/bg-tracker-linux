@@ -147,6 +147,19 @@ static COUNTERS: Mutex<Vec<Counter>> = Mutex::new(Vec::new());
 /// Bumped whenever [`COUNTERS`] changes, so the UI only redraws on change.
 pub static COUNTERS_REV: AtomicU64 = AtomicU64::new(0);
 
+/// Your latest leaderboard place in the current game (1-8, 0 = unknown).
+static LAST_PLACE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Records a game whose end the log didn't show (closed out because the
+/// menu appeared), using the last place seen during it.
+pub fn record_missed_game_end() {
+    let p = LAST_PLACE.swap(0, Ordering::Relaxed);
+    if p > 0 {
+        info!("Session: game end missed by the log; using last seen place {}", p);
+        record_game_end(Some(p));
+    }
+}
+
 /// Your BattleTag name without the #number, from the log.
 static OWN_NAME: Mutex<Option<String>> = Mutex::new(None);
 
@@ -161,13 +174,20 @@ pub fn observe_state(state: &GameState) {
         COUNTERS_REV.fetch_add(1, Ordering::Relaxed);
     }
     if let Some(me) = state.local_player() {
-        let name = me.name.split('#').next().unwrap_or("").trim();
-        if name.chars().count() >= 2
+        // Only a real BattleTag ("HellKaiser#2265"): the player's name field
+        // also holds placeholders ("Player 2") and, later, the hero's name.
+        if let Some((name, tag)) = me.name.split_once('#')
+            && name.trim().chars().count() >= 2
+            && !tag.is_empty()
+            && tag.chars().all(|c| c.is_ascii_digit())
             && let Ok(mut n) = OWN_NAME.lock()
-            && n.as_deref() != Some(name)
+            && n.as_deref() != Some(name.trim())
         {
-            info!("Session: local player is {}", name);
-            *n = Some(name.to_string());
+            info!("Session: local player is {}", name.trim());
+            *n = Some(name.trim().to_string());
+        }
+        if me.leaderboard_place > 0 {
+            LAST_PLACE.store(me.leaderboard_place, Ordering::Relaxed);
         }
     }
 }
@@ -307,6 +327,7 @@ fn with_session<R>(f: impl FnOnce(&mut Session) -> R) -> Option<R> {
 
 /// Records a finished game's placement (1-8).
 pub fn record_game_end(placement: Option<i32>) {
+    LAST_PLACE.store(0, Ordering::Relaxed);
     let Some(p) = placement.filter(|p| (1..=8).contains(p)) else { return };
     with_session(|s| s.placements.push(p as u8));
     info!("Session: recorded placement {}", p);

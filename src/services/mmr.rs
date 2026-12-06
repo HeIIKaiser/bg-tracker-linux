@@ -409,8 +409,15 @@ fn find_rating_label(area: &Gray, window_h: u32) -> Option<(usize, usize, f64)> 
     (score >= RATING_MIN_SCORE).then_some((x, y, score))
 }
 
+/// What OCR made of the rating box at the last menu check (for the log).
+static LAST_RATING_OCR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 /// Reads the digits of a rating box image.
 fn read_rating_digits(bin: &Path, num: &Gray) -> Option<u32> {
+    if let Some(d) = debug_dir() {
+        let _ = num.write_pgm(&d.join("menu-rating.pgm"));
+    }
+    let mut seen = Vec::new();
     let tmp = std::env::temp_dir().join(format!("bgt-mmr-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).ok()?;
     let p = tmp.join("rating.pgm");
@@ -422,7 +429,12 @@ fn read_rating_digits(bin: &Path, num: &Gray) -> Option<u32> {
             .args(["--psm", "7", "-l", "eng", "-c", "tessedit_char_whitelist=0123456789"])
             .output()
             .ok()?;
-        let digits: String = String::from_utf8_lossy(&out.stdout).chars().filter(char::is_ascii_digit).collect();
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        seen.push(format!("{thr}:{raw:?}"));
+        if let Ok(mut l) = LAST_RATING_OCR.lock() {
+            *l = seen.join(" ");
+        }
+        let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
         if (1..=5).contains(&digits.len())
             && let Ok(v) = digits.parse::<u32>()
             && v <= 30_000
@@ -454,7 +466,11 @@ fn read_menu_rating(conn: &impl Connection, xid: u32, g: &WindowGeometry) -> Res
 fn rating_from_area(area: &Gray, lay: &Layout, window_h: u32) -> Result<Option<u32>, ()> {
     let g_height = window_h;
     let label_area = area.crop(0, 0, area.w, ((lay.y(36.0 + 2.0 * RATING_SEARCH)) as usize).min(area.h));
-    let (lx, ly, _) = find_rating_label(&label_area, g_height).ok_or(())?;
+    let (lx, ly, score) = find_rating_label(&label_area, g_height).ok_or(())?;
+    debug!("MMR: rating label at ({lx},{ly}) score {score:.2}");
+    if let Some(d) = debug_dir() {
+        let _ = area.write_pgm(&d.join("menu-area.pgm"));
+    }
     let nx = (lx as i32 + lay.y(RATING_NUM_DX)).max(0) as usize;
     let ny = (ly as i32 + lay.y(RATING_NUM_DY)).max(0) as usize;
     let num = area.crop(nx, ny, nx + lay.y(RATING_NUM_W) as usize, ny + lay.y(RATING_NUM_H) as usize);
@@ -909,6 +925,9 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
             }
             match reading {
                 Ok(Some(v)) => {
+                    if menu_pending != Some(v) {
+                        info!("MMR: menu rating reads {}", v);
+                    }
                     // The rating counts up after a game; take it once two
                     // readings 3 s apart agree.
                     if menu_pending == Some(v) && menu_accepted != Some(v) {
@@ -917,7 +936,15 @@ fn run(tx: async_channel::Sender<MmrEvent>) -> anyhow::Result<()> {
                     }
                     menu_pending = Some(v);
                 }
-                Ok(None) => menu_pending = None,
+                Ok(None) => {
+                    if menu_pending.is_some() || menu_accepted.is_none() {
+                        info!(
+                            "MMR: menu rating unreadable (OCR {})",
+                            LAST_RATING_OCR.lock().map(|l| l.clone()).unwrap_or_default()
+                        );
+                    }
+                    menu_pending = None;
+                }
                 Err(()) => {
                     menu_pending = None;
                     // Back in a game: the next menu visit may show a new rating.

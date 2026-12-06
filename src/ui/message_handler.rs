@@ -314,6 +314,7 @@ impl UiMessageHandler {
         crate::services::session::clear_counters();
         if self.bg_active.get() {
             info!("Battlegrounds menu on screen while a game was active - treating it as ended");
+            crate::services::session::record_missed_game_end();
             self.handle_game(&GameCommand::Ended);
         }
     }
