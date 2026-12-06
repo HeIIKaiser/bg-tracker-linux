@@ -555,7 +555,20 @@ impl<M: Memory> Mono<M> {
         if mgr == 0 {
             return Ok(Vec::new());
         }
-        let tiles = self.ref_list(self.obj_ptr(mgr, "m_playerTiles")?)?;
+        // Current clients group the tiles by team (Duos); older ones keep
+        // a flat list.
+        let tiles = match self.obj_ptr(mgr, "m_playerTiles") {
+            Ok(list) => self.ref_list(list)?,
+            Err(_) => {
+                let mut all = Vec::new();
+                for team in self.ref_list(self.obj_ptr(mgr, "m_teams")?)? {
+                    if team != 0 {
+                        all.extend(self.ref_list(self.obj_ptr(team, "m_playerLeaderboardCards")?)?);
+                    }
+                }
+                all
+            }
+        };
         let mut out = Vec::new();
         for tile in tiles {
             if tile == 0 {
