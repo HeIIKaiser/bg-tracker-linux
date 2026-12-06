@@ -458,6 +458,19 @@ fn main() -> glib::ExitCode {
     // SAFETY: first statement of main, single-threaded.
     unsafe { battlegrounds_tracker::ui::layer::select_gdk_backend() };
 
+    // One tracker at a time. A restart waits for the old copy to let go;
+    // starting it again while it runs just exits.
+    let _instance_lock = match single_instance_lock() {
+        Some(l) => l,
+        None => {
+            eprintln!("BG Tracker is already running.");
+            let _ = std::process::Command::new("notify-send")
+                .args(["BG Tracker", "Already running."])
+                .spawn();
+            return glib::ExitCode::SUCCESS;
+        }
+    };
+
     // Initialize logging to both stdout and file
     // Use ~/bglnx-tracker/logs/ so the log path is predictable regardless of CWD (e.g. AppImage)
     let home = std::env::var("HOME").unwrap_or_else(|_| "/home".into());
@@ -999,10 +1012,36 @@ fn main() -> glib::ExitCode {
     });
 
     // Run the GTK4 main loop
-    app.run()
+    let code = app.run();
+    // Exit right away: waiting for background threads to wind down could
+    // leave a copy running without a window.
+    std::process::exit(if code == glib::ExitCode::SUCCESS { 0 } else { 1 });
 }
 
 /// Load CSS stylesheet for panel styling.
+/// Holds `~/bglnx-tracker/tracker.lock` while this copy runs; None when
+/// another copy still holds it after a few seconds.
+fn single_instance_lock() -> Option<File> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let dir = PathBuf::from(home).join("bglnx-tracker");
+    let _ = std::fs::create_dir_all(&dir);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("tracker.lock"))
+        .ok()?;
+    for _ in 0..40 {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(250)),
+            // Locking unsupported here: don't block the tracker over it.
+            Err(_) => return Some(file),
+        }
+    }
+    None
+}
+
 fn load_panel_css() {
     use battlegrounds_tracker::ui::panels::opponent_board_popup::OpponentBoardPopup;
     use battlegrounds_tracker::ui::panels::opponent_list::opponent_list_css;
