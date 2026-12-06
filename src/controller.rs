@@ -1934,6 +1934,42 @@ mod tests {
         assert_eq!(player.unwrap().name, "A.F.Kay");
     }
 
+    /// The game end exactly as Power.log writes it for the local player:
+    /// `TAG_CHANGE Entity=HellKaiser#2265 tag=PLAYSTATE value=LOST`, parsed
+    /// from text and routed through the BattleTag registry.
+    #[test]
+    fn test_real_log_playstate_lost_by_battletag_ends_game() {
+        use crate::services::log_parser::LogParser;
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::Recruit);
+        controller.state_mut().set_bg_turn(11);
+        controller.state_mut().add_player(BgPlayer {
+            entity_id: 2,
+            player_number: 4,
+            hero_entity_id: Some(100),
+            hero_card_id: Some("TB_BaconShop_HERO_45".to_string()),
+            is_local: true,
+            name: "Boss Denathrius".to_string(),
+            leaderboard_place: 7,
+            ..Default::default()
+        });
+        controller.state_mut().set_local_player_id(2);
+
+        let mut parser = LogParser::new();
+        let mut changes = Vec::new();
+        for line in [
+            "D 18:16:00.0000000 GameState.DebugPrintGame() - PlayerID=4, PlayerName=HellKaiser#2265",
+            "D 18:16:02.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=HellKaiser#2265 tag=PLAYSTATE value=LOST ",
+        ] {
+            if let Some(ev) = parser.parse_line(line) {
+                changes.extend(controller.process_event::<fn(&str) -> Option<String>>(ev, None));
+            }
+        }
+        assert_eq!(controller.local_battle_tag(), Some("HellKaiser#2265"));
+        assert_eq!(controller.state().phase(), BgPhase::GameOver);
+        assert!(changes.iter().any(|c| matches!(c, StateChange::GameEnded { placement: Some(7), .. })));
+    }
+
     #[test]
     fn test_playstate_lost_ends_game() {
         let mut controller = GameController::new(false);

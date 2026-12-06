@@ -602,6 +602,17 @@ impl LogParser {
             "MAIN_NEXT" => 12,
             "FINAL_WRAPUP" => 13,
             "FINAL_GAMEOVER" => 14,
+            // PlayState values: Power.log writes the end of a game as
+            // `tag=PLAYSTATE value=LOST` (or WON/CONCEDED); without these
+            // the game end parsed as 0 and was silently dropped.
+            "PLAYING" => 1,
+            "WINNING" => 2,
+            "LOSING" => 3,
+            "WON" => 4,
+            "LOST" => 5,
+            "TIED" => 6,
+            "DISCONNECTED" => 7,
+            "CONCEDED" => 8,
             // Boolean values
             "True" | "true" | "TRUE" => 1,
             "False" | "false" | "FALSE" => 0,
@@ -1298,6 +1309,26 @@ mod acc1_tests {
                 assert!(tags.contains(&(GameTag::ScriptDataNum1, 4)));
             }
             other => panic!("Expected Show from CHANGE_ENTITY, got {other:?}"),
+        }
+    }
+
+    /// Game end as Power.log really writes it: text PLAYSTATE values on
+    /// the BattleTag-named player entity.
+    #[test]
+    fn test_playstate_text_values_parse() {
+        for (word, want) in [("PLAYING", 1), ("WON", 4), ("LOST", 5), ("TIED", 6), ("CONCEDED", 8)] {
+            let mut parser = LogParser::new();
+            let line = format!(
+                "D 18:16:02.1234567 GameState.DebugPrintPower() - TAG_CHANGE Entity=HellKaiser#2265 tag=PLAYSTATE value={word} "
+            );
+            match parser.parse_line(&line).expect("named PLAYSTATE change") {
+                LogEvent::Entity(EntityEvent::TagChangeNamed { name, tag, value }) => {
+                    assert_eq!(name, "HellKaiser#2265");
+                    assert_eq!(tag, GameTag::PlayState);
+                    assert_eq!(value, want, "{word}");
+                }
+                other => panic!("unexpected event for {word}: {other:?}"),
+            }
         }
     }
 
