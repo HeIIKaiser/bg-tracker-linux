@@ -49,7 +49,12 @@ fn main() -> glib::ExitCode {
         let panel = battlegrounds_tracker::ui::panels::minion_tiers::MinionTiersPanel::new(vm);
         let view = std::env::var("DEMO_VIEW").unwrap_or_default();
         let p = panel.clone();
-        glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || p.demo_open(&view));
+        glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+            p.demo_open(&view);
+            if std::env::var("DEMO_EDIT").is_ok() {
+                battlegrounds_tracker::ui::layer::set_edit_mode(true);
+            }
+        });
         std::mem::forget((panel, hold));
     });
     app.run_with_args::<&str>(&[])

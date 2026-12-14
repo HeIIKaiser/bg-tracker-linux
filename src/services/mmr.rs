@@ -910,6 +910,8 @@ fn run(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Opti
     let mut menu_accepted: Option<u32> = None;
 
     let mut last_mem_key = (u64::MAX, usize::MAX);
+    let mut lb_duo = Leaderboard::default();
+    let mut last_duo_fetch_try: Option<Instant> = None;
     loop {
         // Refresh the leaderboard when stale (retry failures every 2 min).
         if lb.is_stale() && last_fetch_try.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
@@ -922,6 +924,23 @@ fn run(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Opti
                     record_own_rating(&lb);
                 }
                 Err(e) => warn!("MMR: leaderboard download failed: {:#}", e),
+            }
+        }
+
+        // Duos has its own leaderboard: load it once a Duos game shows up.
+        let duos = crate::services::minion_pool::live().duos;
+        if duos
+            && lb_duo.is_stale()
+            && last_duo_fetch_try.is_none_or(|t| t.elapsed() > Duration::from_secs(120))
+        {
+            last_duo_fetch_try = Some(Instant::now());
+            match rt.block_on(Leaderboard::fetch_board(&http, &regions, crate::services::leaderboard::DUOS)) {
+                Ok(new) => {
+                    info!("MMR: Duos leaderboard loaded, {} players", new.len());
+                    lb_duo = new;
+                    last_mem_key = (u64::MAX, usize::MAX);
+                }
+                Err(e) => warn!("MMR: Duos leaderboard download failed: {:#}", e),
             }
         }
 
@@ -938,10 +957,14 @@ fn run(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Opti
         // Names straight from the game's memory: rate everyone at once.
         let mem = crate::services::hs_memory::view();
         let mem_names = mem.ok && !mem.names.is_empty();
-        let mem_key = (crate::services::hs_memory::VIEW_REV.load(std::sync::atomic::Ordering::Relaxed), lb.len());
+        let board = if duos { &lb_duo } else { &lb };
+        let mem_key = (
+            crate::services::hs_memory::VIEW_REV.load(std::sync::atomic::Ordering::Relaxed),
+            board.len() + if duos { 1_000_000 } else { 0 },
+        );
         if mem_key != last_mem_key {
             last_mem_key = mem_key;
-            let rated = if mem_names { rate_players(&lb, &mem.names, &mem.places) } else { Vec::new() };
+            let rated = if mem_names { rate_players(board, &mem.names, &mem.places) } else { Vec::new() };
             if let Ok(mut r) = PLAYER_RATINGS.lock() {
                 if *r != rated {
                     if !rated.is_empty() {

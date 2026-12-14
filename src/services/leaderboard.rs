@@ -22,6 +22,10 @@ const API_URL: &str = "https://hearthstone.blizzard.com/en-us/api/community/lead
 pub const ALL_REGIONS: [&str; 3] = ["EU", "US", "AP"];
 
 /// How long a downloaded leaderboard stays fresh.
+/// Blizzard's leaderboard ids.
+pub const SOLO: &str = "battlegrounds";
+pub const DUOS: &str = "battlegroundsduo";
+
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// Safety cap on pages per region (25 rows per page).
@@ -169,11 +173,16 @@ impl Leaderboard {
     /// Downloads all requested regions. Regions that fail are skipped with
     /// a warning; errors only when nothing could be loaded.
     pub async fn fetch(client: &reqwest::Client, regions: &[String]) -> anyhow::Result<Self> {
+        Self::fetch_board(client, regions, SOLO).await
+    }
+
+    /// Downloads one leaderboard (`SOLO` or `DUOS`).
+    pub async fn fetch_board(client: &reqwest::Client, regions: &[String], board: &str) -> anyhow::Result<Self> {
         let mut all = Vec::new();
         for region in regions {
-            match fetch_region(client, region).await {
+            match fetch_region(client, region, board).await {
                 Ok(rows) => {
-                    info!("Leaderboard {}: {} players at 8000+", region, rows.len());
+                    info!("Leaderboard {} {}: {} players", board, region, rows.len());
                     all.extend(rows);
                 }
                 Err(e) => warn!("Leaderboard {} fetch failed: {:#}", region, e),
@@ -186,7 +195,7 @@ impl Leaderboard {
     }
 }
 
-async fn fetch_region(client: &reqwest::Client, region: &str) -> anyhow::Result<Vec<LeaderboardEntry>> {
+async fn fetch_region(client: &reqwest::Client, region: &str, board: &str) -> anyhow::Result<Vec<LeaderboardEntry>> {
     let mut out = Vec::new();
     let mut page = 1;
     let mut total_pages = 1;
@@ -195,7 +204,7 @@ async fn fetch_region(client: &reqwest::Client, region: &str) -> anyhow::Result<
             .get(API_URL)
             .query(&[
                 ("region", region),
-                ("leaderboardId", "battlegrounds"),
+                ("leaderboardId", board),
                 ("page", &page.to_string()),
             ])
             .timeout(Duration::from_secs(15))

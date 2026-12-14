@@ -33,6 +33,8 @@ pub struct MmrLobbyPanel {
     rows: Rc<RefCell<Vec<Player>>>,
     generation: Rc<Cell<u64>>,
     end_generation: Rc<Cell<u64>>,
+    /// PLAYER_RATINGS revision last shown (Duos list).
+    memory_rev: Cell<u64>,
 }
 
 impl MmrLobbyPanel {
@@ -95,6 +97,7 @@ impl MmrLobbyPanel {
             rows: Rc::new(RefCell::new(Vec::new())),
             generation: Rc::new(Cell::new(GAME_GENERATION.load(Ordering::Relaxed))),
             end_generation: Rc::new(Cell::new(GAME_END_GENERATION.load(Ordering::Relaxed))),
+            memory_rev: Cell::new(u64::MAX),
         });
 
         // Clear as soon as a new game starts, even before the next hover.
@@ -113,12 +116,15 @@ impl MmrLobbyPanel {
         if crate::services::mmr::MENU_VISIBLE.load(Ordering::Relaxed) {
             self.window.set_visible(false);
         }
-        // Ratings sit next to the portraits when the game's memory is
-        // readable; this box is only the fallback.
-        if crate::services::mmr::PLAYER_RATINGS.lock().is_ok_and(|r| !r.is_empty())
-            || crate::ui::user_layout::ratings_hidden()
-        {
+        // Ratings sit on the portraits when the game's memory is readable;
+        // this box is the fallback, and the list for Duos (whose leaderboard
+        // layout the portrait tags don't know yet).
+        let duos = crate::services::minion_pool::live().duos;
+        let have_memory = crate::services::mmr::PLAYER_RATINGS.lock().is_ok_and(|r| !r.is_empty());
+        if crate::ui::user_layout::ratings_hidden() || (have_memory && !duos) {
             self.window.set_visible(false);
+        } else if have_memory && duos && !crate::services::mmr::MENU_VISIBLE.load(Ordering::Relaxed) {
+            self.show_memory_ratings();
         }
         let now = GAME_GENERATION.load(Ordering::Relaxed);
         if now != self.generation.get() {
@@ -127,6 +133,32 @@ impl MmrLobbyPanel {
             self.rows.borrow_mut().clear();
             self.window.set_visible(false);
         }
+    }
+
+    /// Duos: list everyone from the game's memory.
+    fn show_memory_ratings(&self) {
+        let rev = crate::services::mmr::PLAYER_RATINGS_REV.load(Ordering::Relaxed);
+        if self.memory_rev.get() == rev && self.window.is_visible() {
+            return;
+        }
+        self.memory_rev.set(rev);
+        let ratings = crate::services::mmr::PLAYER_RATINGS.lock().map(|r| r.clone()).unwrap_or_default();
+        {
+            let mut rows = self.rows.borrow_mut();
+            rows.clear();
+            for r in ratings.iter().filter(|r| !r.name.is_empty()) {
+                add_reading(
+                    &mut rows,
+                    &LobbyRow { name: r.name.clone(), rating: r.rating, region: r.region.clone(), rank: r.rank },
+                );
+            }
+        }
+        let Some(game) = crate::services::mmr::GAME_GEOMETRY.lock().ok().and_then(|g| *g) else { return };
+        self.rebuild();
+        self.place(&game);
+        self.window.set_visible(false);
+        self.window.set_default_size(1, 1);
+        self.window.set_visible(true);
     }
 
     /// Applies an event from the MMR service.

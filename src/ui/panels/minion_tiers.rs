@@ -69,6 +69,8 @@ pub struct MinionTiersPanel {
     header_key: RefCell<String>,
     popup: CardPopup,
     last_why: RefCell<String>,
+    /// The sample card is up for layout mode.
+    layout_preview: Cell<bool>,
 }
 
 /// Full card (normal and golden) next to the panel while a row is hovered.
@@ -238,6 +240,7 @@ impl MinionTiersPanel {
             header_key: RefCell::new(String::new()),
             popup: CardPopup::new(),
             last_why: RefCell::new(String::new()),
+            layout_preview: Cell::new(false),
         });
         let weak = Rc::downgrade(&panel);
         glib::timeout_add_local(Duration::from_millis(300), move || match weak.upgrade() {
@@ -280,9 +283,11 @@ impl MinionTiersPanel {
                 self.window.set_visible(false);
                 self.popup.hide();
             }
+            self.layout_preview.set(false);
             self.placed_for.set(None);
             return;
         };
+        self.sync_layout_preview();
         let comps_loaded = self.comps.read().map(|c| c.is_loaded()).unwrap_or(false);
         let rev = LIVE_REV.load(Ordering::Relaxed);
         let key = Some((game.x, game.y, game.width, game.height));
@@ -431,7 +436,9 @@ impl MinionTiersPanel {
     }
 
     fn build_list(self: &Rc<Self>, live: &Live) {
-        self.popup.hide();
+        if !self.layout_preview.get() {
+            self.popup.hide();
+        }
         self.fill_list(live);
         // Overlay windows open at their minimum size, so the list's
         // height has to be its minimum too.
@@ -458,8 +465,9 @@ impl MinionTiersPanel {
         let minions = || {
             pool.cards
                 .iter()
-                .filter(|c| !c.is_spell && c.tier <= max_tier && c.in_lobby(lobby))
+                .filter(|c| !c.is_spell && c.tier <= max_tier && c.in_lobby(lobby) && c.in_mode(live.duos))
         };
+        let spells = || pool.cards.iter().filter(|c| c.is_spell && c.tier <= max_tier && c.in_mode(live.duos));
 
         match view {
             View::Tier(t) => {
@@ -479,8 +487,8 @@ impl MinionTiersPanel {
                 self.group("All tribes", Some(Tribe::All), &all, live);
                 let neutral: Vec<&PoolCard> = minions().filter(|c| c.tier == t && c.is_neutral()).collect();
                 self.group("Neutral", None, &neutral, live);
-                let spells: Vec<&PoolCard> = pool.cards.iter().filter(|c| c.is_spell && c.tier == t).collect();
-                self.group("Tavern spells", None, &spells, live);
+                let tier_spells: Vec<&PoolCard> = spells().filter(|c| c.tier == t).collect();
+                self.group("Tavern spells", None, &tier_spells, live);
             }
             View::Tribe(tribe) => {
                 for t in 1..=max_tier {
@@ -492,13 +500,17 @@ impl MinionTiersPanel {
             }
             View::Keyword(k) => {
                 for t in 1..=max_tier {
-                    let cards: Vec<&PoolCard> = minions().filter(|c| c.tier == t && c.keywords.contains(&k)).collect();
+                    // Economy also covers tavern spells (Tavern Coin, ...).
+                    let cards: Vec<&PoolCard> = minions()
+                        .chain(spells().filter(|_| k == Keyword::Economy))
+                        .filter(|c| c.tier == t && c.keywords.contains(&k))
+                        .collect();
                     self.group(&format!("Tier {t}"), None, &cards, live);
                 }
             }
             View::Spells => {
                 for t in 1..=max_tier {
-                    let cards: Vec<&PoolCard> = pool.cards.iter().filter(|c| c.is_spell && c.tier == t).collect();
+                    let cards: Vec<&PoolCard> = spells().filter(|c| c.tier == t).collect();
                     self.group(&format!("Tier {t}"), None, &cards, live);
                 }
             }
@@ -720,7 +732,9 @@ impl MinionTiersPanel {
         let weak = Rc::downgrade(self);
         motion.connect_leave(move |_| {
             if let Some(p) = weak.upgrade() {
-                p.popup.hide_soon();
+                if !p.layout_preview.get() {
+                    p.popup.hide_soon();
+                }
             }
         });
         row.add_controller(motion);
@@ -730,6 +744,33 @@ impl MinionTiersPanel {
         if crate::ui::layer::edit_mode() {
             return;
         }
+        let row_y = row
+            .compute_point(&self.window, &gtk4::graphene::Point::new(0.0, 0.0))
+            .map(|p| p.y() as f64)
+            .unwrap_or(0.0);
+        self.show_card_at(row_y, id, golden);
+    }
+
+    /// Layout mode: show a sample card so the card preview can be moved
+    /// and resized like the other panels; put it away afterwards.
+    fn sync_layout_preview(&self) {
+        // Wait until the list has its size (the preview goes beside it).
+        let editing = crate::ui::layer::edit_mode() && self.window.is_visible() && self.window.width() > 1;
+        if editing == self.layout_preview.get() {
+            return;
+        }
+        self.layout_preview.set(editing);
+        if !editing {
+            self.popup.hide();
+            return;
+        }
+        let sample = minion_pool::pool().and_then(|p| p.cards.iter().find(|c| !c.is_spell && c.golden_id.is_some()));
+        if let Some(c) = sample {
+            self.show_card_at(0.0, &c.card_id, c.golden_id.as_deref());
+        }
+    }
+
+    fn show_card_at(&self, row_y: f64, id: &str, golden: Option<&str>) {
         let pop = &self.popup;
         pop.generation.set(pop.generation.get() + 1);
         if *pop.current.borrow() != id {
@@ -760,10 +801,6 @@ impl MinionTiersPanel {
             // No room on the left: go right of the panel.
             right = (panel_right - pop_w - 6.0).max(0.0);
         }
-        let row_y = row
-            .compute_point(&self.window, &gtk4::graphene::Point::new(0.0, 0.0))
-            .map(|p| p.y() as f64)
-            .unwrap_or(0.0);
         let y = (base_y + oy + row_y * k - pop_h / 3.0).clamp(0.0, (1080.0 - pop_h).max(0.0));
         game_anchor::place(&pop.window, &game, GameAnchor::TopRight { right, y });
         if !pop.window.is_visible() {

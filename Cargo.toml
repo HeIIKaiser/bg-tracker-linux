@@ -1,6 +1,6 @@
 [package]
 name = "battlegrounds-tracker"
-version = "0.8.7"
+version = "0.9.0"
 edition = "2024"
 description = "A native Linux Battlegrounds tracker for Hearthstone"
 license = "MIT"

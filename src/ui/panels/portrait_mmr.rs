@@ -111,7 +111,10 @@ impl PortraitMmr {
         let game = GAME_GEOMETRY.lock().ok().and_then(|g| *g);
         let live = minion_pool::live();
         let ratings: Vec<PlayerRating> = PLAYER_RATINGS.lock().map(|r| r.clone()).unwrap_or_default();
+        // Duos lays the leaderboard out in teams; the Lobby MMR box lists
+        // everyone there instead.
         let show = live.in_game
+            && !live.duos
             && !MENU_VISIBLE.load(Ordering::Relaxed)
             && !ratings.is_empty()
             && !crate::ui::user_layout::ratings_hidden()

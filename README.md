@@ -38,7 +38,9 @@ or Firestone.
 **Minion list** (ML), like HDT's and Firestone's
 - Buttons for tavern tiers, the lobby's five tribes and keywords (Battlecry,
   Deathrattle, End of Turn, Rally, Start of Combat, Avenge, Divine Shield, Taunt,
-  Reborn, Magnetic, Blood Gems, spell synergy), tavern spells and comp guides.
+  Reborn, Magnetic, Blood Gems, spell synergy, and **Eco**: cards that make you
+  richer, like gold, cheaper or free refreshes, extra cards or bodies, sell value),
+  tavern spells and comp guides.
 - A tier shows its minions grouped by tribe (spells at the bottom); a tribe or
   keyword shows its minions grouped by tier. Only the lobby's tribes are listed.
 - Minions Bob is offering right now are highlighted.
@@ -60,6 +62,13 @@ or Firestone.
 - **Combat odds** against your next opponent. *(from the original project, needs Node.js)*
 - **Hero stats** during hero selection (HG). *(from the original project, uses HSReplay)*
 - **Turn counter.** *(from the original project)*
+
+**Duos** (early support)
+- Detected automatically. The minion list includes Duos-only cards (and leaves them
+  out in solo), and ratings come from the Duos leaderboard, listed in the Lobby MMR
+  box (the portrait tags don't know the Duos leaderboard layout yet).
+- Combat odds are off in Duos for now (the simulator input doesn't include
+  teammates' boards yet).
 
 **Quality of life**
 - Movable and resizable panels, remembered per panel.
@@ -196,6 +205,9 @@ Click **⇲**. Every panel gets a dashed outline and takes the mouse:
 - **drag** a panel to move it;
 - **scroll the mouse wheel** over a panel to make it bigger or smaller (50%–250%);
 - click **↺** to reset everything.
+
+The card preview of the minion list shows a sample card in layout mode, so it can be
+moved and resized too.
 
 Click **⇲** again to finish. Positions and sizes are saved per panel and kept relative
 to the game window, so they survive restarts and resolution changes. Outside layout

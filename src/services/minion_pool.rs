@@ -156,10 +156,11 @@ pub enum Keyword {
     Magnetic,
     BloodGem,
     SpellSynergy,
+    Economy,
 }
 
 impl Keyword {
-    pub const ALL: [Keyword; 12] = [
+    pub const ALL: [Keyword; 13] = [
         Keyword::Battlecry,
         Keyword::Deathrattle,
         Keyword::EndOfTurn,
@@ -172,6 +173,7 @@ impl Keyword {
         Keyword::Magnetic,
         Keyword::BloodGem,
         Keyword::SpellSynergy,
+        Keyword::Economy,
     ];
 
     pub fn name(self) -> &'static str {
@@ -188,6 +190,7 @@ impl Keyword {
             Keyword::Magnetic => "Magnetic",
             Keyword::BloodGem => "Blood Gems",
             Keyword::SpellSynergy => "Spell synergy",
+            Keyword::Economy => "Economy (gold, refreshes, extra cards)",
         }
     }
 
@@ -205,6 +208,7 @@ impl Keyword {
             Keyword::Magnetic => "M",
             Keyword::BloodGem => "BG",
             Keyword::SpellSynergy => "SpS",
+            Keyword::Economy => "Eco",
         }
     }
 
@@ -225,8 +229,53 @@ impl Keyword {
             Keyword::Magnetic => has("MAGNETIC") || has("MODULAR") || refs("MAGNETIC"),
             Keyword::BloodGem => refs("BACON_BLOOD_GEM_TOOLTIP") || lower.contains("blood gem"),
             Keyword::SpellSynergy => lower.contains("spell"),
+            Keyword::Economy => is_economy(&lower),
         }
     }
+}
+
+/// Cards that make you richer rather than stronger: gold, cheaper or free
+/// refreshes, extra bodies or cards for your gold, sell value, stealing
+/// from the tavern.
+fn is_economy(t: &str) -> bool {
+    const PHRASES: [&str; 19] = [
+        "gain 1 gold",
+        "gain 2 gold",
+        "gain 3 gold",
+        "gold next turn",
+        "maximum gold",
+        "sells for",
+        "free refresh",
+        "instead of gold",
+        "costs health to buy",
+        "less.",
+        "when you sell this, get",
+        "when you sell this, discover",
+        "when you sell this, gain",
+        "steal the",
+        "fodder",
+        "battlecry: summon",
+        "get a different minion",
+        "get a random tier",
+        "get a random minion",
+    ];
+    if PHRASES.iter().any(|p| t.contains(p)) {
+        return true;
+    }
+    // "Discover a minion / Tavern spell / Demon ..." and "get a random Beast"
+    // (an extra card), but not "get a Blood Gem" (that's a buff).
+    let extra_card = |verb: &str| {
+        t.match_indices(verb).any(|(i, _)| {
+            // "After you Discover a card, ..." is a trigger, not a card.
+            if t[..i].ends_with("you ") {
+                return false;
+            }
+            let rest = &t[i + verb.len()..];
+            let rest = rest.trim_start_matches("a ").trim_start_matches("2 ").trim_start_matches("random ");
+            !rest.starts_with("blood gem") && !rest.starts_with("tier 7")
+        })
+    };
+    extra_card("discover ") || extra_card("get a random ") || extra_card("get 2 random ")
 }
 
 /// A minion or tavern spell in the pool.
@@ -244,6 +293,8 @@ pub struct PoolCard {
     /// Plain card text.
     pub text: String,
     pub is_spell: bool,
+    /// Only offered in Duos.
+    pub duos_only: bool,
     /// The golden version's card id.
     pub golden_id: Option<String>,
 }
@@ -254,6 +305,11 @@ impl PoolCard {
     }
 
     /// In a lobby with these tribes (`None` = not known yet: everything).
+    /// Offered in this mode (Duos-only cards only in Duos).
+    pub fn in_mode(&self, duos: bool) -> bool {
+        duos || !self.duos_only
+    }
+
     pub fn in_lobby(&self, tribes: Option<&[Tribe]>) -> bool {
         let Some(t) = tribes else { return true };
         self.is_spell
@@ -301,7 +357,7 @@ impl Pool {
     pub fn build(db: &CardDatabase) -> Pool {
         let mut cards = Vec::new();
         for c in db.iter() {
-            if !(c.is_bg_pool_minion || c.is_bg_pool_spell) || c.bg_duos_exclusive {
+            if !(c.is_bg_pool_minion || c.is_bg_pool_spell) {
                 continue;
             }
             let Some(tier) = c.tech_level.filter(|t| (1..=7).contains(t)) else { continue };
@@ -311,7 +367,7 @@ impl Pool {
             tribes.sort();
             tribes.dedup();
             let keywords = if is_spell {
-                Vec::new()
+                if Keyword::Economy.matches(c, &text) { vec![Keyword::Economy] } else { Vec::new() }
             } else {
                 Keyword::ALL.iter().copied().filter(|k| k.matches(c, &text)).collect()
             };
@@ -326,6 +382,7 @@ impl Pool {
                 health: c.health.unwrap_or(0),
                 text,
                 is_spell,
+                duos_only: c.bg_duos_exclusive,
                 golden_id: golden_id(db, c),
             });
         }
@@ -365,6 +422,7 @@ impl Pool {
                     health: c.health.unwrap_or(0),
                     text: plain_text(c.text.as_deref().unwrap_or("")),
                     is_spell: false,
+                    duos_only: false,
                     golden_id: golden_id(db, c),
                 },
             );
@@ -436,6 +494,8 @@ pub struct Live {
     pub max_tier: i32,
     /// `tribes` came from the game's memory.
     pub tribes_exact: bool,
+    /// This is a Duos game.
+    pub duos: bool,
     /// (player id, leaderboard place 1-8) for everyone in the game.
     pub places: Vec<(i32, i32)>,
 }
@@ -563,7 +623,11 @@ pub fn observe_state(state: &GameState) {
         .find(|e| e.card_id().is_some_and(|c| c.starts_with("TB_BaconShopBob")))
         .and_then(|e| e.controller());
     let mut shop = HashSet::new();
+    let mut duos = false;
     for e in state.entities().iter() {
+        if !duos && tag_by_name(e, "BACON_DUO_TEAMMATE_PLAYER_ID").is_some_and(|v| v > 0) {
+            duos = true;
+        }
         let Some(id) = e.card_id() else { continue };
         let theirs = match (bob_pid, my_pid) {
             (Some(b), _) => e.controller() == Some(b),
@@ -615,6 +679,7 @@ pub fn observe_state(state: &GameState) {
         tier: me.map(|p| p.tavern_tier).unwrap_or(1),
         max_tier,
         tribes_exact: t.memory_tribes.is_some(),
+        duos,
         places: {
             let mut p: Vec<(i32, i32)> = state
                 .players()
@@ -631,7 +696,8 @@ pub fn observe_state(state: &GameState) {
         || live.shop != t.live.shop
         || live.tier != t.live.tier
         || live.max_tier != t.live.max_tier
-        || live.places != t.live.places;
+        || live.places != t.live.places
+        || live.duos != t.live.duos;
     if changed {
         if live.tribes != t.live.tribes {
             tracing::info!("Lobby tribes so far: {:?}", live.tribes);
@@ -704,6 +770,27 @@ mod tests {
         assert!(live.known_tribes().is_none());
         assert_eq!(live.shop.iter().copied().collect::<Vec<_>>(), vec![shop_dbf]);
         assert!(live.in_game);
+    }
+
+    #[test]
+    fn economy_cards() {
+        let Some(db) = db() else { return };
+        let pool = Pool::build(&db);
+        let eco: Vec<&str> = pool
+            .cards
+            .iter()
+            .filter(|c| c.keywords.contains(&Keyword::Economy))
+            .map(|c| c.name.as_str())
+            .collect();
+        eprintln!("{} economy cards: {:?}", eco.len(), eco);
+        for n in ["Alleycat", "Zoatroid", "Decoy Conjurer", "Chef's Choice", "Tavern Coin", "Accord-o-Tron"] {
+            if pool.cards.iter().any(|c| c.name == n) {
+                assert!(eco.contains(&n), "{n} should be Economy");
+            }
+        }
+        for n in ["Roadboar", "Manasaber", "Hog Watcher"] {
+            assert!(!eco.contains(&n), "{n} isn't Economy");
+        }
     }
 
     #[test]
