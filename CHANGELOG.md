@@ -23,7 +23,6 @@ The tracker updates itself; these are the changes in each version.
   is offered or in your hand.
 - **Counters move as one block**; any counter can get its **own place** instead
   (settings → Counters), then it's moved and resized on its own.
-
 - **Tavern tier and main tribe next to every portrait**, like hsbg.cards: a tier
   shield, and the tribe the player's board leans on with how many of it (a pirate
   icon and "5"). The game shows this on hover; now it's always there. Needs memory
@@ -38,7 +37,8 @@ The tracker updates itself; these are the changes in each version.
   settings or in layout mode (⇲), where all counters show and a click switches one.
 - **Gold spent** counters: this turn (Lovesick Balladist's buff) and this game
   (Thorim, the 45-gold Timewarp hero).
-- `--memory-probe` also prints each portrait's tier and tribe counts.
+- `--memory-probe` also prints each portrait's tier, tribe counts and triples;
+  `--memory-find` lists the game's classes by name (to find the menu's recent games).
 
 ## v0.9.0 (2026-12-14)
 

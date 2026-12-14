@@ -6,6 +6,29 @@ comp guides, lingering-buff counters, session MMR tracking and combat odds.
 
 ![Minion list with the card on hover](docs/images/minion-list.png)
 
+## What's new in v0.10.0
+
+A new look, closer to hsbg.cards, with the old one kept as an option everywhere.
+All changes are in the [patch notes](CHANGELOG.md).
+
+- **Settings window** (⚙ on the control bar): every overlay and every counter can be
+  switched on and off, looks picked, panels reset.
+- **Tavern tier and main tribe next to every portrait**, and the lobby's tribes in a
+  row at the top-left.
+- **Last-board hover redone**, with a **tier timeline** (the turn each opponent
+  reached each tier), their triples and main tribe.
+- **Odds box** at the top: win / tie / loss, damage and lethal chances; click to fold.
+- **Session recap** with your last games; **hover one for its final warband**. Your
+  last game's warband also shows for Timewarped Thief / Master Thief.
+- **Counters** as tiles or pills, each on, off for this game, or off for good; any of
+  them can have its own place. New: **gold spent this turn / this game**.
+
+| | |
+| --- | --- |
+| ![Settings window](docs/images/settings.png) | ![Tiers and tribes next to the portraits](docs/images/tribes-tiers.png) |
+| ![Last-board hover, classic and new](docs/images/last-board-looks.png) | ![Odds box, open and folded](docs/images/odds-box.png) |
+| ![Session recap and last game's warband](docs/images/recap-warbands.png) | ![Counters: tiles, pills, pills with names](docs/images/counters.png) |
+
 ## Why this exists
 
 Linux players don't have a good native Battlegrounds tracker. HDT and Firestone are
