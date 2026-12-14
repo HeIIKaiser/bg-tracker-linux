@@ -80,6 +80,13 @@ jobs:
           bash scripts/build-appimage.sh
           mv Battlegrounds_Tracker-x86_64.AppImage BG_Tracker_MMR-x86_64.AppImage
 
+      - name: Patch notes for this version
+        if: steps.ver.outputs.release == 'true'
+        run: |
+          awk -v v="## v${{ steps.ver.outputs.version }}" 'index($0, v) == 1 { f = 1; next } /^## v/ { if (f) exit } f' CHANGELOG.md > release_notes.md
+          [ -s release_notes.md ] || echo "See CHANGELOG.md." > release_notes.md
+          cat release_notes.md
+
       - name: Publish release (creates the tag)
         if: steps.ver.outputs.release == 'true'
         uses: softprops/action-gh-release@v2
@@ -88,4 +95,5 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: v${{ steps.ver.outputs.version }}
           files: BG_Tracker_MMR-x86_64.AppImage
+          body_path: release_notes.md
           generate_release_notes: true

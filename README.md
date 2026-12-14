@@ -76,6 +76,9 @@ or Firestone.
 - Updates itself from this repo's releases (never mid-game).
 - Quits 15 seconds after Hearthstone closes.
 
+What changed in each version: [CHANGELOG.md](CHANGELOG.md) (also on each
+[release](https://github.com/HeIIKaiser/bg-tracker-linux/releases)).
+
 ## Requirements
 
 - Linux, 64-bit (x86-64).
@@ -302,7 +305,8 @@ cargo test -- --skip test_default_log_path --test-threads=1
 ./scripts/build-appimage.sh
 ```
 
-Releases: bump `version` in `Cargo.toml` and push to `main`; the workflow in
+Releases: add the patch notes under `## v<version>` in `CHANGELOG.md`, bump `version`
+in `Cargo.toml` and push to `main`; the workflow in
 `.github/workflows/release.yml` builds the AppImage and publishes `v<version>`.
 More notes for developers are in [FORK.md](FORK.md) and [docs/](docs/).
 

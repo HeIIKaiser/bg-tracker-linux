@@ -1,0 +1,101 @@
+# Patch notes
+
+The tracker updates itself; these are the changes in each version.
+
+## v0.9.0 (2026-12-14)
+
+- **Eco keyword** in the minion list: cards that make you richer rather than stronger
+  (gold, cheaper or free refreshes, extra cards or bodies, sell value, stealing from
+  the tavern), tavern spells included. Will be tweaked; tell us if a card is missing
+  or shouldn't be there.
+- **Card preview can be moved and resized**: in layout mode (⇲) a sample card shows
+  next to the minion list, so it can be dragged and resized with the mouse wheel.
+- **Duos, first part**:
+  - Duos games are detected automatically.
+  - The minion list shows Duos-only cards in Duos and leaves them out in solo.
+  - Ratings come from the Duos leaderboard and are listed in the Lobby MMR box.
+  - Combat odds are switched off in Duos for now instead of showing wrong numbers.
+
+## v0.8.7 (2026-12-06)
+
+- Credits for everything the tracker builds on or bundles, in the README and in
+  `THIRD_PARTY_NOTICES.md`; the AppImage now carries the license notices.
+
+## v0.8.6
+
+- Restarting the tracker mid-game no longer loses your name or the counters
+  (spell damage, gold next turn, ...) until they next change.
+
+## v0.8.5
+
+- Name and rating tags show on every portrait on current game clients (the
+  leaderboard is now read the way Firestone does).
+
+## v0.8.4
+
+- Name and rating tags over the top of each leaderboard portrait, like Firestone.
+
+## v0.8.3
+
+- Only one tracker can run at a time; copies no longer pile up after restarts.
+
+## v0.8.2
+
+- Every portrait gets a label (rating, under 8,000, or name unknown).
+- **MMR** button on the control bar turns ratings off and on.
+
+## v0.8.1
+
+- **Resize single panels**: mouse wheel over a panel in layout mode (⇲).
+- README for users, MIT license.
+
+## v0.8.0
+
+- Player names, the hovered portrait, the current screen and your rating after
+  each game are read from the game's memory: all ratings show at once, with no
+  hovering or screen reading.
+- **CG** opens the comp guides in the minion list's Comps view, with tier, tribe,
+  difficulty and art.
+
+## v0.7.2
+
+- The last seen board is drawn like the game's board: art, stats, tier, golden
+  frame, taunt, divine shield, reborn, venom, windfury.
+- The size button applies after restarts; restarting no longer crashes.
+
+## v0.7.1
+
+- The minion list and the hero/comp guides take turns instead of overlapping.
+
+## v0.7.0
+
+- The lobby's tribes are read from the game's memory (`--memory-probe` checks it).
+
+## v0.6.1
+
+- Hovering a minion in the list shows the full card and its golden version.
+
+## v0.6.0
+
+- **Minion list** (ML): tavern tiers grouped by tribe, tribes and keywords grouped by
+  tier, tavern spells, comp guides with their minions, Bob's current shop highlighted.
+
+## v0.5.0
+
+- Last seen board when hovering an opponent's portrait.
+- Panels can be moved (layout mode, ⇲) and remember their place.
+- 2x size on 4K screens, with a size button (A / 1x / 2x).
+
+## v0.4.x
+
+- **Counters**: Blood Gem, tavern spell, Elemental, Pirate and Volumizer buffs, gold
+  next turn, free refreshes, fodders in the next refresh, "this game" tallies.
+- **Session panel**: today's games, top-4s, average placement, rating at the start
+  vs now, last game's change (read from the Battlegrounds menu).
+- Game ends, placements and your own name detected reliably; faster self-updates.
+
+## v0.3.0 (2026-12-05)
+
+- Opponents' MMR on portrait hover (name read from the tooltip, rating from
+  Blizzard's leaderboard) and the Lobby MMR box.
+- Works on GNOME; quits when Hearthstone closes; updates itself from GitHub releases.
