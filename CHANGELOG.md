@@ -4,18 +4,28 @@ The tracker updates itself; these are the changes in each version.
 
 ## v0.10.0
 
+- **Settings window** (⚙ on the control bar, replaces A/1x/2x), laid out like the
+  hsbg.cards toolkit: General, Portraits & lobby, Counters, Opponents' last boards,
+  Minion list, Session & odds, App & updates. Every overlay can be switched off,
+  every counter set to On / This game / Off, and changes apply right away.
+- **New look for the last-board hover**: dark and gold like the rest, the player's
+  name and rating, HP, how old the board is, a **tier timeline** (the turn they
+  reached each tier), their triples and main tribe. The old look stays as an option.
+- **Pill counters** (option): round pills with just the picture and number, names
+  optional.
+
 - **Tavern tier and main tribe next to every portrait**, like hsbg.cards: a tier
   shield, and the tribe the player's board leans on with how many of it (a pirate
   icon and "5"). The game shows this on hover; now it's always there. Needs memory
   reading; solo games only for now.
 - **Lobby tribes row** at the top-left: the five tribes in this game.
-- **Pick your icon style** with the new **Tribes** button: card art, letters or
-  symbols (or off). Remembered between runs.
+- **Pick your icon style** in settings: card art, letters or symbols. The new
+  **Tribes** button turns tiers and tribes on the portraits on and off.
 - **Tier progression** in the last-board hover: the turn each opponent reached each
   tavern tier ("T2 turn 2 · T3 turn 4 · T4 turn 6"), like HDT and Firestone.
 - **Counters redone as separate tiles** with card pictures instead of one box of text.
-- **Every counter can be switched off on its own**, for this game or for good: in
-  layout mode (⇲) all counters show; click one to switch it.
+- **Every counter can be switched off on its own**, for this game or for good, in
+  settings or in layout mode (⇲), where all counters show and a click switches one.
 - **Gold spent** counters: this turn (Lovesick Balladist's buff) and this game
   (Thorim, the 45-gold Timewarp hero).
 - `--memory-probe` also prints each portrait's tier and tribe counts.

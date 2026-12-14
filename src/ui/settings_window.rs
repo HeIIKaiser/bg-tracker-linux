@@ -376,6 +376,9 @@ fn page_on(name: &str) -> Option<bool> {
     })
 }
 
+/// A sidebar button, its status dot and its page name.
+type NavEntry = (Button, Option<GtkBox>, &'static str);
+
 fn build() -> Window {
     let window = Window::builder()
         .title("BG Tracker · Settings")
@@ -404,7 +407,7 @@ fn build() -> Window {
         ("Session & odds", session_page()),
         ("App & updates", app_page()),
     ];
-    let navs: Rc<RefCell<Vec<(Button, Option<GtkBox>, &'static str)>>> = Rc::default();
+    let navs: Rc<RefCell<Vec<NavEntry>>> = Rc::default();
     for (name, content) in pages {
         let scroll = ScrolledWindow::builder().hscrollbar_policy(gtk4::PolicyType::Never).child(&content).build();
         stack.add_named(&scroll, Some(name));

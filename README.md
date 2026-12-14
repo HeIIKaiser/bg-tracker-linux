@@ -31,17 +31,19 @@ or Firestone.
   shield and the tribe the player's board leans on with how many of it ("Pirates 5"),
   the same things the game's tooltip shows on hover, always visible. The lobby's
   tribes sit in a row at the top-left. Icons are card art, letters or symbols, your
-  pick (the **Tribes** button). Needs memory reading.
+  pick (in ⚙ settings). Needs memory reading.
 - **Last seen board on hover.** Hover an opponent's portrait and their board from the
   last time you saw it pops up, drawn like the game's board: art, attack/health,
   tavern tier, golden frame, taunt, divine shield, reborn, venom, windfury. Above the
-  board: **when they reached each tier** ("T2 turn 2 · T3 turn 4 · T4 turn 6"), to
-  judge tempo against tiering.
+  board: **a tier timeline** with the turn they reached each tier, to judge tempo
+  against tiering, plus their name and rating, triples and main tribe. The earlier
+  look is still there as an option.
 - **Opponents panel** (OP) with everyone's last boards. *(from the original project)*
 
 ![Names and ratings on the portraits](docs/images/portrait-ratings.png)
 ![Last seen board](docs/images/last-board.png)
 ![Tiers and tribes next to the portraits, in the three icon styles](docs/images/tribes-tiers.png)
+![Last-board hover: classic look (top) and the new look with the tier timeline](docs/images/last-board-looks.png)
 
 **Minion list** (ML), like HDT's and Firestone's
 - Buttons for tavern tiers, the lobby's five tribes and keywords (Battlecry,
@@ -59,7 +61,7 @@ or Firestone.
   not in your lobby go to the bottom.
 - Click a comp for its core and add-on minions, when to commit and how to play.
 
-![Counters, and the same in layout mode with Deathrattles switched off](docs/images/counters.png)
+![Counters: tiles, pills, pills with names](docs/images/counters.png)
 ![Comp guides](docs/images/comps.png) ![A comp](docs/images/comp-guide.png)
 
 **Your game**
@@ -67,8 +69,9 @@ or Firestone.
   tile with a card picture, shown once they have a value: Blood Gem, tavern spell,
   Elemental, Pirate and Volumizer buffs, gold next turn, free refreshes, fodders in the
   next refresh, **gold spent this turn** (Lovesick Balladist) and **this game** (Thorim,
-  the 45-gold Timewarp hero), plus "this game" tallies. Any counter can be switched
-  off, for one game or for good (see layout mode below).
+  the 45-gold Timewarp hero), plus "this game" tallies. Tiles or round pills (a
+  setting). Any counter can be switched off, for one game or for good, in ⚙ settings
+  or in layout mode.
 - **Session panel:** today's games (a day starts at 06:00), top-4 wins/losses,
   average placement, your rating at the start vs now, and the last game's change.
 - **Combat odds** against your next opponent. *(from the original project, needs Node.js)*
@@ -210,10 +213,10 @@ The tracker adds a `log.config` to Hearthstone's folder so the game writes
 | **OP** | Opponents panel with everyone's last boards. |
 | **ML** | Minion list on/off. It shares the right side with HG; opening one puts the other away. |
 | **MMR** | Opponents' ratings on/off (next to the portraits, or the hover badge and Lobby MMR box). |
-| **Tribes** | Tier and tribe next to the portraits and the lobby tribes row. Each click changes the icon style: card art → letters → symbols → off. |
+| **Tribes** | Tier and tribe next to the portraits on/off (icon style in ⚙). |
 | **⇲** | Layout mode: move and resize panels (see below). Click again when done. |
 | **↺** | (in layout mode) Put every panel back to its default place and size. |
-| **A / 1x / 2x** | Overall size: A = automatic (2x on 4K), 1x or 2x. Restarts the tracker. |
+| **⚙** | Settings window (below). |
 
 ### Moving and resizing panels
 
@@ -256,6 +259,24 @@ as in the game's tooltip. It's what the game knows from the last fight, so it ca
 a turn behind. Shown in solo games; Duos gets only the lobby tribes row for now.
 
 ## Settings
+
+Click **⚙** on the control bar. The settings window has a page per area:
+
+- **General:** overall size (Auto / 1x / 2x, applies after a restart, with a Restart
+  now button), tribe icon style (card art, letters, symbols), layout mode and reset.
+- **Portraits & lobby:** names and ratings, tier and main tribe, lobby tribes row.
+- **Counters:** on/off, look (tiles or pills, names on pills), and every counter
+  On / This game / Off. "This game" comes back next game.
+- **Opponents' last boards:** on/off, look (new or classic).
+- **Minion list**, **Session & odds**, **App & updates** (automatic updates, links).
+
+Changes apply right away and are saved in `~/bglnx-tracker/layout.json`. The window
+stays above the game while open; click back into the game whenever you like.
+When a part gets a new look, the old one stays as an option.
+
+![Settings window](docs/images/settings.png)
+
+### Environment variables
 
 Most people never need these. Set them in the environment before starting the
 tracker, e.g. `BGT_MINIONS=0 ~/Applications/BG_Tracker_MMR-x86_64.AppImage`.
