@@ -244,9 +244,9 @@ mod tests {
     #[test]
     fn badge_for_place() {
         let tiles = vec![
-            TileInfo { player_id: 3, place: 1, tier: Some(5), tribe: Some((23, 5)) },
-            TileInfo { player_id: 4, place: 2, tier: None, tribe: None },
-            TileInfo { player_id: 5, place: 3, tier: Some(2), tribe: Some((999, 2)) },
+            TileInfo { player_id: 3, place: 1, tier: Some(5), tribe: Some((23, 5)), triples: None },
+            TileInfo { player_id: 4, place: 2, tier: None, tribe: None, triples: None },
+            TileInfo { player_id: 5, place: 3, tier: Some(2), tribe: Some((999, 2)), triples: None },
         ];
         assert_eq!(badge_for(&tiles, 1), Some(Badge { tier: Some(5), tribe: Some((Tribe::Pirate, 5)) }));
         assert_eq!(badge_for(&tiles, 2), None);

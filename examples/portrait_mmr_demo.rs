@@ -33,7 +33,7 @@ fn main() -> glib::ExitCode {
                 .iter()
                 .map(|&(id, place)| {
                     let (tier, race, n) = boards[id as usize - 1];
-                    TileInfo { player_id: id, place, tier: Some(tier), tribe: (id != 3).then_some((race, n)) }
+                    TileInfo { player_id: id, place, tier: Some(tier), tribe: (id != 3).then_some((race, n)), triples: None }
                 })
                 .collect(),
             ..Default::default()

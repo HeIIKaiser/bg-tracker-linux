@@ -613,11 +613,14 @@ impl<M: Memory> Mono<M> {
             }
             let tier = self.obj_i32(entity, "m_realTimePlayerTechLevel").ok().filter(|t| (1..=7).contains(t));
             let tribe = main_tribe(&self.tile_race_counts(tile));
+            let panel = self.tile_panel(tile);
+            let triples = if panel == 0 { None } else { self.obj_i32(panel, "m_triplesCount").ok().filter(|n| (0..=50).contains(n)) };
             out.push(TileInfo {
                 player_id: id,
                 place,
                 tier,
                 tribe,
+                triples,
             });
         }
         out.sort_by_key(|t| t.player_id);
@@ -863,8 +866,8 @@ pub fn probe() -> i32 {
             println!("  Leaderboard:");
             for t in &l {
                 println!(
-                    "    player {} place {}: tier {:?}, main tribe (race id, count) {:?}",
-                    t.player_id, t.place, t.tier, t.tribe
+                    "    player {} place {}: tier {:?}, main tribe (race id, count) {:?}, triples {:?}",
+                    t.player_id, t.place, t.tier, t.tribe, t.triples
                 );
             }
             if let Ok(tiles) = mono.leaderboard_tiles() {
@@ -950,6 +953,8 @@ pub struct TileInfo {
     /// The board's main tribe and how many minions have it (race id,
     /// count), like the tooltip's "Pirates 5". None on a tie or no board.
     pub tribe: Option<(i32, i32)>,
+    /// Triples this game (the tooltip's count).
+    pub triples: Option<i32>,
 }
 
 /// What the game's memory currently says.

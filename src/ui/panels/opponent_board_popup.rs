@@ -609,8 +609,16 @@ pub struct OpponentBoardPopup {
     hp_label: Label,
     staleness_label: Label,
     ghost_label: Label,
-    /// When they reached each tavern tier.
+    /// When they reached each tavern tier (classic look).
     tiers_label: Label,
+    /// Player name and rating (new look).
+    player_line: Label,
+    /// HP, "board from turn", ghost badge.
+    meta: GtkBox,
+    /// Tier timeline, triples, tribe (new look).
+    timeline: DrawingArea,
+    timeline_data: Rc<RefCell<Timeline>>,
+    container: GtkBox,
     hero_orb: Rc<ArtTile>,
     board_box: GtkBox,
     no_board_label: Label,
@@ -689,10 +697,37 @@ impl OpponentBoardPopup {
         ghost_label.add_css_class("ghost-badge");
         ghost_label.set_visible(false);
 
-        header.append(&name_label);
-        header.append(&hp_label);
-        header.append(&staleness_label);
-        header.append(&ghost_label);
+        // Name over the player's name and rating (the latter in the new
+        // look only); HP and "board from turn" next to it (classic) or at
+        // the right (new).
+        let player_line = Label::new(None::<&str>);
+        player_line.add_css_class("opp-player");
+        player_line.set_halign(gtk4::Align::Start);
+        player_line.set_visible(false);
+        let names = GtkBox::new(Orientation::Vertical, 1);
+        names.set_valign(gtk4::Align::Center);
+        names.append(&name_label);
+        names.append(&player_line);
+        let meta = GtkBox::new(Orientation::Horizontal, 8);
+        meta.set_valign(gtk4::Align::Center);
+        meta.append(&hp_label);
+        meta.append(&staleness_label);
+        meta.append(&ghost_label);
+        header.append(&names);
+        header.append(&meta);
+
+        // New look: tavern tier timeline (T1..T6/7 with the turn reached),
+        // triples and main tribe.
+        let timeline_data: Rc<RefCell<Timeline>> = Rc::default();
+        let timeline = DrawingArea::new();
+        timeline.set_content_width(GRID_MIN_WIDTH);
+        timeline.set_content_height(66);
+        timeline.add_css_class("opp-timeline");
+        timeline.set_visible(false);
+        {
+            let d = Rc::clone(&timeline_data);
+            timeline.set_draw_func(move |_, cr, w, h| draw_timeline(cr, &d.borrow(), f64::from(w), f64::from(h)));
+        }
 
         // Grid of minion tiles (wrapped rows)
         let board_box = GtkBox::new(Orientation::Vertical, 4);
@@ -711,6 +746,7 @@ impl OpponentBoardPopup {
 
         container.append(&header);
         container.append(&tiers_label);
+        container.append(&timeline);
         container.append(&board_box);
         container.append(&no_board_label);
 
@@ -724,6 +760,11 @@ impl OpponentBoardPopup {
             staleness_label,
             ghost_label,
             tiers_label,
+            player_line,
+            meta,
+            timeline,
+            timeline_data,
+            container: container.clone(),
             hero_orb,
             board_box,
             no_board_label,
@@ -773,11 +814,11 @@ impl OpponentBoardPopup {
         }
         Self::clear_board(&self.board_box);
 
-        let tiers = player
-            .or(snapshot.map(|s| s.player_number))
-            .and_then(crate::services::tier_history::line);
+        let player = player.or(snapshot.map(|s| s.player_number));
+        let new_look = crate::ui::user_layout::choice(crate::ui::user_layout::opt::BOARD_LOOK, "new") != "classic";
+        let tiers = player.and_then(crate::services::tier_history::line);
         self.tiers_label.set_text(tiers.as_deref().unwrap_or(""));
-        self.tiers_label.set_visible(tiers.is_some());
+        self.tiers_label.set_visible(tiers.is_some() && !new_look);
 
         match snapshot {
             None => {
@@ -816,6 +857,8 @@ impl OpponentBoardPopup {
             }
         }
 
+        self.apply_look(new_look, player, snapshot);
+
         // Kick a one-time background load of the shared card-name cache so
         // later popup opens (or later tiles) resolve minion display names.
         ensure_name_db_started(&self.name_db_started);
@@ -837,6 +880,71 @@ impl OpponentBoardPopup {
             self.window.is_visible(),
             self.window.is_realized()
         );
+    }
+
+    /// Switches between the new and the classic look and fills the new
+    /// look's parts (player line, tier timeline).
+    fn apply_look(&self, new_look: bool, player: Option<i32>, snapshot: Option<&BoardSnapshot>) {
+        if new_look {
+            self.container.add_css_class("new-look");
+        } else {
+            self.container.remove_css_class("new-look");
+        }
+        self.name_label.set_max_width_chars(if new_look { 28 } else { 14 });
+        self.meta.set_orientation(if new_look { Orientation::Vertical } else { Orientation::Horizontal });
+        self.meta.set_hexpand(new_look);
+        self.meta.set_halign(if new_look { gtk4::Align::End } else { gtk4::Align::Start });
+        for l in [&self.hp_label, &self.staleness_label] {
+            l.set_halign(if new_look { gtk4::Align::End } else { gtk4::Align::Start });
+        }
+        if new_look {
+            self.hp_label.add_css_class("opp-hp");
+        } else {
+            self.hp_label.remove_css_class("opp-hp");
+        }
+        // Player name and rating.
+        let rating = player.and_then(|id| {
+            crate::services::mmr::PLAYER_RATINGS
+                .lock()
+                .ok()
+                .and_then(|r| r.iter().find(|r| r.player_id == id).cloned())
+        });
+        let line = rating.as_ref().filter(|r| !r.name.is_empty()).map(|r| match r.rating {
+            Some(v) => format!(
+                "{}   <b><span foreground=\"#ffd978\">{}  {} #{}</span></b>",
+                glib::markup_escape_text(&r.name),
+                crate::services::mmr::format_rating(v),
+                r.region.clone().unwrap_or_default(),
+                r.rank.unwrap_or(0)
+            ),
+            None => format!("{}   <span foreground=\"#a99fbb\">under 8,000</span>", glib::markup_escape_text(&r.name)),
+        });
+        self.player_line.set_markup(line.as_deref().unwrap_or(""));
+        self.player_line.set_visible(new_look && line.is_some());
+        if new_look && let Some(s) = snapshot {
+            let now = crate::services::minion_pool::live().turn.max(0) as u32;
+            let ago = now.saturating_sub(s.turn);
+            self.staleness_label.set_text(&match ago {
+                0 => format!("Board from turn {} · this turn", s.turn),
+                1 => format!("Board from turn {} · 1 turn ago", s.turn),
+                n => format!("Board from turn {} · {n} turns ago", s.turn),
+            });
+            self.hp_label.set_text(&format!("{} HP", s.hp_left));
+        }
+        // Tier timeline.
+        let tile = player.and_then(|id| crate::services::hs_memory::view().tiles.into_iter().find(|t| t.player_id == id));
+        let live = crate::services::minion_pool::live();
+        *self.timeline_data.borrow_mut() = Timeline {
+            max_tier: live.max_tier.clamp(6, 7),
+            steps: player.map(crate::services::tier_history::steps).unwrap_or_default(),
+            current: tile.as_ref().and_then(|t| t.tier),
+            triples: tile.as_ref().and_then(|t| t.triples),
+            tribe: tile.as_ref().and_then(|t| t.tribe).and_then(|(r, n)| {
+                Some((crate::services::minion_pool::Tribe::from_race_id(r)?, n))
+            }),
+        };
+        self.timeline.set_visible(new_look && player.is_some());
+        self.timeline.queue_draw();
     }
 
     /// Hides the popup.
@@ -973,6 +1081,101 @@ impl Default for OpponentBoardPopup {
     }
 }
 
+/// What the tier timeline shows.
+#[derive(Debug, Default)]
+struct Timeline {
+    /// 6, or 7 when tier 7 is on.
+    max_tier: i32,
+    /// (tier, turn reached), rising.
+    steps: Vec<(i32, i32)>,
+    /// Their tier now, from the game's memory.
+    current: Option<i32>,
+    triples: Option<i32>,
+    tribe: Option<(crate::services::minion_pool::Tribe, i32)>,
+}
+
+/// Tier shields T1..T6/7 joined by lines; reached ones lit with the turn
+/// under them, the current one ringed; triples and tribe at the right.
+fn draw_timeline(cr: &cairo::Context, t: &Timeline, w: f64, h: f64) {
+    use crate::ui::tribe_icons;
+    cr.set_source_rgb(0.09, 0.07, 0.13);
+    let _ = cr.paint();
+    let max = t.max_tier.max(6);
+    let reached = |tier: i32| -> Option<i32> {
+        if tier == 1 {
+            return Some(1);
+        }
+        t.steps.iter().find(|(tr, _)| *tr == tier).map(|(_, turn)| *turn)
+    };
+    let current = t.current.or(t.steps.last().map(|(tr, _)| *tr)).unwrap_or(1);
+    let right_w = 150.0;
+    let (sw, sh) = (26.0, 31.0);
+    let x0 = 22.0;
+    let step = ((w - right_w - x0 - sw) / f64::from(max - 1)).max(sw + 10.0);
+    let label = |cr: &cairo::Context, text: &str, cx: f64, y: f64, bold: bool, rgb: (f64, f64, f64)| {
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, if bold { cairo::FontWeight::Bold } else { cairo::FontWeight::Normal });
+        cr.set_font_size(11.0);
+        if let Ok(e) = cr.text_extents(text) {
+            cr.move_to(cx - e.width() / 2.0 - e.x_bearing(), y);
+            cr.set_source_rgb(rgb.0, rgb.1, rgb.2);
+            let _ = cr.show_text(text);
+        }
+    };
+    for tier in 1..=max {
+        let x = x0 + f64::from(tier - 1) * step;
+        let lit = tier <= current || reached(tier).is_some();
+        // Line to the next shield.
+        if tier < max {
+            let next_lit = tier < current || reached(tier + 1).is_some();
+            cr.move_to(x + sw + 4.0, 8.0 + sh / 2.0);
+            cr.line_to(x + step - 4.0, 8.0 + sh / 2.0);
+            if next_lit {
+                cr.set_source_rgb(0.95, 0.78, 0.3);
+            } else {
+                cr.set_source_rgb(0.3, 0.28, 0.35);
+            }
+            cr.set_line_width(2.0);
+            let _ = cr.stroke();
+        }
+        if tier == current {
+            cr.arc(x + sw / 2.0, 8.0 + sh / 2.0, sw * 0.95, 0.0, std::f64::consts::TAU);
+            cr.set_source_rgba(1.0, 0.85, 0.35, 0.22);
+            let _ = cr.fill();
+        }
+        if lit {
+            tribe_icons::draw_tier(cr, tier, x, 8.0, sw, sh);
+        } else {
+            tribe_icons::draw_tier_dim(cr, tier, x, 8.0, sw, sh);
+        }
+        let text = match reached(tier) {
+            Some(_) if tier == 1 => "start".to_string(),
+            Some(turn) => format!("turn {turn}"),
+            None if tier <= current => "?".to_string(),
+            None => "—".to_string(),
+        };
+        let col = if lit { (1.0, 1.0, 1.0) } else { (0.45, 0.42, 0.5) };
+        label(cr, &text, x + sw / 2.0, h - 9.0, lit, col);
+    }
+    // Triples and main tribe.
+    let rx = w - right_w + 16.0;
+    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    cr.set_font_size(12.0);
+    cr.set_source_rgb(1.0, 0.85, 0.47);
+    cr.move_to(rx, 24.0);
+    let _ = cr.show_text(&match t.triples {
+        Some(n) => format!("Triples: {n}"),
+        None => "Triples: ?".to_string(),
+    });
+    if let Some((tribe, n)) = t.tribe {
+        tribe_icons::draw_icon(cr, crate::ui::user_layout::tribe_icons(), tribe, rx + 10.0, 44.0, 10.0);
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+        cr.set_font_size(12.0);
+        cr.set_source_rgb(1.0, 1.0, 1.0);
+        cr.move_to(rx + 26.0, 48.0);
+        let _ = cr.show_text(&format!("{} {n}", tribe.name()));
+    }
+}
+
 /// CSS stylesheet fragment for the popup, tiles and captions (applied from
 /// main alongside the rest of the overlay CSS). Background/border values
 /// mirror the shared theme (`theme::colors::BG_PRIMARY` / `BORDER_PANEL`),
@@ -999,6 +1202,16 @@ pub const BOARD_POPUP_CSS: &str = r#"
     font-size: 12px;
     color: #aaaaaa;
 }
+.opponent-board-popup.new-look {
+    background-color: rgb(20, 16, 28);
+    border-radius: 0;
+    border: 2px solid #8a6d3b;
+    padding: 12px 16px;
+}
+.new-look .opponent-name { font-size: 17px; }
+.new-look .opp-player { font-size: 13px; color: #d8d0e6; }
+.new-look .opp-hp.opponent-turn { font-size: 17px; font-weight: bold; color: #ff8f7a; }
+.new-look .opponent-turn { font-size: 12px; color: #a99fbb; }
 .opponent-tiers {
     font-size: 12px;
     font-weight: bold;

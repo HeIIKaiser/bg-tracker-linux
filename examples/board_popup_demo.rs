@@ -59,6 +59,23 @@ fn main() -> glib::ExitCode {
             for (tier, turn) in [(2, 2), (3, 4), (4, 6), (5, 9)] {
                 battlegrounds_tracker::services::tier_history::observe(3, tier, turn);
             }
+            *battlegrounds_tracker::services::mmr::PLAYER_RATINGS.lock().unwrap() = vec![battlegrounds_tracker::services::mmr::PlayerRating {
+                player_id: 3, name: "Bobsbuddy".into(), rating: Some(9404), rank: Some(245), region: Some("EU".into()),
+            }];
+            battlegrounds_tracker::services::hs_memory::demo_set_view(battlegrounds_tracker::services::hs_memory::MemView {
+                tiles: vec![battlegrounds_tracker::services::hs_memory::TileInfo {
+                    player_id: 3, place: 4, tier: Some(5), tribe: Some((23, 5)), triples: Some(2),
+                }],
+                ..Default::default()
+            });
+            battlegrounds_tracker::services::minion_pool::demo_set_live(battlegrounds_tracker::services::minion_pool::Live {
+                in_game: true, turn: 13, max_tier: 6, ..Default::default()
+            });
+            if std::env::var("DEMO_CLASSIC").is_ok() {
+                battlegrounds_tracker::ui::user_layout::set_choice("board_look", "classic");
+            } else {
+                battlegrounds_tracker::ui::user_layout::set_choice("board_look", "new");
+            }
             p.show("Heistbaron Togwaggle", Some(3), Some(&snap), None, 0, 0);
         });
         std::mem::forget((popup, hold));

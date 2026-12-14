@@ -446,6 +446,17 @@ pub fn draw_tier(cr: &Context, tier: i32, x: f64, y: f64, w: f64, h: f64) {
     cr.new_path();
 }
 
+/// A tier shield not reached yet: grey, dim stars.
+pub fn draw_tier_dim(cr: &Context, tier: i32, x: f64, y: f64, w: f64, h: f64) {
+    let _ = cr.save();
+    cr.push_group();
+    draw_tier(cr, tier, x, y, w, h);
+    let _ = cr.pop_group_to_source();
+    let _ = cr.paint_with_alpha(0.28);
+    let _ = cr.restore();
+    cr.new_path();
+}
+
 /// White text with a dark outline, left edge at x, baseline at y.
 pub fn outlined_text(cr: &Context, text: &str, x: f64, y: f64, size: f64) {
     let _ = cr.save();
