@@ -10,6 +10,7 @@ pub mod mmr_badge;
 pub mod minion_tiers;
 pub mod mmr_lobby;
 pub mod session_panel;
+pub mod odds_box;
 pub mod odds_panel;
 pub mod opponent_board_popup;
 pub mod opponent_list;

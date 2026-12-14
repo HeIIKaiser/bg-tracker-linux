@@ -236,6 +236,10 @@ pub mod opt {
     pub const BOARD_LOOK: &str = "board_look";
     pub const SESSION: &str = "session";
     pub const ODDS: &str = "odds";
+    /// "new" (box at the top) or "classic" (panel bottom right).
+    pub const ODDS_LOOK: &str = "odds_look";
+    /// The new odds box folded to one line.
+    pub const ODDS_FOLDED: &str = "odds_folded";
     pub const AUTO_UPDATE: &str = "auto_update";
 }
 

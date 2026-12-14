@@ -100,6 +100,14 @@ async fn run_simulation_task(
                 "Combat odds vs {}: W {:.1}% / T {:.1}% / L {:.1}% ({} sims)",
                 opponent_name, o.won_percent, o.tied_percent, o.lost_percent, DEFAULT_SIMS
             );
+            if let Ok(mut d) = battlegrounds_tracker::ui::odds_viewmodel::ODDS_DETAILS.lock() {
+                *d = battlegrounds_tracker::ui::odds_viewmodel::OddsDetails {
+                    damage_won: o.average_damage_won,
+                    damage_lost: o.average_damage_lost,
+                    lethal_won: o.won_lethal_percent,
+                    lethal_lost: o.lost_lethal_percent,
+                };
+            }
             let _ = ui_tx.send_blocking(UiCommand::Odds(OddsCommand::Computed {
                 opponent_name,
                 win_pct: o.won_percent,
@@ -801,6 +809,8 @@ fn main() -> glib::ExitCode {
         // Create combat odds panel + viewmodel (bottom-right, ticket-03 spec)
         let odds_viewmodel = Arc::new(RwLock::new(OddsViewModel::new()));
         let odds_window = Rc::new(OddsPanelWindow::new(Arc::clone(&odds_viewmodel)));
+        // The new-look odds box (top centre, like other trackers).
+        std::mem::forget(battlegrounds_tracker::ui::panels::odds_box::OddsBox::new(Arc::clone(&odds_viewmodel)));
 
         // BG-only overlay visibility state tracking
         // Overlay is only shown when BOTH conditions are true:

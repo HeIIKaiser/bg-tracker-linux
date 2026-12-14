@@ -351,6 +351,12 @@ fn session_page() -> GtkBox {
         Some("Win/tie/loss chances against your next opponent. Needs Node.js."),
         &onoff(ul::on(opt::ODDS, true), |on| ul::set_on(opt::ODDS, on)),
     ));
+    let now = usize::from(ul::choice(opt::ODDS_LOOK, "new") == "classic");
+    p.append(&row(
+        "Odds style",
+        Some("New: a box at the top with damage and lethal chances; click it to fold it to one line. Classic: the earlier panel, bottom right."),
+        &seg(&["New", "Classic"], now, |i| ul::set_choice(opt::ODDS_LOOK, ["new", "classic"][i])),
+    ));
     p
 }
 

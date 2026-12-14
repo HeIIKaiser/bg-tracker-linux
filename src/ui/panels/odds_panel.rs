@@ -304,7 +304,9 @@ impl OddsPanelWindow {
     /// Content and panel-vs-restore-button selection are managed by the
     /// polling timer; this only makes the panel visible.
     pub fn show(&self) {
-        if !crate::ui::user_layout::on(crate::ui::user_layout::opt::ODDS, true) {
+        if !crate::ui::user_layout::on(crate::ui::user_layout::opt::ODDS, true)
+            || crate::ui::user_layout::choice(crate::ui::user_layout::opt::ODDS_LOOK, "new") != "classic"
+        {
             self.window.set_visible(false);
             return;
         }
@@ -388,10 +390,15 @@ impl OddsPanelWindow {
         restore: &Window,
         viewmodel: &Arc<RwLock<OddsViewModel>>,
     ) -> ShownState {
+        // The new-look odds box takes over unless the classic look is picked.
+        let classic = crate::ui::user_layout::choice(crate::ui::user_layout::opt::ODDS_LOOK, "new") == "classic"
+            && crate::ui::user_layout::on(crate::ui::user_layout::opt::ODDS, true);
         let target = viewmodel
             .read()
             .map(|vm| {
-                if vm.should_show_panel() {
+                if !classic {
+                    ShownState::Hidden
+                } else if vm.should_show_panel() {
                     ShownState::Panel
                 } else if vm.should_show_restore_button() {
                     ShownState::RestoreButton

@@ -137,6 +137,12 @@ impl OddsViewModel {
 
     /// Whether content is currently showable in the panel/restore button
     /// (ignoring the overlay gate).
+    /// Whether there's anything to show (in a game, not hidden), whatever
+    /// the old panel's minimize state.
+    pub fn content_showable_any(&self) -> bool {
+        self.overlay_visible && self.content_showable()
+    }
+
     fn content_showable(&self) -> bool {
         self.display_state != OddsDisplayState::Hidden && self.phase.is_in_game()
     }
@@ -523,3 +529,25 @@ mod tests {
         assert!(!vm.should_show());
     }
 }
+
+/// Damage and lethal chances for the latest odds (the new odds box shows
+/// them; the classic panel doesn't).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct OddsDetails {
+    /// Mean damage you deal when you win.
+    pub damage_won: Option<f64>,
+    /// Mean damage you take when you lose.
+    pub damage_lost: Option<f64>,
+    /// Chance (of all fights) that you kill them.
+    pub lethal_won: Option<f64>,
+    /// Chance (of all fights) that they kill you.
+    pub lethal_lost: Option<f64>,
+}
+
+/// The details for the latest odds result.
+pub static ODDS_DETAILS: std::sync::Mutex<OddsDetails> = std::sync::Mutex::new(OddsDetails {
+    damage_won: None,
+    damage_lost: None,
+    lethal_won: None,
+    lethal_lost: None,
+});
