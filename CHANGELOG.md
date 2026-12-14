@@ -2,7 +2,7 @@
 
 The tracker updates itself; these are the changes in each version.
 
-## v0.10.0
+## v0.10.0 (2026-12-14)
 
 - **Settings window** (⚙ on the control bar, replaces A/1x/2x), laid out like the
   hsbg.cards toolkit: General, Portraits & lobby, Counters, Opponents' last boards,
