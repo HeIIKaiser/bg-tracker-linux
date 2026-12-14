@@ -20,6 +20,7 @@ pub mod overlay;
 pub mod panel;
 pub mod panels;
 pub mod theme;
+pub mod tribe_icons;
 pub mod viewmodel;
 
 // Re-export main types

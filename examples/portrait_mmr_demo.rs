@@ -21,8 +21,44 @@ fn main() -> glib::ExitCode {
         *PLAYER_RATINGS.lock().unwrap() = rows.iter().enumerate().map(|(i, (n, r, k))| PlayerRating {
             player_id: i as i32 + 1, name: n.to_string(), rating: *r, rank: r.map(|_| *k as u32), region: r.map(|_| "EU".into()),
         }).collect();
-        minion_pool::demo_set_live(Live { in_game: true, places: (1..=8).map(|i| (i, 9 - i)).collect(), ..Default::default() });
-        std::mem::forget((battlegrounds_tracker::ui::panels::portrait_mmr::PortraitMmr::new(), hold));
+        use battlegrounds_tracker::services::hs_memory::{self, MemView, TileInfo};
+        use battlegrounds_tracker::services::minion_pool::Tribe;
+        let places: Vec<(i32, i32)> = (1..=8).map(|i| (i, 9 - i)).collect();
+        // (tier, race id, count): pirate, mech, murloc, elemental, pirate, undead, mech, tie
+        let boards = [(4, 14, 2), (4, 17, 4), (3, 11, 3), (5, 23, 5), (4, 18, 4), (5, 14, 7), (5, 17, 5), (6, 23, 6)];
+        hs_memory::demo_set_view(MemView {
+            ok: true,
+            places: places.clone(),
+            tiles: places
+                .iter()
+                .map(|&(id, place)| {
+                    let (tier, race, n) = boards[id as usize - 1];
+                    TileInfo { player_id: id, place, tier: Some(tier), tribe: (id != 3).then_some((race, n)) }
+                })
+                .collect(),
+            ..Default::default()
+        });
+        if let Ok(style) = std::env::var("DEMO_TRIBES") {
+            use battlegrounds_tracker::ui::user_layout::{self, TribeIcons};
+            user_layout::set_tribe_icons(match style.as_str() {
+                "letters" => TribeIcons::Letters,
+                "symbols" => TribeIcons::Symbols,
+                "off" => TribeIcons::Off,
+                _ => TribeIcons::Art,
+            });
+        }
+        minion_pool::demo_set_live(Live {
+            in_game: true,
+            places,
+            tribes: vec![Tribe::Elemental, Tribe::Mech, Tribe::Murloc, Tribe::Pirate, Tribe::Undead],
+            tribes_exact: true,
+            ..Default::default()
+        });
+        std::mem::forget((
+            battlegrounds_tracker::ui::panels::portrait_mmr::PortraitMmr::new(),
+            battlegrounds_tracker::ui::panels::portrait_tribes::PortraitTribes::new(),
+            hold,
+        ));
     });
     app.run_with_args::<&str>(&[])
 }

@@ -908,6 +908,8 @@ fn main() -> glib::ExitCode {
 
         // Ratings next to the portraits (names from the game's memory).
         std::mem::forget(battlegrounds_tracker::ui::panels::portrait_mmr::PortraitMmr::new());
+        // Tavern tier and main tribe next to the portraits, lobby tribes row.
+        std::mem::forget(battlegrounds_tracker::ui::panels::portrait_tribes::PortraitTribes::new());
 
         // Create the message handler with all dependencies
         let message_handler = Rc::new(UiMessageHandler::new(

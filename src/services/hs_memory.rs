@@ -549,15 +549,15 @@ impl<M: Memory> Mono<M> {
         (0..size.min(n)).map(|i| self.r.ptr(items + off::ARRAY_DATA + i * 8)).collect()
     }
 
-    /// The leaderboard as the game shows it: (player id, place 1-8).
-    pub fn leaderboard(&mut self) -> Result<Vec<(i32, i32)>, MemError> {
+    /// The leaderboard's tiles (one per player).
+    fn leaderboard_tiles(&mut self) -> Result<Vec<u64>, MemError> {
         let mgr = self.static_object("PlayerLeaderboardManager", "s_instance")?;
         if mgr == 0 {
             return Ok(Vec::new());
         }
         // Current clients group the tiles by team (Duos); older ones keep
         // a flat list.
-        let tiles = match self.obj_ptr(mgr, "m_playerTiles") {
+        Ok(match self.obj_ptr(mgr, "m_playerTiles") {
             Ok(list) => self.ref_list(list)?,
             Err(_) => {
                 let mut all = Vec::new();
@@ -568,24 +568,89 @@ impl<M: Memory> Mono<M> {
                 }
                 all
             }
-        };
-        let mut out = Vec::new();
-        for tile in tiles {
-            if tile == 0 {
-                continue;
+        }
+        .into_iter()
+        .filter(|t| *t != 0)
+        .collect())
+    }
+
+    /// The text of a UI label object (UberText `m_Text` or TextMeshPro `m_text`).
+    fn label_text(&self, label: u64) -> String {
+        if label == 0 {
+            return String::new();
+        }
+        for f in ["m_Text", "m_text"] {
+            if let Ok(s) = self.obj_ptr(label, f).and_then(|p| self.string(p))
+                && !s.trim().is_empty()
+            {
+                return s.trim().to_string();
             }
+        }
+        String::new()
+    }
+
+    /// The tile's "recent combats" panel (the hover tooltip).
+    fn tile_panel(&self, tile: u64) -> u64 {
+        self.obj_ptr(tile, "m_overlay")
+            .and_then(|o| self.obj_ptr(o, "m_recentCombatsPanel"))
+            .or_else(|_| self.obj_ptr(tile, "m_recentCombatsPanel"))
+            .unwrap_or(0)
+    }
+
+    /// The leaderboard as the game shows it, with what each portrait's
+    /// tooltip says (tavern tier, "Pirates 5").
+    pub fn leaderboard_info(&mut self) -> Result<Vec<TileInfo>, MemError> {
+        let mut out = Vec::new();
+        for tile in self.leaderboard_tiles()? {
             let entity = self.obj_ptr(tile, "m_entity")?;
             if entity == 0 {
                 continue;
             }
             let Some(id) = self.entity_tag(entity, 30)? else { continue };
             let place = self.obj_i32(entity, "m_realTimePlayerLeaderboardPlace")?;
-            if (1..=8).contains(&place) {
-                out.push((id, place));
+            if !(1..=8).contains(&place) {
+                continue;
             }
+            let tier = self.obj_i32(entity, "m_realTimePlayerTechLevel").ok().filter(|t| (1..=7).contains(t));
+            let tribe = main_tribe(&self.tile_race_counts(tile));
+            out.push(TileInfo {
+                player_id: id,
+                place,
+                tier,
+                tribe,
+            });
         }
-        out.sort();
+        out.sort_by_key(|t| t.player_id);
         Ok(out)
+    }
+
+    /// For the probe: the board's tribe counts the tile keeps internally
+    /// (exact, even between fights, so not used for the overlay).
+    fn tile_race_counts(&self, tile: u64) -> Vec<(i32, i32)> {
+        let map = self
+            .obj_ptr(tile, "m_overlay")
+            .and_then(|o| self.obj_ptr(o, "m_raceCounts"))
+            .or_else(|_| self.obj_ptr(tile, "m_raceCounts"))
+            .unwrap_or(0);
+        let Ok(count) = self.obj_i32(map, "count") else { return Vec::new() };
+        let (Ok(keys), Ok(values)) = (self.obj_ptr(map, "keySlots"), self.obj_ptr(map, "valueSlots")) else {
+            return Vec::new();
+        };
+        (0..count.clamp(0, 32) as u64)
+            .filter_map(|i| {
+                Some((
+                    self.r.i32(keys + off::ARRAY_DATA + i * 4).ok()?,
+                    self.r.i32(values + off::ARRAY_DATA + i * 4).ok()?,
+                ))
+            })
+            .collect()
+    }
+
+    /// The leaderboard as the game shows it: (player id, place 1-8).
+    pub fn leaderboard(&mut self) -> Result<Vec<(i32, i32)>, MemError> {
+        let mut v: Vec<(i32, i32)> = self.leaderboard_info()?.into_iter().map(|t| (t.player_id, t.place)).collect();
+        v.sort();
+        Ok(v)
     }
 
     /// Player id of the leaderboard portrait under the mouse.
@@ -793,8 +858,28 @@ pub fn probe() -> i32 {
         }
         Err(e) => println!("  Player names: {e}"),
     }
-    match mono.leaderboard() {
-        Ok(l) => println!("  Leaderboard (player id, place): {l:?}"),
+    match mono.leaderboard_info() {
+        Ok(l) => {
+            println!("  Leaderboard:");
+            for t in &l {
+                println!(
+                    "    player {} place {}: tier {:?}, main tribe (race id, count) {:?}",
+                    t.player_id, t.place, t.tier, t.tribe
+                );
+            }
+            if let Ok(tiles) = mono.leaderboard_tiles() {
+                for (i, tile) in tiles.iter().enumerate() {
+                    let panel = mono.tile_panel(*tile);
+                    let text = |f: &str| mono.label_text(mono.obj_ptr(panel, f).unwrap_or(0));
+                    println!(
+                        "    tile {i}: tribe counts {:?}, tooltip says {:?} {:?}",
+                        mono.tile_race_counts(*tile),
+                        text("m_singleTribeWithCountName"),
+                        text("m_singleTribeWithCountNumber")
+                    );
+                }
+            }
+        }
         Err(e) => println!("  Leaderboard: {e}"),
     }
     match mono.hovered_player() {
@@ -834,6 +919,39 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 pub const SCENE_GAMEPLAY: i32 = 4;
 pub const SCENE_BATTLEGROUNDS_MENU: i32 = 15;
 
+/// The tribe with the most minions; a tie shows nothing (as the game does).
+pub fn main_tribe(counts: &[(i32, i32)]) -> Option<(i32, i32)> {
+    let mut best: Option<(i32, i32)> = None;
+    let mut tie = false;
+    for &(race, n) in counts {
+        // "All" (amalgams) and "none" don't name a composition.
+        if n <= 0 || race == 0 || race == 26 {
+            continue;
+        }
+        match best {
+            Some((_, m)) if n == m => tie = true,
+            Some((_, m)) if n < m => {}
+            _ => {
+                best = Some((race, n));
+                tie = false;
+            }
+        }
+    }
+    if tie { None } else { best }
+}
+
+/// One leaderboard portrait, as the game shows it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TileInfo {
+    pub player_id: i32,
+    pub place: i32,
+    /// Tavern tier.
+    pub tier: Option<i32>,
+    /// The board's main tribe and how many minions have it (race id,
+    /// count), like the tooltip's "Pirates 5". None on a tie or no board.
+    pub tribe: Option<(i32, i32)>,
+}
+
 /// What the game's memory currently says.
 #[derive(Debug, Clone, Default)]
 pub struct MemView {
@@ -847,6 +965,8 @@ pub struct MemView {
     pub hovered: Option<i32>,
     /// (player id, leaderboard place) as the game shows it.
     pub places: Vec<(i32, i32)>,
+    /// Each portrait's tier and tooltip tribe.
+    pub tiles: Vec<TileInfo>,
 }
 
 static VIEW: std::sync::Mutex<MemView> = std::sync::Mutex::new(MemView {
@@ -855,12 +975,18 @@ static VIEW: std::sync::Mutex<MemView> = std::sync::Mutex::new(MemView {
     scene: None,
     hovered: None,
     places: Vec::new(),
+    tiles: Vec::new(),
 });
 /// Bumped when `view()` changes.
 pub static VIEW_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub fn view() -> MemView {
     VIEW.lock().map(|v| v.clone()).unwrap_or_default()
+}
+
+/// Sets what the overlay thinks memory says (demos and screenshots).
+pub fn demo_set_view(v: MemView) {
+    update_view(|old| *old = v);
 }
 
 fn update_view(f: impl FnOnce(&mut MemView)) {
@@ -974,11 +1100,17 @@ fn run() {
                 }
                 // Leaderboard places: every second.
                 if tick % 10 == 3 {
-                    match m.leaderboard() {
-                        Ok(places) => {
+                    match m.leaderboard_info() {
+                        Ok(tiles) => {
+                            let mut places: Vec<(i32, i32)> = tiles.iter().map(|t| (t.player_id, t.place)).collect();
+                            places.sort();
                             if !places.is_empty() && view().places != places {
                                 info!("Memory: leaderboard (player id, place) {:?}", places);
                                 update_view(|v| v.places = places);
+                            }
+                            if !tiles.is_empty() && view().tiles != tiles {
+                                debug!("Memory: tiles {:?}", tiles);
+                                update_view(|v| v.tiles = tiles);
                             }
                         }
                         Err(e) => {
@@ -1305,5 +1437,20 @@ mod tests {
         let mut mono = Mono::attach(m.clone(), fun).unwrap();
         assert_eq!(mono.image, image);
         assert_eq!(mono.available_races().unwrap(), vec![14, 17, 20, 23, 126]);
+    }
+}
+
+#[cfg(test)]
+mod tribe_tests {
+    use super::main_tribe;
+
+    #[test]
+    fn main_tribe_picks_the_largest_and_drops_ties() {
+        assert_eq!(main_tribe(&[(23, 5), (20, 2)]), Some((23, 5)));
+        assert_eq!(main_tribe(&[(20, 2), (23, 5)]), Some((23, 5)));
+        assert_eq!(main_tribe(&[(23, 3), (20, 3)]), None);
+        assert_eq!(main_tribe(&[(23, 3), (20, 3), (14, 4)]), Some((14, 4)));
+        assert_eq!(main_tribe(&[(26, 7), (17, 2)]), Some((17, 2)));
+        assert_eq!(main_tribe(&[]), None);
     }
 }

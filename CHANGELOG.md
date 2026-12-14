@@ -2,6 +2,17 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.10.0
+
+- **Tavern tier and main tribe next to every portrait**, like hsbg.cards: a tier
+  shield, and the tribe the player's board leans on with how many of it (a pirate
+  icon and "5"). The game shows this on hover; now it's always there. Needs memory
+  reading; solo games only for now.
+- **Lobby tribes row** at the top-left: the five tribes in this game.
+- **Pick your icon style** with the new **Tribes** button: card art, letters or
+  symbols (or off). Remembered between runs.
+- `--memory-probe` also prints each portrait's tier and tribe counts.
+
 ## v0.9.0 (2026-12-14)
 
 - **Eco keyword** in the minion list: cards that make you richer rather than stronger

@@ -165,6 +165,40 @@ impl ControlBarWindow {
             mmr_button.add_controller(click);
         }
 
+        // Tribes and tiers next to the portraits: click to change the icon
+        // style (card art -> letters -> symbols -> off).
+        let tribes_button = Label::new(Some("Tribes"));
+        tribes_button.add_css_class("control-bar-button");
+        let describe = |style: crate::ui::user_layout::TribeIcons| {
+            format!(
+                "Tavern tier and main tribe next to each portrait, tribes in the lobby top-left.\nIcons: {} (click to change)",
+                style.describe()
+            )
+        };
+        {
+            let style = crate::ui::user_layout::tribe_icons();
+            tribes_button.set_tooltip_text(Some(&describe(style)));
+            if style != crate::ui::user_layout::TribeIcons::Off {
+                tribes_button.add_css_class("active");
+            }
+        }
+        container.append(&tribes_button);
+        {
+            let click = gtk4::GestureClick::new();
+            let b = tribes_button.clone();
+            click.connect_released(move |_, _, _, _| {
+                let style = crate::ui::user_layout::tribe_icons().next();
+                crate::ui::user_layout::set_tribe_icons(style);
+                b.set_tooltip_text(Some(&describe(style)));
+                if style == crate::ui::user_layout::TribeIcons::Off {
+                    b.remove_css_class("active");
+                } else {
+                    b.add_css_class("active");
+                }
+            });
+            tribes_button.add_controller(click);
+        }
+
         // Layout mode: drag panels anywhere; positions are remembered.
         let layout_button = Label::new(Some("⇲"));
         layout_button.add_css_class("control-bar-button");

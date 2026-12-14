@@ -27,6 +27,11 @@ or Firestone.
   MMR (8,000+, from Blizzard's public leaderboard) appears in a small tag over their
   portrait as soon as the game starts; players below 8,000 say so. The **MMR** button
   turns it off.
+- **Tavern tier and main tribe next to each portrait** (like hsbg.cards): a tier
+  shield and the tribe the player's board leans on with how many of it ("Pirates 5"),
+  the same things the game's tooltip shows on hover, always visible. The lobby's
+  tribes sit in a row at the top-left. Icons are card art, letters or symbols, your
+  pick (the **Tribes** button). Needs memory reading.
 - **Last seen board on hover.** Hover an opponent's portrait and their board from the
   last time you saw it pops up, drawn like the game's board: art, attack/health,
   tavern tier, golden frame, taunt, divine shield, reborn, venom, windfury.
@@ -34,6 +39,7 @@ or Firestone.
 
 ![Names and ratings on the portraits](docs/images/portrait-ratings.png)
 ![Last seen board](docs/images/last-board.png)
+![Tiers and tribes next to the portraits, in the three icon styles](docs/images/tribes-tiers.png)
 
 **Minion list** (ML), like HDT's and Firestone's
 - Buttons for tavern tiers, the lobby's five tribes and keywords (Battlecry,
@@ -198,6 +204,7 @@ The tracker adds a `log.config` to Hearthstone's folder so the game writes
 | **OP** | Opponents panel with everyone's last boards. |
 | **ML** | Minion list on/off. It shares the right side with HG; opening one puts the other away. |
 | **MMR** | Opponents' ratings on/off (next to the portraits, or the hover badge and Lobby MMR box). |
+| **Tribes** | Tier and tribe next to the portraits and the lobby tribes row. Each click changes the icon style: card art → letters → symbols → off. |
 | **⇲** | Layout mode: move and resize panels (see below). Click again when done. |
 | **↺** | (in layout mode) Put every panel back to its default place and size. |
 | **A / 1x / 2x** | Overall size: A = automatic (2x on 4K), 1x or 2x. Restarts the tracker. |
@@ -232,6 +239,11 @@ With memory reading allowed, ratings sit next to the portraits on their own. Wit
 it, hover a portrait for a moment: the name is read from the tooltip and the rating
 appears in a badge and the "Lobby MMR" box. Hovering a portrait also shows that
 opponent's last seen board.
+
+Right of each portrait: the player's tavern tier (stars on the shield) and the tribe
+most of their board has, with the count. No tribe icon means a tie or a mixed board,
+as in the game's tooltip. It's what the game knows from the last fight, so it can be
+a turn behind. Shown in solo games; Duos gets only the lobby tribes row for now.
 
 ## Settings
 

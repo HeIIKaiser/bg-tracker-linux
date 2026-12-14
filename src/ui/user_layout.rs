@@ -29,6 +29,45 @@ pub struct UserLayout {
     /// Per-panel size factor (1.0 = normal), keyed like `offsets`.
     #[serde(default)]
     pub zoom: HashMap<String, f64>,
+    /// How tribes are drawn next to the portraits and in the lobby row.
+    #[serde(default)]
+    pub tribe_icons: TribeIcons,
+}
+
+/// Tribe icon style (a setting), or off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TribeIcons {
+    /// A minion of the tribe, in a round frame (like Firestone).
+    #[default]
+    Art,
+    /// Coloured badge with a short name ("Pir").
+    Letters,
+    /// Our own simple symbols (paw, gear, skull...).
+    Symbols,
+    /// Tribes and tiers next to the portraits are switched off.
+    Off,
+}
+
+impl TribeIcons {
+    /// The next style when the button is clicked.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Art => Self::Letters,
+            Self::Letters => Self::Symbols,
+            Self::Symbols => Self::Off,
+            Self::Off => Self::Art,
+        }
+    }
+
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Art => "card art",
+            Self::Letters => "letters",
+            Self::Symbols => "symbols",
+            Self::Off => "off",
+        }
+    }
 }
 
 fn path() -> Option<PathBuf> {
@@ -133,5 +172,16 @@ pub fn ratings_hidden() -> bool {
 /// Switches opponents' ratings off or on (saved).
 pub fn set_ratings_hidden(hidden: bool) {
     with(|l| l.hide_ratings = hidden);
+    save();
+}
+
+/// The tribe icon style.
+pub fn tribe_icons() -> TribeIcons {
+    with(|l| l.tribe_icons)
+}
+
+/// Sets the tribe icon style (saved).
+pub fn set_tribe_icons(style: TribeIcons) {
+    with(|l| l.tribe_icons = style);
     save();
 }
