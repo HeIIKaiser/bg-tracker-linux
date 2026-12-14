@@ -266,7 +266,9 @@ Click **⚙** on the control bar. The settings window has a page per area:
   now button), tribe icon style (card art, letters, symbols), layout mode and reset.
 - **Portraits & lobby:** names and ratings, tier and main tribe, lobby tribes row.
 - **Counters:** on/off, look (tiles or pills, names on pills), and every counter
-  On / This game / Off. "This game" comes back next game.
+  On / This game / Off ("This game" comes back next game) and **In the block / Own
+  place**. Counters in the block move and resize together and close up as they come
+  and go; one with its own place is moved and resized on its own in layout mode.
 - **Opponents' last boards:** on/off, look (new or classic).
 - **Minion list**, **Session & odds**, **App & updates** (automatic updates, links).
 

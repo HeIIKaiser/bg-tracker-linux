@@ -311,3 +311,35 @@ pub fn set_counter_state(name: &str, state: u8) {
     set_counter_off_this_game(name, state == 1);
     set_counter_hidden(name, state == 2);
 }
+
+// --- Counters with their own place ------------------------------------------
+
+/// Whether a counter sits on its own instead of in the counters block.
+pub fn counter_own_place(name: &str) -> bool {
+    on(&format!("counter_own:{name}"), false)
+}
+
+/// Where a counter with its own place starts (1080p units), before any drag.
+pub fn counter_home(name: &str) -> Option<(f64, f64)> {
+    let v = choice(&format!("counter_home:{name}"), "");
+    let (x, y) = v.split_once(',')?;
+    Some((x.parse().ok()?, y.parse().ok()?))
+}
+
+/// Gives a counter its own place starting at `home`, or puts it back in
+/// the block.
+pub fn set_counter_own_place(name: &str, own: bool, home: Option<(f64, f64)>) {
+    with(|l| {
+        l.options.insert(format!("counter_own:{name}"), if own { "on" } else { "off" }.to_string());
+        if let Some((x, y)) = home {
+            l.options.insert(format!("counter_home:{name}"), format!("{x:.1},{y:.1}"));
+        }
+    });
+    save();
+}
+
+/// The layout name of a counter with its own place.
+pub fn counter_layout_name(name: &str) -> String {
+    let slug: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    format!("battlegrounds-tracker-counter-{slug}")
+}

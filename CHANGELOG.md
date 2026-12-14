@@ -13,6 +13,8 @@ The tracker updates itself; these are the changes in each version.
   reached each tier), their triples and main tribe. The old look stays as an option.
 - **Pill counters** (option): round pills with just the picture and number, names
   optional.
+- **Counters move as one block**; any counter can get its **own place** instead
+  (settings → Counters), then it's moved and resized on its own.
 
 - **Tavern tier and main tribe next to every portrait**, like hsbg.cards: a tier
   shield, and the tribe the player's board leans on with how many of it (a pirate

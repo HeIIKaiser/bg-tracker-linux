@@ -35,6 +35,24 @@ use crate::ui::user_layout;
 /// (1080p units).
 const ANCHOR_X: f64 = 320.0;
 const ANCHOR_Y: f64 = 4.0;
+thread_local! {
+    /// Where each counter was last placed (1080p units, before drags), so
+    /// one switched to "own place" starts where it was.
+    static LAST_POS: std::cell::RefCell<HashMap<&'static str, (f64, f64)>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Where a counter was last placed in the block (1080p units).
+pub fn last_position(name: &str) -> Option<(f64, f64)> {
+    LAST_POS.with(|m| m.borrow().iter().find(|(n, _)| **n == name).map(|(_, p)| *p))
+}
+
+/// Default spot for a counter with its own place that was never shown:
+/// a row under the block, in list order.
+fn default_home(name: &str) -> (f64, f64) {
+    let i = ALL_COUNTERS.iter().position(|(n, _)| *n == name).unwrap_or(0);
+    (ANCHOR_X + (i % 9) as f64 * 70.0, ANCHOR_Y + 120.0 + (i / 9) as f64 * 45.0)
+}
+
 /// Gap between tiles (logical px).
 const GAP: f64 = 5.0;
 
@@ -71,6 +89,15 @@ struct Tile {
     picture: DrawingArea,
     value: Label,
     label: Label,
+}
+
+/// Round ends for pills, once the window has its size.
+fn round_later(window: &Window, pills: bool) {
+    let win = window.clone();
+    glib::timeout_add_local_once(Duration::from_millis(80), move || {
+        let h = win.height() as f64;
+        crate::ui::layer::set_rounded(&win, pills.then_some(h / 2.0));
+    });
 }
 
 pub struct CountersPanel {
@@ -228,6 +255,7 @@ impl CountersPanel {
         // What shows, in order: every counter in layout mode (so any can be
         // switched), else the ones with a value that aren't switched off.
         let mut rows: [Vec<&'static str>; 2] = [Vec::new(), Vec::new()];
+        let mut own: Vec<&'static str> = Vec::new();
         for &(name, kind) in ALL_COUNTERS {
             let state = user_layout::counter_state(name);
             let show = if edit { true } else { state == 0 && values.contains_key(name) };
@@ -261,7 +289,11 @@ impl CountersPanel {
                 t.tile.add_css_class("off");
             }
             t.picture.queue_draw();
-            rows[usize::from(kind == CounterKind::Tally)].push(name);
+            if user_layout::counter_own_place(name) {
+                own.push(name);
+            } else {
+                rows[usize::from(kind == CounterKind::Tally)].push(name);
+            }
         }
 
         // Pack the tiles left to right, one row each for buffs and tallies.
@@ -279,18 +311,26 @@ impl CountersPanel {
                 let child = &t.tile;
                 let (_, w, _, _) = child.measure(Orientation::Horizontal, -1);
                 let (_, hgt, _, _) = child.measure(Orientation::Vertical, w);
+                crate::ui::layer::set_layout_name(&t.window, "battlegrounds-tracker-counters");
                 game_anchor::place(&t.window, &game, GameAnchor::TopLeft { x, y });
                 game_anchor::refit(&t.window);
-                // Round ends for pills, once the window has its size.
-                let win = t.window.clone();
-                glib::timeout_add_local_once(Duration::from_millis(80), move || {
-                    let h = win.height() as f64;
-                    crate::ui::layer::set_rounded(&win, pills.then_some(h / 2.0));
-                });
+                LAST_POS.with(|m| m.borrow_mut().insert(name, (x, y)));
+                round_later(&t.window, pills);
                 x += (f64::from(w) + GAP) * unit;
                 row_h = row_h.max((f64::from(hgt) + GAP) * unit);
             }
             y += row_h;
+        }
+
+        // Counters with their own place: each at its home, moved and
+        // sized on its own.
+        for name in &own {
+            let t = &self.tiles[name];
+            let (x, y) = user_layout::counter_home(name).unwrap_or_else(|| default_home(name));
+            crate::ui::layer::set_layout_name(&t.window, &user_layout::counter_layout_name(name));
+            game_anchor::place(&t.window, &game, GameAnchor::TopLeft { x, y });
+            game_anchor::refit(&t.window);
+            round_later(&t.window, pills);
         }
     }
 }

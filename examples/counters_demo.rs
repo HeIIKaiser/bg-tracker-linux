@@ -34,6 +34,7 @@ fn main() -> glib::ExitCode {
         ul::set_counter_state("Deathrattles", if std::env::var("DEMO_EDIT").is_ok() { 2 } else { 0 });
         ul::set_choice(opt::COUNTER_LOOK, if std::env::var("DEMO_PILLS").is_ok() { "pills" } else { "tiles" });
         ul::set_on(opt::COUNTER_NAMES, std::env::var("DEMO_NAMES").is_ok());
+        ul::set_counter_own_place("Free refreshes", std::env::var("DEMO_OWN").is_ok(), Some((1180.0, 780.0)));
         let panel = battlegrounds_tracker::ui::panels::counters_panel::CountersPanel::new();
         if std::env::var("DEMO_EDIT").is_ok() {
             battlegrounds_tracker::ui::layer::set_edit_mode(true);

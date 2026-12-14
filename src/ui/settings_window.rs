@@ -261,7 +261,10 @@ fn counters_page() -> GtkBox {
         &onoff(ul::on(opt::COUNTER_NAMES, false), |on| ul::set_on(opt::COUNTER_NAMES, on)),
     ));
     section(&p, "Each counter");
-    let hint = Label::new(Some("On · off for this game only · off until you switch it back"));
+    let hint = Label::new(Some(
+        "On · off for this game only · off until you switch it back. Own place: the counter leaves the block and can be moved and sized on its own in layout mode.",
+    ));
+    hint.set_wrap(true);
     hint.add_css_class("row-desc");
     hint.set_xalign(0.0);
     p.append(&hint);
@@ -281,11 +284,21 @@ fn counters_page() -> GtkBox {
         let p2 = pic.clone();
         crate::ui::tribe_icons::on_art_loaded(move || p2.queue_draw());
         card.append(&pic);
-        let r = row(name, Some(counter_desc(name)), &seg(
+        let controls = GtkBox::new(Orientation::Vertical, 6);
+        controls.set_valign(gtk4::Align::Center);
+        controls.append(&seg(
             &["On", "This game", "Off"],
             usize::from(ul::counter_state(name)),
             move |i| ul::set_counter_state(name, i as u8),
         ));
+        let place = seg(&["In the block", "Own place"], usize::from(ul::counter_own_place(name)), move |i| {
+            // Starts where it was in the block; drag it in layout mode.
+            let home = crate::ui::panels::counters_panel::last_position(name);
+            ul::set_counter_own_place(name, i == 1, home);
+        });
+        place.set_halign(gtk4::Align::End);
+        controls.append(&place);
+        let r = row(name, Some(counter_desc(name)), &controls);
         r.set_hexpand(true);
         card.append(&r);
         p.append(&card);

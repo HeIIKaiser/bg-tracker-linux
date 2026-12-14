@@ -723,3 +723,18 @@ pub fn keep_above(window: &gtk4::Window) {
         let _ = c.flush();
     });
 }
+
+/// Gives a panel window a different layout name (its own saved position
+/// and size), e.g. a counter leaving the counters block.
+pub fn set_layout_name(window: &gtk4::Window, name: &str) {
+    if let Some(st) = state_of(window) {
+        if st.borrow().name.as_deref() == Some(name) {
+            return;
+        }
+        st.borrow_mut().name = Some(name.to_string());
+    }
+    if let Some(b) = crate::ui::zoom::bin_of(window) {
+        b.set_zoom(crate::ui::user_layout::zoom(name));
+    }
+    reposition(window, true);
+}
