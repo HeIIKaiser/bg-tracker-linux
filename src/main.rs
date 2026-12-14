@@ -811,6 +811,10 @@ fn main() -> glib::ExitCode {
         let odds_window = Rc::new(OddsPanelWindow::new(Arc::clone(&odds_viewmodel)));
         // The new-look odds box (top centre, like other trackers).
         std::mem::forget(battlegrounds_tracker::ui::panels::odds_box::OddsBox::new(Arc::clone(&odds_viewmodel)));
+        // Last game's warband while a Timewarped (Master) Thief is offered or in hand.
+        std::mem::forget(battlegrounds_tracker::ui::panels::last_warband::LastWarband::new());
+        // Session recap with your last games, left of the leaderboard.
+        std::mem::forget(battlegrounds_tracker::ui::panels::session_recap::SessionRecap::new());
 
         // BG-only overlay visibility state tracking
         // Overlay is only shown when BOTH conditions are true:
@@ -1523,6 +1527,7 @@ fn process_and_dispatch(
                 };
                 if fresh {
                     battlegrounds_tracker::services::minion_pool::new_game();
+                    battlegrounds_tracker::services::game_history::new_game();
                     // A new game invalidates any simulation pending from the previous one.
                     sim_wiring.pending = None;
                     sim_wiring.game_id = Some(game_id.clone());
@@ -1542,6 +1547,11 @@ fn process_and_dispatch(
                 );
 
                 battlegrounds_tracker::services::session::record_game_end(placement);
+                battlegrounds_tracker::services::game_history::finish(
+                    placement,
+                    hero_card_id.as_deref(),
+                    battlegrounds_tracker::services::minion_pool::live().duos,
+                );
                 battlegrounds_tracker::services::session::clear_counters();
                 battlegrounds_tracker::services::minion_pool::game_ended();
 

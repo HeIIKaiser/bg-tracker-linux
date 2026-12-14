@@ -62,6 +62,8 @@ or Firestone.
 - Click a comp for its core and add-on minions, when to commit and how to play.
 
 ![Counters: tiles, pills, pills with names](docs/images/counters.png)
+![Odds box, open and folded](docs/images/odds-box.png)
+![Session recap: hover a game for its warband (top); last game's warband for a Timewarped Thief (bottom)](docs/images/recap-warbands.png)
 ![Comp guides](docs/images/comps.png) ![A comp](docs/images/comp-guide.png)
 
 **Your game**
@@ -72,9 +74,18 @@ or Firestone.
   the 45-gold Timewarp hero), plus "this game" tallies. Tiles or round pills (a
   setting). Any counter can be switched off, for one game or for good, in ⚙ settings
   or in layout mode.
-- **Session panel:** today's games (a day starts at 06:00), top-4 wins/losses,
-  average placement, your rating at the start vs now, and the last game's change.
-- **Combat odds** against your next opponent. *(from the original project, needs Node.js)*
+- **Session recap** (left of the leaderboard, like hsbg.cards): your rating at the
+  start of the session and now, and your last games with hero, place and rating
+  change. **Hover a game to see its final warband.** The tracker keeps your last 20
+  games in `~/bglnx-tracker/history.json`. The classic session panel (today's
+  summary) is still an option.
+- **Last game's warband for Timewarped Thief / Master Thief:** while one is offered
+  or in your hand, your warband from last game shows at the top (at 20/20 for the
+  Thief), so you know what you'd Discover from.
+- **Combat odds** against your next opponent, in a box at the top like other trackers:
+  win / tie / loss, your and their average damage, and both lethal chances. Click it
+  to fold it to one line. *(simulator from the original project, needs Node.js; the
+  classic panel is still an option)*
 - **Hero stats** during hero selection (HG). *(from the original project, uses HSReplay)*
 - **Turn counter.** *(from the original project)*
 
@@ -270,7 +281,9 @@ Click **⚙** on the control bar. The settings window has a page per area:
   place**. Counters in the block move and resize together and close up as they come
   and go; one with its own place is moved and resized on its own in layout mode.
 - **Opponents' last boards:** on/off, look (new or classic).
-- **Minion list**, **Session & odds**, **App & updates** (automatic updates, links).
+- **Session & odds:** session panel (new recap or classic), last game's warband for
+  Thieves, combat odds on/off and style (new box or classic).
+- **Minion list**, **App & updates** (automatic updates, links).
 
 Changes apply right away and are saved in `~/bglnx-tracker/layout.json`. The window
 stays above the game while open; click back into the game whenever you like.

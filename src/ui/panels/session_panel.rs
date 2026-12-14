@@ -107,6 +107,7 @@ impl SessionPanel {
     fn tick(&self) {
         if std::env::var("BGT_SESSION").map(|v| v == "0").unwrap_or(false)
             || !crate::ui::user_layout::on(crate::ui::user_layout::opt::SESSION, true)
+            || crate::ui::user_layout::choice(crate::ui::user_layout::opt::SESSION_LOOK, "new") != "classic"
         {
             self.window.set_visible(false);
             self.rev.set(u64::MAX);

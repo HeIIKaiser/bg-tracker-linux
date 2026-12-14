@@ -13,6 +13,14 @@ The tracker updates itself; these are the changes in each version.
   reached each tier), their triples and main tribe. The old look stays as an option.
 - **Pill counters** (option): round pills with just the picture and number, names
   optional.
+- **New odds box** at the top (like HDT/Firestone/hsbg.cards): win / tie / loss with
+  a bar, your and their average damage, and both lethal chances. Click to fold it.
+  The classic panel stays as an option.
+- **Session recap** left of the leaderboard: rating at the start of the session and
+  now, and your last games (hero, place, rating change). **Hover a game for its final
+  warband.** Your last 20 games are kept.
+- **Last game's warband** shows while a Timewarped Thief (at 20/20) or Master Thief
+  is offered or in your hand.
 - **Counters move as one block**; any counter can get its **own place** instead
   (settings → Counters), then it's moved and resized on its own.
 

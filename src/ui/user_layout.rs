@@ -241,6 +241,10 @@ pub mod opt {
     /// The new odds box folded to one line.
     pub const ODDS_FOLDED: &str = "odds_folded";
     pub const AUTO_UPDATE: &str = "auto_update";
+    /// Last game's warband for Timewarped (Master) Thief.
+    pub const WARBANDS: &str = "warbands";
+    /// "new" (recap of last games, left) or "classic" (today's summary).
+    pub const SESSION_LOOK: &str = "session_look";
 }
 
 /// An on/off option.

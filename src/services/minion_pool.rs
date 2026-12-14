@@ -500,6 +500,28 @@ pub struct Live {
     pub places: Vec<(i32, i32)>,
     /// Battlegrounds turn (round), 0 before the first.
     pub turn: i32,
+    /// A Timewarped Thief / Master Thief is offered or in your hand
+    /// (`Thief::Master` keeps stats, `Thief::Plain` sets them to 20/20).
+    pub thief: Option<Thief>,
+}
+
+/// Cards that give a minion from your warband last game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Thief {
+    /// Timewarped Thief: set to 20/20.
+    Plain,
+    /// Timewarped Master Thief: keeps its stats and keywords.
+    Master,
+}
+
+impl Thief {
+    pub fn from_card_id(id: &str) -> Option<Thief> {
+        match id {
+            "BG34_Treasure_966" => Some(Thief::Plain),
+            "BG34_Treasure_902" => Some(Thief::Master),
+            _ => None,
+        }
+    }
 }
 
 impl Live {
@@ -626,6 +648,7 @@ pub fn observe_state(state: &GameState) {
         .and_then(|e| e.controller());
     let mut shop = HashSet::new();
     let mut duos = false;
+    let mut thief: Option<Thief> = None;
     for e in state.entities().iter() {
         if !duos && tag_by_name(e, "BACON_DUO_TEAMMATE_PLAYER_ID").is_some_and(|v| v > 0) {
             duos = true;
@@ -636,6 +659,15 @@ pub fn observe_state(state: &GameState) {
             (None, Some(m)) => e.controller().is_some_and(|c| c != m),
             (None, None) => false,
         };
+        // A Thief offered (Bob's side, in play) or in your hand (zone 3).
+        if let Some(kind) = Thief::from_card_id(id)
+            && phase != BgPhase::Combat
+            && phase != BgPhase::GameOver
+            && ((e.zone() == Some(1) && theirs) || (e.zone() == Some(3) && e.controller() == my_pid))
+            && thief != Some(Thief::Master)
+        {
+            thief = Some(kind);
+        }
         // In combat the opponent's board sits on Bob's side too.
         let in_shop = phase != BgPhase::Combat && phase != BgPhase::GameOver && e.zone() == Some(1) && theirs;
         // Pool minions anywhere prove their tribe. Bob only offers pool
@@ -693,6 +725,7 @@ pub fn observe_state(state: &GameState) {
             p
         },
         turn: state.bg_turn(),
+        thief,
     };
     // Tier progression: a new game starts over, then every player's tier.
     if live.in_game && !t.live.in_game {
@@ -710,6 +743,7 @@ pub fn observe_state(state: &GameState) {
         || live.max_tier != t.live.max_tier
         || live.places != t.live.places
         || live.turn != t.live.turn
+        || live.thief != t.live.thief
         || live.duos != t.live.duos;
     if changed {
         if live.tribes != t.live.tribes {

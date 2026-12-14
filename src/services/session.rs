@@ -198,6 +198,7 @@ pub fn record_missed_game_end() {
     if p > 0 {
         info!("Session: game end missed by the log; using last seen place {}", p);
         record_game_end(Some(p));
+        crate::services::game_history::finish(Some(p), None, crate::services::minion_pool::live().duos);
     }
 }
 
@@ -426,6 +427,7 @@ pub fn record_menu_rating(rating: u32) {
         if prev_menu != Some(rating) {
             if let Some(prev) = prev_menu {
                 s.last_change = Some(rating as i64 - prev as i64);
+                crate::services::game_history::set_rating_change(rating as i64 - prev as i64);
             }
             s.current = Some(r);
         }

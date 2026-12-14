@@ -147,7 +147,7 @@ static NAME_DB: OnceLock<RwLock<Option<CardDatabase>>> = OnceLock::new();
 
 /// Lookup a minion display name in the shared card DB (filled lazily from
 /// the cached cards.json); `None` means "not resolved yet / unknown id".
-fn resolve_card_name(card_id: &str) -> Option<String> {
+pub fn resolve_card_name(card_id: &str) -> Option<String> {
     let reader = NAME_DB.get_or_init(|| RwLock::new(None)).read().ok()?;
     reader
         .as_ref()?
@@ -636,6 +636,11 @@ impl OpponentBoardPopup {
     /// `card_art` is the shared fetch/cache service. The popup starts
     /// hidden and shows snapshots via `show()` on hover.
     pub fn new(card_art: Arc<CardArtService>) -> Self {
+        Self::new_named(card_art, "battlegrounds-tracker-popup")
+    }
+
+    /// A popup with its own layout name (e.g. the last-game warband box).
+    pub fn new_named(card_art: Arc<CardArtService>, namespace: &str) -> Self {
         // Create window with gtk4-layer-shell to ensure it appears above the game
         let window = Window::builder()
             .title("Opponent Board")
@@ -647,7 +652,7 @@ impl OpponentBoardPopup {
         // Initialize layer shell for Wayland overlay support
         window.init_layer_shell();
         window.set_layer(Layer::Overlay);
-        window.set_namespace("battlegrounds-tracker-popup");
+        window.set_namespace(namespace);
 
         // Don't reserve any exclusive space
         window.set_exclusive_zone(-1);
@@ -880,6 +885,26 @@ impl OpponentBoardPopup {
             self.window.is_visible(),
             self.window.is_realized()
         );
+    }
+
+    /// Shows a warband of yours (last games), titled `title`, in the new
+    /// look: just the title, a note and the board.
+    pub fn show_warband(&self, title: &str, note: &str, snapshot: &BoardSnapshot) {
+        Self::clear_board(&self.board_box);
+        self.container.add_css_class("new-look");
+        self.name_label.set_max_width_chars(40);
+        self.name_label.set_text(title);
+        self.player_line.set_text(note);
+        self.player_line.set_visible(!note.is_empty());
+        for w in [self.hp_label.upcast_ref::<gtk4::Widget>(), self.ghost_label.upcast_ref(), self.tiers_label.upcast_ref(), self.timeline.upcast_ref(), self.no_board_label.upcast_ref()] {
+            w.set_visible(false);
+        }
+        self.staleness_label.set_visible(false);
+        let spec = build_board_spec(snapshot, None);
+        self.render_board(&spec);
+        ensure_name_db_started(&self.name_db_started);
+        self.position_at_top_center();
+        self.window.present();
     }
 
     /// Switches between the new and the classic look and fills the new

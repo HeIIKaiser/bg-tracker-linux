@@ -341,11 +341,24 @@ fn minions_page() -> GtkBox {
 
 fn session_page() -> GtkBox {
     let p = page("Session & odds", None);
+    section(&p, "Session");
     p.append(&row(
         "Session panel",
-        Some("Today's games, top-4s, average place and rating change."),
+        Some("Your rating this session and your last games."),
         &onoff(ul::on(opt::SESSION, true), |on| ul::set_on(opt::SESSION, on)),
     ));
+    let now = usize::from(ul::choice(opt::SESSION_LOOK, "new") == "classic");
+    p.append(&row(
+        "Session style",
+        Some("New: recap left of the leaderboard with your last games; hover one for its final warband. Classic: today's summary, right side."),
+        &seg(&["New", "Classic"], now, |i| ul::set_choice(opt::SESSION_LOOK, ["new", "classic"][i])),
+    ));
+    p.append(&row(
+        "Last game's warband for Thieves",
+        Some("While a Timewarped Thief or Master Thief is offered or in your hand, show your warband from last game."),
+        &onoff(ul::on(opt::WARBANDS, true), |on| ul::set_on(opt::WARBANDS, on)),
+    ));
+    section(&p, "Combat odds");
     p.append(&row(
         "Combat odds",
         Some("Win/tie/loss chances against your next opponent. Needs Node.js."),
