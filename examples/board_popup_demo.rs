@@ -18,6 +18,13 @@ fn main() -> glib::ExitCode {
         db.load_cached().expect("cards");
         minion_pool::init(&db);
         let popup = OpponentBoardPopup::new(Arc::new(CardArtService::new()));
+        let css = gtk4::CssProvider::new();
+        css.load_from_string(&OpponentBoardPopup::apply_css());
+        gtk4::style_context_add_provider_for_display(
+            &gtk4::gdk::Display::default().unwrap(),
+            &css,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
         let (w, h) = std::env::var("DEMO_GAME")
             .ok()
             .and_then(|v| v.split_once('x').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())))

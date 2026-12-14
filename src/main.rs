@@ -73,6 +73,10 @@ async fn run_simulation_task(
     generation: u64,
     latest_odds_generation: Arc<AtomicU64>,
 ) {
+    // Switched off in settings: don't run the simulations at all.
+    if !battlegrounds_tracker::ui::user_layout::on(battlegrounds_tracker::ui::user_layout::opt::ODDS, true) {
+        return;
+    }
     // The simulator input doesn't carry teammates' boards yet.
     if battlegrounds_tracker::services::minion_pool::live().duos {
         let _ = ui_tx.send_blocking(UiCommand::Odds(OddsCommand::SetupFailed {

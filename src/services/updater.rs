@@ -111,7 +111,9 @@ pub fn is_newer(remote: &str, local: &str) -> bool {
 
 /// Starts the background update checker (no-op outside an AppImage).
 pub fn start() {
-    if std::env::var("BGT_AUTO_UPDATE").map(|v| v == "0").unwrap_or(false) {
+    if std::env::var("BGT_AUTO_UPDATE").map(|v| v == "0").unwrap_or(false)
+        || !crate::ui::user_layout::on(crate::ui::user_layout::opt::AUTO_UPDATE, true)
+    {
         info!("Auto-update disabled (BGT_AUTO_UPDATE=0)");
         return;
     }

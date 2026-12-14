@@ -173,17 +173,19 @@ impl PortraitTribes {
         let style = user_layout::tribe_icons();
         let live = minion_pool::live();
         let game = GAME_GEOMETRY.lock().ok().and_then(|g| *g);
-        let show = live.in_game && !MENU_VISIBLE.load(Ordering::Relaxed) && style != TribeIcons::Off;
+        let show = live.in_game && !MENU_VISIBLE.load(Ordering::Relaxed);
+        let badges_on = style != TribeIcons::Off && user_layout::on(user_layout::opt::PORTRAIT_TRIBES, true);
+        let lobby_on = user_layout::on(user_layout::opt::LOBBY_TRIBES, true);
         let Some(game) = game.filter(|_| show) else {
             self.hide_all();
             self.key.set(u64::MAX);
             return;
         };
         let view = hs_memory::view();
-        let lobby: Vec<Tribe> = if live.tribes_exact { live.tribes.clone() } else { Vec::new() };
+        let lobby: Vec<Tribe> = if live.tribes_exact && lobby_on { live.tribes.clone() } else { Vec::new() };
         // Duos lays the leaderboard out in teams; only the lobby row there.
         let badges: Vec<Option<Badge>> = (1..=8)
-            .map(|place| if live.duos { None } else { badge_for(&view.tiles, place) })
+            .map(|place| if live.duos || !badges_on { None } else { badge_for(&view.tiles, place) })
             .collect();
 
         let mut h = std::collections::hash_map::DefaultHasher::new();

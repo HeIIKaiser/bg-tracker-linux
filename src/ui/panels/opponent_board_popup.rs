@@ -767,6 +767,10 @@ impl OpponentBoardPopup {
             snapshot.is_some()
         );
 
+        if !crate::ui::user_layout::on(crate::ui::user_layout::opt::BOARD_POPUP, true) {
+            self.window.set_visible(false);
+            return;
+        }
         Self::clear_board(&self.board_box);
 
         let tiers = player

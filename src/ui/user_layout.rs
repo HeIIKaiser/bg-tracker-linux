@@ -35,6 +35,10 @@ pub struct UserLayout {
     /// Counters switched off for good (by name).
     #[serde(default)]
     pub hidden_counters: Vec<String>,
+    /// Other settings from the settings window, by key ("on"/"off" or a
+    /// choice like "pills"). Missing keys use the default.
+    #[serde(default)]
+    pub options: HashMap<String, String>,
 }
 
 /// Tribe icon style (a setting), or off.
@@ -94,8 +98,17 @@ fn with<R>(f: impl FnOnce(&mut UserLayout) -> R) -> R {
     f(g.as_mut().expect("loaded above"))
 }
 
+/// Bumped on every saved change, so panels can redraw when a setting moves.
+pub static REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Current settings revision.
+pub fn rev() -> u64 {
+    REV.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Writes the layout to disk.
 pub fn save() {
+    REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let json = with(|l| serde_json::to_string_pretty(l));
     match (path(), json) {
         (Some(p), Ok(j)) => {
@@ -203,4 +216,98 @@ pub fn set_counter_hidden(name: &str, hidden: bool) {
         }
     });
     save();
+}
+
+// --- Settings window options --------------------------------------------
+
+/// Option keys (see the settings window).
+pub mod opt {
+    /// Tier and main tribe next to the portraits.
+    pub const PORTRAIT_TRIBES: &str = "portrait_tribes";
+    /// The lobby's tribes in a row at the top-left.
+    pub const LOBBY_TRIBES: &str = "lobby_tribes";
+    pub const COUNTERS: &str = "counters";
+    /// "tiles" or "pills".
+    pub const COUNTER_LOOK: &str = "counter_look";
+    /// Names under the numbers (pills).
+    pub const COUNTER_NAMES: &str = "counter_names";
+    pub const BOARD_POPUP: &str = "board_popup";
+    /// "new" or "classic".
+    pub const BOARD_LOOK: &str = "board_look";
+    pub const SESSION: &str = "session";
+    pub const ODDS: &str = "odds";
+    pub const AUTO_UPDATE: &str = "auto_update";
+}
+
+/// An on/off option.
+pub fn on(key: &str, default: bool) -> bool {
+    with(|l| match l.options.get(key).map(String::as_str) {
+        Some("on") => true,
+        Some("off") => false,
+        _ => default,
+    })
+}
+
+/// Sets an on/off option (saved).
+pub fn set_on(key: &str, value: bool) {
+    with(|l| l.options.insert(key.to_string(), if value { "on" } else { "off" }.to_string()));
+    save();
+}
+
+/// A choice option, e.g. "pills".
+pub fn choice(key: &str, default: &str) -> String {
+    with(|l| l.options.get(key).cloned().unwrap_or_else(|| default.to_string()))
+}
+
+/// Sets a choice option (saved).
+pub fn set_choice(key: &str, value: &str) {
+    with(|l| l.options.insert(key.to_string(), value.to_string()));
+    save();
+}
+
+// --- Counters switched off for the current game only (not saved) ----------
+
+static OFF_THIS_GAME: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether a counter is switched off for this game.
+pub fn counter_off_this_game(name: &str) -> bool {
+    OFF_THIS_GAME.lock().map(|v| v.iter().any(|n| n == name)).unwrap_or(false)
+}
+
+/// Switches a counter off (or back on) for this game.
+pub fn set_counter_off_this_game(name: &str, off: bool) {
+    if let Ok(mut v) = OFF_THIS_GAME.lock() {
+        v.retain(|n| n != name);
+        if off {
+            v.push(name.to_string());
+        }
+    }
+    REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A new game: everything switched off for the last one comes back.
+pub fn new_game() {
+    if let Ok(mut v) = OFF_THIS_GAME.lock()
+        && !v.is_empty()
+    {
+        v.clear();
+        REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// How a counter shows: 0 = on, 1 = off this game, 2 = off for good.
+pub fn counter_state(name: &str) -> u8 {
+    if counter_hidden(name) {
+        2
+    } else if counter_off_this_game(name) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Sets how a counter shows (see [`counter_state`]).
+pub fn set_counter_state(name: &str, state: u8) {
+    set_counter_off_this_game(name, state == 1);
+    set_counter_hidden(name, state == 2);
 }

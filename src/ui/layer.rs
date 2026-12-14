@@ -662,3 +662,64 @@ pub fn monitor_of(window: &impl IsA<gtk4::Window>) -> Option<gdk::Monitor> {
         Backend::X11 => state_of(window.upcast_ref()).and_then(|s| s.borrow().monitor.clone()),
     }
 }
+
+/// Cuts an X11 overlay window to a rounded rectangle (`radius` in logical
+/// px; `None` puts the plain rectangle back). See-through corners come
+/// out black on some setups, so the window's shape is cut instead.
+pub fn set_rounded(window: &gtk4::Window, radius: Option<f64>) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+    use x11rb::protocol::xproto::{ClipOrdering, Rectangle};
+    let Some(xid) = x11_xid(window) else { return };
+    let Some(surface) = window.surface() else { return };
+    let scale = surface.scale_factor().max(1) as f64;
+    let (w, h) = (surface.width() as f64 * scale, surface.height() as f64 * scale);
+    if w < 2.0 || h < 2.0 {
+        return;
+    }
+    let rects: Vec<Rectangle> = match radius {
+        None => vec![Rectangle { x: 0, y: 0, width: w as u16, height: h as u16 }],
+        Some(r) => {
+            let r = (r * scale).min(h / 2.0).min(w / 2.0);
+            (0..h as i32)
+                .map(|y| {
+                    // Inset of this row from the left/right edge.
+                    let yc = y as f64 + 0.5;
+                    let dy = if yc < r { r - yc } else if yc > h - r { yc - (h - r) } else { 0.0 };
+                    let inset = if dy > 0.0 { (r - (r * r - dy * dy).max(0.0).sqrt()).round() } else { 0.0 };
+                    Rectangle {
+                        x: inset as i16,
+                        y: y as i16,
+                        width: (w - 2.0 * inset).max(1.0) as u16,
+                        height: 1,
+                    }
+                })
+                .collect()
+        }
+    };
+    with_x11(|c| {
+        let _ = c.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, xid, 0, 0, &rects);
+        let _ = c.flush();
+    });
+}
+
+/// Keeps a normal (managed) window above others, e.g. the settings window
+/// over the game.
+pub fn keep_above(window: &gtk4::Window) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask};
+    let Some(xid) = x11_xid(window) else { return };
+    with_x11(|c| {
+        let atom = |n: &str| c.intern_atom(false, n.as_bytes()).ok().and_then(|r| r.reply().ok()).map(|r| r.atom);
+        let (Some(state), Some(above)) = (atom("_NET_WM_STATE"), atom("_NET_WM_STATE_ABOVE")) else { return };
+        let Some(root) = c.setup().roots.first().map(|s| s.root) else { return };
+        let ev = ClientMessageEvent::new(32, xid, state, [1u32, above, 0, 1, 0]);
+        let _ = c.send_event(
+            false,
+            root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            ev,
+        );
+        let _ = c.flush();
+    });
+}

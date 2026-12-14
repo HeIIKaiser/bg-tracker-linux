@@ -3,16 +3,19 @@
 //! the game. Each counter is its own small tile with a card picture, and
 //! only counters with something to say show.
 //!
-//! Every counter can be switched off on its own: in layout mode (⇲) all
-//! counters show, and clicking one cycles shown → off for this game →
-//! off for good → shown. "Off for good" is saved in `layout.json`.
+//! Every counter can be switched off on its own, in the settings window or
+//! in layout mode (⇲), where all counters show and clicking one cycles
+//! shown → off for this game → off for good → shown.
+//!
+//! Two looks (a setting): tiles with names, or round pills with just the
+//! picture and number (like hsbg.cards), names optional.
 //!
 //! Each tile is its own window (see-through windows come out black on some
 //! X11 setups, so one window behind them all would be one big box). They
 //! share one layout name, so dragging one moves them all.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -37,7 +40,7 @@ const GAP: f64 = 5.0;
 
 /// A card picture for each counter (mostly Firestone's picks) and a letter
 /// to show until it loads.
-fn art(name: &str) -> (&'static str, &'static str) {
+pub fn art(name: &str) -> (&'static str, &'static str) {
     match name {
         "Blood Gem" => ("BG20_GEM", "B"),
         "Tavern spells" => ("BG28_168", "S"),
@@ -60,17 +63,11 @@ fn art(name: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// Whether a counter shows, as switched in layout mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shown {
-    On,
-    OffThisGame,
-    OffForGood,
-}
-
 struct Tile {
     window: Window,
     tile: GtkBox,
+    /// Value over name (tiles) or side by side (pills).
+    text: GtkBox,
     picture: DrawingArea,
     value: Label,
     label: Label,
@@ -78,22 +75,10 @@ struct Tile {
 
 pub struct CountersPanel {
     tiles: HashMap<&'static str, Tile>,
-    /// Switched off for this game only.
-    off_this_game: Rc<RefCell<HashSet<String>>>,
-    /// Bumped by clicks and picture loads, so the next tick redraws.
+    /// Bumped by picture loads, so the next tick redraws.
     dirty: Rc<Cell<u64>>,
     key: Cell<u64>,
     was_in_game: Cell<bool>,
-}
-
-fn shown(name: &str, off_this_game: &HashSet<String>) -> Shown {
-    if user_layout::counter_hidden(name) {
-        Shown::OffForGood
-    } else if off_this_game.contains(name) {
-        Shown::OffThisGame
-    } else {
-        Shown::On
-    }
 }
 
 impl CountersPanel {
@@ -102,6 +87,11 @@ impl CountersPanel {
         css.load_from_string(
             r"
             window.bgt-counter-window { background-color: rgb(20, 16, 28); }
+            window.bgt-counter-window.pill { background-color: rgb(16, 18, 26); }
+            .bgt-counter.pill { border: none; background-color: rgb(16, 18, 26); padding: 3px 14px 3px 3px; }
+            .bgt-counter.pill.tally { padding: 2px 11px 2px 2px; }
+            .pill .bgt-counter-value { font-size: 13pt; color: #ffffff; }
+            .pill.tally .bgt-counter-value { font-size: 10.5pt; color: #e4dcf0; }
             .bgt-counter { padding: 3px 9px 3px 4px; background-color: rgb(20, 16, 28); border: 2px solid #8a6d3b; }
             .bgt-counter.tally { border-width: 1px; border-color: #5d4a7a; padding: 2px 7px 2px 3px; }
             .bgt-counter-value { font-size: 12pt; font-weight: bold; color: #ffd978; }
@@ -112,7 +102,6 @@ impl CountersPanel {
             .bgt-counter.off .bgt-counter-label { color: #ff9b8a; }
             ",
         );
-        let off_this_game: Rc<RefCell<HashSet<String>>> = Rc::default();
         let dirty = Rc::new(Cell::new(0u64));
         let mut tiles = HashMap::new();
         for (i, &(name, kind)) in ALL_COUNTERS.iter().enumerate() {
@@ -144,6 +133,7 @@ impl CountersPanel {
                 tribe_icons::draw_card_disc(cr, card, letter, w / 2.0, h / 2.0, w.min(h) / 2.0 - 1.0);
             });
             let text = GtkBox::new(Orientation::Vertical, 0);
+            let text_ref = text.clone();
             text.set_valign(gtk4::Align::Center);
             let value = Label::new(None);
             value.add_css_class("bgt-counter-value");
@@ -166,34 +156,19 @@ impl CountersPanel {
             // In layout mode a click (no drag) switches the counter.
             let click = gtk4::GestureClick::new();
             click.set_button(1);
-            let otg = Rc::clone(&off_this_game);
-            let d = Rc::clone(&dirty);
             click.connect_released(move |_, _, _, _| {
-                if !crate::ui::layer::edit_mode() {
-                    return;
+                if crate::ui::layer::edit_mode() {
+                    user_layout::set_counter_state(name, (user_layout::counter_state(name) + 1) % 3);
                 }
-                let now = shown(name, &otg.borrow());
-                match now {
-                    Shown::On => {
-                        otg.borrow_mut().insert(name.to_string());
-                    }
-                    Shown::OffThisGame => {
-                        otg.borrow_mut().remove(name);
-                        user_layout::set_counter_hidden(name, true);
-                    }
-                    Shown::OffForGood => user_layout::set_counter_hidden(name, false),
-                }
-                d.set(d.get() + 1);
             });
             window.add_controller(click);
             // Clicks pass through to the game (except in layout mode).
             crate::ui::layer::set_click_through(&window, true);
-            tiles.insert(name, Tile { window, tile, picture, value, label });
+            tiles.insert(name, Tile { window, tile, text: text_ref, picture, value, label });
         }
 
         let panel = Rc::new(Self {
             tiles,
-            off_this_game,
             dirty: Rc::clone(&dirty),
             key: Cell::new(u64::MAX),
             was_in_game: Cell::new(false),
@@ -221,15 +196,15 @@ impl CountersPanel {
     fn tick(&self) {
         // A new game brings back the counters switched off for the last one.
         let in_game = crate::services::minion_pool::live().in_game;
-        if in_game && !self.was_in_game.get() && !self.off_this_game.borrow().is_empty() {
-            self.off_this_game.borrow_mut().clear();
-            self.dirty.set(self.dirty.get() + 1);
+        if in_game && !self.was_in_game.get() {
+            user_layout::new_game();
         }
         self.was_in_game.set(in_game);
 
         let game = GAME_GEOMETRY.lock().ok().and_then(|g| *g);
         let in_menu = crate::services::mmr::MENU_VISIBLE.load(Ordering::Relaxed);
-        let Some(game) = game.filter(|_| !in_menu) else {
+        let enabled = user_layout::on(user_layout::opt::COUNTERS, true);
+        let Some(game) = game.filter(|_| !in_menu && enabled) else {
             self.hide_all();
             self.key.set(u64::MAX);
             return;
@@ -240,6 +215,7 @@ impl CountersPanel {
         (game.x, game.y, game.width, game.height, edit).hash(&mut h);
         COUNTERS_REV.load(Ordering::Relaxed).hash(&mut h);
         self.dirty.get().hash(&mut h);
+        user_layout::rev().hash(&mut h);
         let key = h.finish();
         if key == self.key.get() {
             return;
@@ -247,32 +223,42 @@ impl CountersPanel {
         self.key.set(key);
 
         let values: HashMap<&str, String> = counters().into_iter().map(|c| (c.label, c.value)).collect();
-        let off = self.off_this_game.borrow().clone();
+        let pills = user_layout::choice(user_layout::opt::COUNTER_LOOK, "tiles") == "pills";
+        let names = !pills || user_layout::on(user_layout::opt::COUNTER_NAMES, false);
         // What shows, in order: every counter in layout mode (so any can be
         // switched), else the ones with a value that aren't switched off.
         let mut rows: [Vec<&'static str>; 2] = [Vec::new(), Vec::new()];
         for &(name, kind) in ALL_COUNTERS {
-            let state = shown(name, &off);
-            let show = if edit { true } else { state == Shown::On && values.contains_key(name) };
+            let state = user_layout::counter_state(name);
+            let show = if edit { true } else { state == 0 && values.contains_key(name) };
             let Some(t) = self.tiles.get(name) else { continue };
             if !show {
                 t.window.set_visible(false);
                 continue;
             }
             t.value.set_text(values.get(name).map_or("–", String::as_str));
-            match state {
-                Shown::On => {
-                    t.label.set_text(name);
-                    t.tile.remove_css_class("off");
+            for w in [t.tile.upcast_ref::<gtk4::Widget>(), t.window.upcast_ref()] {
+                if pills {
+                    w.add_css_class("pill");
+                } else {
+                    w.remove_css_class("pill");
                 }
-                Shown::OffThisGame => {
-                    t.label.set_text(&format!("{name} · off this game"));
-                    t.tile.add_css_class("off");
-                }
-                Shown::OffForGood => {
-                    t.label.set_text(&format!("{name} · off"));
-                    t.tile.add_css_class("off");
-                }
+            }
+            t.text.set_orientation(if pills { Orientation::Horizontal } else { Orientation::Vertical });
+            t.text.set_spacing(if pills { 6 } else { 0 });
+            let label = match state {
+                0 => name.to_string(),
+                1 => format!("{name} · off this game"),
+                _ => format!("{name} · off"),
+            };
+            t.label.set_text(&label);
+            // Pills show names only if asked (and in layout mode, to know
+            // which is which).
+            t.label.set_visible(names || edit);
+            if state == 0 {
+                t.tile.remove_css_class("off");
+            } else {
+                t.tile.add_css_class("off");
             }
             t.picture.queue_draw();
             rows[usize::from(kind == CounterKind::Tally)].push(name);
@@ -295,6 +281,12 @@ impl CountersPanel {
                 let (_, hgt, _, _) = child.measure(Orientation::Vertical, w);
                 game_anchor::place(&t.window, &game, GameAnchor::TopLeft { x, y });
                 game_anchor::refit(&t.window);
+                // Round ends for pills, once the window has its size.
+                let win = t.window.clone();
+                glib::timeout_add_local_once(Duration::from_millis(80), move || {
+                    let h = win.height() as f64;
+                    crate::ui::layer::set_rounded(&win, pills.then_some(h / 2.0));
+                });
                 x += (f64::from(w) + GAP) * unit;
                 row_h = row_h.max((f64::from(hgt) + GAP) * unit);
             }

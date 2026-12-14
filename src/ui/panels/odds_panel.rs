@@ -304,6 +304,10 @@ impl OddsPanelWindow {
     /// Content and panel-vs-restore-button selection are managed by the
     /// polling timer; this only makes the panel visible.
     pub fn show(&self) {
+        if !crate::ui::user_layout::on(crate::ui::user_layout::opt::ODDS, true) {
+            self.window.set_visible(false);
+            return;
+        }
         self.window.set_visible(true);
         self.restore_window.set_visible(false);
     }

@@ -19,6 +19,7 @@ pub mod odds_viewmodel;
 pub mod overlay;
 pub mod panel;
 pub mod panels;
+pub mod settings_window;
 pub mod theme;
 pub mod tribe_icons;
 pub mod viewmodel;

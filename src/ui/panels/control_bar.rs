@@ -165,38 +165,41 @@ impl ControlBarWindow {
             mmr_button.add_controller(click);
         }
 
-        // Tribes and tiers next to the portraits: click to change the icon
-        // style (card art -> letters -> symbols -> off).
+        // Tier and tribe next to the portraits on/off (icon style is in
+        // the settings window).
         let tribes_button = Label::new(Some("Tribes"));
         tribes_button.add_css_class("control-bar-button");
-        let describe = |style: crate::ui::user_layout::TribeIcons| {
-            format!(
-                "Tavern tier and main tribe next to each portrait, tribes in the lobby top-left.\nIcons: {} (click to change)",
-                style.describe()
-            )
-        };
-        {
-            let style = crate::ui::user_layout::tribe_icons();
-            tribes_button.set_tooltip_text(Some(&describe(style)));
-            if style != crate::ui::user_layout::TribeIcons::Off {
-                tribes_button.add_css_class("active");
-            }
-        }
+        tribes_button.set_tooltip_text(Some("Tavern tier and main tribe next to each portrait (icon style in ⚙ settings)"));
         container.append(&tribes_button);
         {
             let click = gtk4::GestureClick::new();
-            let b = tribes_button.clone();
             click.connect_released(move |_, _, _, _| {
-                let style = crate::ui::user_layout::tribe_icons().next();
-                crate::ui::user_layout::set_tribe_icons(style);
-                b.set_tooltip_text(Some(&describe(style)));
-                if style == crate::ui::user_layout::TribeIcons::Off {
-                    b.remove_css_class("active");
-                } else {
-                    b.add_css_class("active");
-                }
+                use crate::ui::user_layout::{self as ul, opt};
+                ul::set_on(opt::PORTRAIT_TRIBES, !ul::on(opt::PORTRAIT_TRIBES, true));
             });
             tribes_button.add_controller(click);
+        }
+        // Keep the on/off buttons in step with the settings window.
+        {
+            let (ml, mmr, tr) = (ml_button.clone(), mmr_button.clone(), tribes_button.clone());
+            let last = std::cell::Cell::new(u64::MAX);
+            glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
+                use crate::ui::user_layout::{self as ul, opt};
+                if last.replace(ul::rev()) != ul::rev() {
+                    for (b, on) in [
+                        (&ml, !ul::minions_hidden()),
+                        (&mmr, !ul::ratings_hidden()),
+                        (&tr, ul::on(opt::PORTRAIT_TRIBES, true)),
+                    ] {
+                        if on {
+                            b.add_css_class("active");
+                        } else {
+                            b.remove_css_class("active");
+                        }
+                    }
+                }
+                glib::ControlFlow::Continue
+            });
         }
 
         // Layout mode: drag panels anywhere; positions are remembered.
@@ -229,37 +232,15 @@ impl ControlBarWindow {
             reset_button.add_controller(click);
         }
 
-        // UI size: Auto (2x on 4K) / 1x / 2x. Applied by restarting.
-        let size_label = |c: Option<i32>| match c {
-            None => "A".to_string(),
-            Some(n) => format!("{n}x"),
-        };
-        let size_button = Label::new(Some(&size_label(crate::ui::user_layout::ui_scale_choice())));
-        size_button.add_css_class("control-bar-button");
-        size_button.set_tooltip_text(Some("Panel size: A = automatic (2x on 4K), 1x, 2x. Restarts the tracker."));
-        container.append(&size_button);
+        // Settings window (size, looks, every on/off).
+        let settings_button = Label::new(Some("⚙"));
+        settings_button.add_css_class("control-bar-button");
+        settings_button.set_tooltip_text(Some("Settings"));
+        container.append(&settings_button);
         {
             let click = gtk4::GestureClick::new();
-            let sb = size_button.clone();
-            click.connect_released(move |_, _, _, _| {
-                let next = match crate::ui::user_layout::ui_scale_choice() {
-                    None => Some(1),
-                    Some(1) => Some(2),
-                    _ => None,
-                };
-                crate::ui::user_layout::set_ui_scale_choice(next);
-                sb.set_text(&size_label(next));
-                if crate::services::updater::spawn_restart() {
-                    tracing::info!("Restarting to apply panel size {:?}", next);
-                    if let Some(app) = gtk4::gio::Application::default() {
-                        use gtk4::prelude::ApplicationExt;
-                        app.quit();
-                    }
-                } else {
-                    sb.set_tooltip_text(Some("Panel size changes apply the next time the tracker starts."));
-                }
-            });
-            size_button.add_controller(click);
+            click.connect_released(|_, _, _, _| crate::ui::settings_window::open());
+            settings_button.add_controller(click);
         }
 
         window.set_child(Some(&container));

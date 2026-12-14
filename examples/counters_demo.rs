@@ -30,9 +30,10 @@ fn main() -> glib::ExitCode {
             t("Battlecries", "9"),
             t("Spells cast", "6"),
         ]);
-        if std::env::var("DEMO_EDIT").is_ok() {
-            battlegrounds_tracker::ui::user_layout::set_counter_hidden("Deathrattles", true);
-        }
+        use battlegrounds_tracker::ui::user_layout::{self as ul, opt};
+        ul::set_counter_state("Deathrattles", if std::env::var("DEMO_EDIT").is_ok() { 2 } else { 0 });
+        ul::set_choice(opt::COUNTER_LOOK, if std::env::var("DEMO_PILLS").is_ok() { "pills" } else { "tiles" });
+        ul::set_on(opt::COUNTER_NAMES, std::env::var("DEMO_NAMES").is_ok());
         let panel = battlegrounds_tracker::ui::panels::counters_panel::CountersPanel::new();
         if std::env::var("DEMO_EDIT").is_ok() {
             battlegrounds_tracker::ui::layer::set_edit_mode(true);

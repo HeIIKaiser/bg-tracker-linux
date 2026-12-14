@@ -39,7 +39,7 @@ glib = "0.20"
 async-channel = "2"
 
 # X11 window detection (for XWayland geometry tracking)
-x11rb = { version = "0.13", features = ["allow-unsafe-code"] }
+x11rb = { version = "0.13", features = ["allow-unsafe-code", "shape"] }
 
 # HTTP client for HSReplay/Tier7 API (Phase 3)
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }

@@ -105,7 +105,11 @@ impl SessionPanel {
     }
 
     fn tick(&self) {
-        if std::env::var("BGT_SESSION").map(|v| v == "0").unwrap_or(false) {
+        if std::env::var("BGT_SESSION").map(|v| v == "0").unwrap_or(false)
+            || !crate::ui::user_layout::on(crate::ui::user_layout::opt::SESSION, true)
+        {
+            self.window.set_visible(false);
+            self.rev.set(u64::MAX);
             return;
         }
         let game = GAME_GEOMETRY.lock().ok().and_then(|g| *g);

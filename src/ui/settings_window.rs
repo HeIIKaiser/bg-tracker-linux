@@ -1,0 +1,507 @@
+//! The settings window (⚙ on the control bar), laid out like the
+//! hsbg.cards toolkit's: pages on the left, settings on the right.
+//!
+//! A normal window, not an overlay: it can be moved, takes the keyboard and
+//! stays above the game while open. Every change applies right away and is
+//! saved in `layout.json`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk4::glib;
+use gtk4::prelude::*;
+use gtk4::{Box as GtkBox, Button, CssProvider, DrawingArea, Label, Orientation, ScrolledWindow, Stack, ToggleButton, Window};
+
+use crate::services::session::{ALL_COUNTERS, CounterKind};
+use crate::ui::user_layout::{self as ul, TribeIcons, opt};
+
+thread_local! {
+    static OPEN: RefCell<Option<Window>> = const { RefCell::new(None) };
+}
+
+/// Opens the settings window (or brings it to the front).
+pub fn open() {
+    let existing = OPEN.with(|o| o.borrow().clone());
+    if let Some(w) = existing {
+        w.present();
+        return;
+    }
+    let w = build();
+    OPEN.with(|o| *o.borrow_mut() = Some(w.clone()));
+    w.connect_close_request(|_| {
+        OPEN.with(|o| *o.borrow_mut() = None);
+        glib::Propagation::Proceed
+    });
+    w.present();
+    // Stay above the game while open.
+    let w2 = w.clone();
+    glib::timeout_add_local_once(Duration::from_millis(150), move || crate::ui::layer::keep_above(&w2));
+}
+
+const CSS: &str = r#"
+window.bgt-settings { background-color: #141821; color: #e6e6ea; }
+.bgt-settings .sidebar { background-color: #11141c; border-right: 1px solid #2c3446; padding: 14px 12px; }
+.bgt-settings button { background-image: none; text-shadow: none; -gtk-icon-shadow: none; }
+.bgt-settings .nav { background: none; border: 1px solid transparent; border-radius: 9px; padding: 9px 12px; color: #e6e6ea; box-shadow: none; }
+.bgt-settings .nav:hover { background-color: #1b2030; }
+.bgt-settings .nav.selected { background-color: #1b2030; border-color: #e0b44c; font-weight: bold; }
+.bgt-settings .dot { min-width: 10px; min-height: 10px; border-radius: 5px; background-color: #5b6070; }
+.bgt-settings .dot.on { background-color: #4cc764; }
+.bgt-settings .page { padding: 22px 26px 30px 26px; }
+.bgt-settings .page-title { font-size: 19pt; font-weight: bold; }
+.bgt-settings .section { font-size: 9pt; font-weight: bold; color: #8a93a6; margin-top: 18px; margin-bottom: 2px; }
+.bgt-settings .row { padding: 7px 0; }
+.bgt-settings .row-title { font-size: 11.5pt; }
+.bgt-settings .row-desc { font-size: 9pt; color: #8a93a6; }
+.bgt-settings .card { background-color: #1b2030; border: 1px solid #2c3446; border-radius: 12px; padding: 10px 14px; margin-top: 8px; }
+.bgt-settings .seg { background-color: #1b2030; border: 1px solid #2c3446; border-radius: 9px; padding: 3px; }
+.bgt-settings .seg button { background: none; background-image: none; border: 1px solid transparent; border-radius: 7px; padding: 4px 12px; color: #8a93a6; box-shadow: none; min-height: 0; }
+.bgt-settings .seg button:checked { background-color: #45391a; border-color: #e0b44c; color: #ffd978; font-weight: bold; }
+.bgt-settings .action { background-color: #1b2030; border: 1px solid #e0b44c; border-radius: 9px; color: #ffd978; padding: 6px 14px; box-shadow: none; }
+.bgt-settings .action:hover { background-color: #2a2616; }
+.bgt-settings .support { background-color: #2a2414; border: 1px solid #e0b44c; border-radius: 10px; color: #ffd978; padding: 10px; font-weight: bold; box-shadow: none; }
+.bgt-settings .version { color: #8a93a6; }
+"#;
+
+// --- Small building blocks ---------------------------------------------------
+
+/// A row of linked buttons, one selected.
+fn seg(options: &[&str], current: usize, on_pick: impl Fn(usize) + 'static) -> GtkBox {
+    let b = GtkBox::new(Orientation::Horizontal, 2);
+    b.add_css_class("seg");
+    b.set_valign(gtk4::Align::Center);
+    let on_pick = Rc::new(on_pick);
+    let mut first: Option<ToggleButton> = None;
+    for (i, o) in options.iter().enumerate() {
+        let t = ToggleButton::with_label(o);
+        if let Some(f) = &first {
+            t.set_group(Some(f));
+        } else {
+            first = Some(t.clone());
+        }
+        t.set_active(i == current);
+        let f = Rc::clone(&on_pick);
+        t.connect_toggled(move |t| {
+            if t.is_active() {
+                f(i);
+            }
+        });
+        b.append(&t);
+    }
+    b
+}
+
+fn onoff(current: bool, on_change: impl Fn(bool) + 'static) -> GtkBox {
+    seg(&["Off", "On"], usize::from(current), move |i| on_change(i == 1))
+}
+
+/// Title (and description) on the left, a control on the right.
+fn row(title: &str, desc: Option<&str>, control: &impl IsA<gtk4::Widget>) -> GtkBox {
+    let r = GtkBox::new(Orientation::Horizontal, 16);
+    r.add_css_class("row");
+    let text = GtkBox::new(Orientation::Vertical, 2);
+    text.set_hexpand(true);
+    text.set_valign(gtk4::Align::Center);
+    let t = Label::new(Some(title));
+    t.add_css_class("row-title");
+    t.set_xalign(0.0);
+    t.set_wrap(true);
+    text.append(&t);
+    if let Some(d) = desc {
+        let d = Label::new(Some(d));
+        d.add_css_class("row-desc");
+        d.set_xalign(0.0);
+        d.set_wrap(true);
+        text.append(&d);
+    }
+    r.append(&text);
+    r.append(control);
+    r
+}
+
+fn section(page: &GtkBox, title: &str) {
+    let l = Label::new(Some(&title.to_uppercase()));
+    l.add_css_class("section");
+    l.set_xalign(0.0);
+    page.append(&l);
+}
+
+/// A page with a title and, optionally, an on/off for the whole feature.
+fn page(title: &str, master: Option<GtkBox>) -> GtkBox {
+    let p = GtkBox::new(Orientation::Vertical, 2);
+    p.add_css_class("page");
+    let head = GtkBox::new(Orientation::Horizontal, 12);
+    let t = Label::new(Some(title));
+    t.add_css_class("page-title");
+    t.set_xalign(0.0);
+    t.set_hexpand(true);
+    head.append(&t);
+    if let Some(m) = master {
+        head.append(&m);
+    }
+    p.append(&head);
+    p
+}
+
+fn action(label: &str, f: impl Fn() + 'static) -> Button {
+    let b = Button::with_label(label);
+    b.add_css_class("action");
+    b.set_valign(gtk4::Align::Center);
+    b.connect_clicked(move |_| f());
+    b
+}
+
+fn open_url(url: &str) {
+    gtk4::UriLauncher::new(url).launch(None::<&Window>, None::<&gtk4::gio::Cancellable>, |_| {});
+}
+
+/// What each counter is for.
+fn counter_desc(name: &str) -> &'static str {
+    match name {
+        "Blood Gem" => "What one Blood Gem gives now.",
+        "Tavern spells" => "Extra stats your Tavern spells give.",
+        "Elementals" => "Extra stats Elementals in the Tavern get.",
+        "Pirates" => "Extra stats for your Pirates (Pirate buffs this game).",
+        "Volumizer" => "Volumizer's buff so far.",
+        "Gold next turn" => "Extra gold you get at the start of next turn.",
+        "Free refreshes" => "Free Refreshes you have left.",
+        "Fodders next refresh" => "Fodders in the next Refresh.",
+        "Gold spent this turn" => "For Lovesick Balladist's buff.",
+        "Gold spent this game" => "For Thorim and the 45-gold Timewarp hero.",
+        "Elementals played" => "Elementals you played this game.",
+        "Beasts summoned" => "Beasts summoned this game.",
+        "Pirates summoned" => "Pirates summoned this game.",
+        "Magnetized" => "Times you Magnetized this game.",
+        "Battlecries" => "Battlecries triggered this game.",
+        "Deathrattles" => "Deathrattles triggered this game.",
+        "Spells cast" => "Spells you cast this game.",
+        _ => "",
+    }
+}
+
+// --- Pages -------------------------------------------------------------------
+
+fn general_page() -> GtkBox {
+    let p = page("General", None);
+    section(&p, "Display");
+    let size_now = match ul::ui_scale_choice() {
+        None => 0,
+        Some(1) => 1,
+        _ => 2,
+    };
+    let size = seg(&["Auto", "1x", "2x"], size_now, |i| ul::set_ui_scale_choice([None, Some(1), Some(2)][i]));
+    p.append(&row("Overall size", Some("Auto is 2x on 4K screens. Applies after a restart."), &size));
+    let restart = action("Restart now", || {
+        if crate::services::updater::spawn_restart()
+            && let Some(app) = gtk4::gio::Application::default()
+        {
+            use gtk4::prelude::ApplicationExt;
+            app.quit();
+        }
+    });
+    p.append(&row("Restart the tracker", Some("To apply a new size."), &restart));
+    let style_now = match ul::tribe_icons() {
+        TribeIcons::Letters => 1,
+        TribeIcons::Symbols => 2,
+        _ => 0,
+    };
+    let style = seg(&["Card art", "Letters", "Symbols"], style_now, |i| {
+        ul::set_tribe_icons([TribeIcons::Art, TribeIcons::Letters, TribeIcons::Symbols][i]);
+    });
+    p.append(&row("Tribe icons", Some("Next to the portraits and in the lobby row."), &style));
+
+    section(&p, "Panels");
+    let buttons = GtkBox::new(Orientation::Horizontal, 8);
+    buttons.append(&action("Move panels", || crate::ui::layer::set_edit_mode(true)));
+    buttons.append(&action("Reset positions", crate::ui::layer::reset_positions));
+    p.append(&row(
+        "Layout mode",
+        Some("Drag panels, mouse wheel to resize, click a counter to switch it. Click ⇲ on the bar when done."),
+        &buttons,
+    ));
+    p
+}
+
+fn portraits_page() -> GtkBox {
+    let p = page("Portraits & lobby", None);
+    section(&p, "By the portraits");
+    p.append(&row(
+        "Names and ratings",
+        Some("Everyone's name and MMR on their portrait (the MMR button on the bar)."),
+        &onoff(!ul::ratings_hidden(), |on| ul::set_ratings_hidden(!on)),
+    ));
+    p.append(&row(
+        "Tavern tier and main tribe",
+        Some("Tier shield and the tribe their board leans on, with the count (the Tribes button on the bar)."),
+        &onoff(ul::on(opt::PORTRAIT_TRIBES, true), |on| ul::set_on(opt::PORTRAIT_TRIBES, on)),
+    ));
+    section(&p, "Lobby");
+    p.append(&row(
+        "Lobby tribes row",
+        Some("The five tribes in this game, top-left."),
+        &onoff(ul::on(opt::LOBBY_TRIBES, true), |on| ul::set_on(opt::LOBBY_TRIBES, on)),
+    ));
+    p
+}
+
+fn counters_page() -> GtkBox {
+    let master = onoff(ul::on(opt::COUNTERS, true), |on| ul::set_on(opt::COUNTERS, on));
+    let p = page("Counters", Some(master));
+    section(&p, "Look");
+    let look_now = usize::from(ul::choice(opt::COUNTER_LOOK, "tiles") == "pills");
+    p.append(&row(
+        "Style",
+        Some("Tiles with names, or round pills with just the picture and number."),
+        &seg(&["Tiles", "Pills"], look_now, |i| ul::set_choice(opt::COUNTER_LOOK, ["tiles", "pills"][i])),
+    ));
+    p.append(&row(
+        "Names on pills",
+        None,
+        &onoff(ul::on(opt::COUNTER_NAMES, false), |on| ul::set_on(opt::COUNTER_NAMES, on)),
+    ));
+    section(&p, "Each counter");
+    let hint = Label::new(Some("On · off for this game only · off until you switch it back"));
+    hint.add_css_class("row-desc");
+    hint.set_xalign(0.0);
+    p.append(&hint);
+    for &(name, kind) in ALL_COUNTERS {
+        let card = GtkBox::new(Orientation::Horizontal, 12);
+        card.add_css_class("card");
+        let pic = DrawingArea::new();
+        let size = if kind == CounterKind::Buff { 34 } else { 30 };
+        pic.set_content_width(size);
+        pic.set_content_height(size);
+        pic.set_valign(gtk4::Align::Center);
+        let (id, letter) = crate::ui::panels::counters_panel::art(name);
+        pic.set_draw_func(move |_, cr, w, h| {
+            let (w, h) = (f64::from(w), f64::from(h));
+            crate::ui::tribe_icons::draw_card_disc(cr, id, letter, w / 2.0, h / 2.0, w.min(h) / 2.0 - 1.0);
+        });
+        let p2 = pic.clone();
+        crate::ui::tribe_icons::on_art_loaded(move || p2.queue_draw());
+        card.append(&pic);
+        let r = row(name, Some(counter_desc(name)), &seg(
+            &["On", "This game", "Off"],
+            usize::from(ul::counter_state(name)),
+            move |i| ul::set_counter_state(name, i as u8),
+        ));
+        r.set_hexpand(true);
+        card.append(&r);
+        p.append(&card);
+    }
+    p
+}
+
+fn boards_page() -> GtkBox {
+    let master = onoff(ul::on(opt::BOARD_POPUP, true), |on| ul::set_on(opt::BOARD_POPUP, on));
+    let p = page("Opponents' last boards", Some(master));
+    let desc = Label::new(Some(
+        "Hover a portrait for the board that player last fought you with, when they reached each tier, their triples and main tribe.",
+    ));
+    desc.add_css_class("row-desc");
+    desc.set_xalign(0.0);
+    desc.set_wrap(true);
+    p.append(&desc);
+    section(&p, "Look");
+    let now = usize::from(ul::choice(opt::BOARD_LOOK, "new") == "classic");
+    p.append(&row(
+        "Style",
+        Some("New: dark-and-gold with the tier timeline. Classic: the earlier look."),
+        &seg(&["New", "Classic"], now, |i| ul::set_choice(opt::BOARD_LOOK, ["new", "classic"][i])),
+    ));
+    p
+}
+
+fn minions_page() -> GtkBox {
+    let master = onoff(!ul::minions_hidden(), |on| ul::set_minions_hidden(!on));
+    let p = page("Minion list", Some(master));
+    let desc = Label::new(Some(
+        "Tiers, the lobby's tribes, keywords (Eco included), tavern spells and comp guides, top right. The ML button on the bar does the same.",
+    ));
+    desc.add_css_class("row-desc");
+    desc.set_xalign(0.0);
+    desc.set_wrap(true);
+    p.append(&desc);
+    p
+}
+
+fn session_page() -> GtkBox {
+    let p = page("Session & odds", None);
+    p.append(&row(
+        "Session panel",
+        Some("Today's games, top-4s, average place and rating change."),
+        &onoff(ul::on(opt::SESSION, true), |on| ul::set_on(opt::SESSION, on)),
+    ));
+    p.append(&row(
+        "Combat odds",
+        Some("Win/tie/loss chances against your next opponent. Needs Node.js."),
+        &onoff(ul::on(opt::ODDS, true), |on| ul::set_on(opt::ODDS, on)),
+    ));
+    p
+}
+
+fn app_page() -> GtkBox {
+    let p = page("App & updates", None);
+    let v = Label::new(Some(&format!("BG Tracker for Linux v{}", crate::services::updater::VERSION)));
+    v.add_css_class("version");
+    v.set_xalign(0.0);
+    p.append(&v);
+    section(&p, "Updates");
+    p.append(&row(
+        "Automatic updates",
+        Some("Checks GitHub for a new version and updates itself (AppImage only). Applies from the next start."),
+        &onoff(ul::on(opt::AUTO_UPDATE, true), |on| ul::set_on(opt::AUTO_UPDATE, on)),
+    ));
+    let links = GtkBox::new(Orientation::Horizontal, 8);
+    links.append(&action("Patch notes", || {
+        open_url("https://github.com/HeIIKaiser/bg-tracker-linux/blob/main/CHANGELOG.md")
+    }));
+    links.append(&action("GitHub", || open_url("https://github.com/HeIIKaiser/bg-tracker-linux")));
+    p.append(&row("Project", Some("Bug reports and ideas are welcome on GitHub."), &links));
+    p
+}
+
+// --- The window --------------------------------------------------------------
+
+/// Whether a page's feature is on (the dot next to it); None = no dot.
+fn page_on(name: &str) -> Option<bool> {
+    Some(match name {
+        "Portraits & lobby" => !ul::ratings_hidden() || ul::on(opt::PORTRAIT_TRIBES, true),
+        "Counters" => ul::on(opt::COUNTERS, true),
+        "Opponents' last boards" => ul::on(opt::BOARD_POPUP, true),
+        "Minion list" => !ul::minions_hidden(),
+        "Session & odds" => ul::on(opt::SESSION, true) || ul::on(opt::ODDS, true),
+        _ => return None,
+    })
+}
+
+fn build() -> Window {
+    let window = Window::builder()
+        .title("BG Tracker · Settings")
+        .default_width(860)
+        .default_height(820)
+        .build();
+    window.add_css_class("bgt-settings");
+    let css = CssProvider::new();
+    css.load_from_string(CSS);
+    gtk4::style_context_add_provider_for_display(&WidgetExt::display(&window), &css, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+
+    let outer = GtkBox::new(Orientation::Horizontal, 0);
+    let sidebar = GtkBox::new(Orientation::Vertical, 4);
+    sidebar.add_css_class("sidebar");
+    sidebar.set_size_request(240, -1);
+    let stack = Stack::new();
+    stack.set_hexpand(true);
+    stack.set_transition_type(gtk4::StackTransitionType::None);
+
+    let pages: Vec<(&str, GtkBox)> = vec![
+        ("General", general_page()),
+        ("Portraits & lobby", portraits_page()),
+        ("Counters", counters_page()),
+        ("Opponents' last boards", boards_page()),
+        ("Minion list", minions_page()),
+        ("Session & odds", session_page()),
+        ("App & updates", app_page()),
+    ];
+    let navs: Rc<RefCell<Vec<(Button, Option<GtkBox>, &'static str)>>> = Rc::default();
+    for (name, content) in pages {
+        let scroll = ScrolledWindow::builder().hscrollbar_policy(gtk4::PolicyType::Never).child(&content).build();
+        stack.add_named(&scroll, Some(name));
+        let b = Button::new();
+        b.add_css_class("nav");
+        let inner = GtkBox::new(Orientation::Horizontal, 8);
+        let l = Label::new(Some(name));
+        l.set_xalign(0.0);
+        l.set_hexpand(true);
+        inner.append(&l);
+        let dot = page_on(name).map(|_| {
+            let d = GtkBox::new(Orientation::Horizontal, 0);
+            d.add_css_class("dot");
+            d.set_valign(gtk4::Align::Center);
+            inner.append(&d);
+            d
+        });
+        b.set_child(Some(&inner));
+        let st = stack.clone();
+        let nv = Rc::clone(&navs);
+        b.connect_clicked(move |_| {
+            st.set_visible_child_name(name);
+            for (b, _, n) in nv.borrow().iter() {
+                if *n == name {
+                    b.add_css_class("selected");
+                } else {
+                    b.remove_css_class("selected");
+                }
+            }
+        });
+        sidebar.append(&b);
+        navs.borrow_mut().push((b, dot, name));
+    }
+    if let Some((b, _, _)) = navs.borrow().first() {
+        b.add_css_class("selected");
+    }
+    let spacer = GtkBox::new(Orientation::Vertical, 0);
+    spacer.set_vexpand(true);
+    sidebar.append(&spacer);
+    let support = Button::with_label("Ko-fi · support the project");
+    support.add_css_class("support");
+    support.connect_clicked(|_| open_url("https://ko-fi.com/kaiser384"));
+    sidebar.append(&support);
+
+    outer.append(&sidebar);
+    outer.append(&stack);
+    window.set_child(Some(&outer));
+
+    // Keep the dots in step with the settings (the bar can change them too).
+    let nv = Rc::clone(&navs);
+    let last = std::cell::Cell::new(u64::MAX);
+    let w = window.downgrade();
+    glib::timeout_add_local(Duration::from_millis(300), move || {
+        if w.upgrade().is_none() {
+            return glib::ControlFlow::Break;
+        }
+        if last.replace(ul::rev()) != ul::rev() {
+            for (_, dot, name) in nv.borrow().iter() {
+                if let (Some(d), Some(on)) = (dot, page_on(name)) {
+                    if on {
+                        d.add_css_class("on");
+                    } else {
+                        d.remove_css_class("on");
+                    }
+                }
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+    window
+}
+
+/// Opens a page by name (screenshots and links).
+pub fn open_page(name: &str) {
+    open();
+    OPEN.with(|o| {
+        if let Some(w) = o.borrow().as_ref()
+            && let Some(outer) = w.child().and_downcast::<GtkBox>()
+            && let Some(stack) = outer.last_child().and_downcast::<Stack>()
+        {
+            stack.set_visible_child_name(name);
+            if let Some(sidebar) = outer.first_child() {
+                let mut c = sidebar.first_child();
+                while let Some(b) = c {
+                    let is = b
+                        .first_child()
+                        .and_then(|i| i.first_child())
+                        .and_downcast::<Label>()
+                        .is_some_and(|l| l.text() == name);
+                    if is {
+                        b.add_css_class("selected");
+                    } else {
+                        b.remove_css_class("selected");
+                    }
+                    c = b.next_sibling();
+                }
+            }
+        }
+    });
+}
