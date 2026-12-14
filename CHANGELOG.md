@@ -2,6 +2,13 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.10.1
+
+- **Triples** in the last-board hover now come from the game log for every player
+  (the game's memory only had them for portraits you had hovered).
+- `--memory-find-field`: finds which part of the game holds something (for reading
+  your recent games from the Battlegrounds menu next).
+
 ## v0.10.0 (2026-12-14)
 
 - **Settings window** (⚙ on the control bar, replaces A/1x/2x), laid out like the

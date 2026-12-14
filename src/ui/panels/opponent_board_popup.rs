@@ -963,7 +963,12 @@ impl OpponentBoardPopup {
             max_tier: live.max_tier.clamp(6, 7),
             steps: player.map(crate::services::tier_history::steps).unwrap_or_default(),
             current: tile.as_ref().and_then(|t| t.tier),
-            triples: tile.as_ref().and_then(|t| t.triples),
+            // Memory knows triples only for portraits hovered once; the log
+            // has them for everyone.
+            triples: tile
+                .as_ref()
+                .and_then(|t| t.triples)
+                .or_else(|| player.and_then(|id| live.triples.iter().find(|(p, _)| *p == id).map(|(_, n)| *n))),
             tribe: tile.as_ref().and_then(|t| t.tribe).and_then(|(r, n)| {
                 Some((crate::services::minion_pool::Tribe::from_race_id(r)?, n))
             }),

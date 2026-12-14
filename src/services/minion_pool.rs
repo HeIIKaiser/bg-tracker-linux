@@ -500,6 +500,9 @@ pub struct Live {
     pub places: Vec<(i32, i32)>,
     /// Battlegrounds turn (round), 0 before the first.
     pub turn: i32,
+    /// (player id, triples this game) from the log's PLAYER_TRIPLES on each
+    /// hero; the memory reader only knows triples for portraits hovered once.
+    pub triples: Vec<(i32, i32)>,
     /// A Timewarped Thief / Master Thief is offered or in your hand
     /// (`Thief::Master` keeps stats, `Thief::Plain` sets them to 20/20).
     pub thief: Option<Thief>,
@@ -649,9 +652,18 @@ pub fn observe_state(state: &GameState) {
     let mut shop = HashSet::new();
     let mut duos = false;
     let mut thief: Option<Thief> = None;
+    let mut triples: std::collections::BTreeMap<i32, i32> = std::collections::BTreeMap::new();
     for e in state.entities().iter() {
         if !duos && tag_by_name(e, "BACON_DUO_TEAMMATE_PLAYER_ID").is_some_and(|v| v > 0) {
             duos = true;
+        }
+        if let (Some(n), Some(pid)) = (
+            tag_by_name(e, "PLAYER_TRIPLES").or_else(|| tag_by_name(e, "1447")),
+            e.get_tag(GameTag::PlayerId),
+        ) && (1..=8).contains(&pid)
+        {
+            let t = triples.entry(pid).or_insert(0);
+            *t = (*t).max(n);
         }
         let Some(id) = e.card_id() else { continue };
         let theirs = match (bob_pid, my_pid) {
@@ -726,6 +738,7 @@ pub fn observe_state(state: &GameState) {
         },
         turn: state.bg_turn(),
         thief,
+        triples: triples.into_iter().collect(),
     };
     // Tier progression: a new game starts over, then every player's tier.
     if live.in_game && !t.live.in_game {
@@ -744,6 +757,7 @@ pub fn observe_state(state: &GameState) {
         || live.places != t.live.places
         || live.turn != t.live.turn
         || live.thief != t.live.thief
+        || live.triples != t.live.triples
         || live.duos != t.live.duos;
     if changed {
         if live.tribes != t.live.tribes {

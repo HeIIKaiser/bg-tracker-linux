@@ -284,6 +284,29 @@ impl<M: Memory> Mono<M> {
         Ok(out)
     }
 
+    /// Every class in Assembly-CSharp: (namespace, name, class).
+    fn all_classes(&self) -> Result<Vec<(String, String, u64)>, MemError> {
+        let cache = self.image + off::IMAGE_CLASS_CACHE;
+        let size = self.r.u32(cache + off::HASH_SIZE)? as u64;
+        let table = self.r.ptr(cache + off::HASH_TABLE)?;
+        if size == 0 || size > 1_000_000 || table == 0 {
+            return Err(MemError::NotFound(format!("class cache looks wrong (size {size})")));
+        }
+        let mut out = Vec::new();
+        for i in 0..size {
+            let mut class = self.r.ptr(table + i * 8)?;
+            let mut chain = 0;
+            while class != 0 && chain < 10_000 {
+                let n = self.r.cstr(self.r.ptr(class + off::CLASS_NAME)?, 256)?;
+                let ns = self.r.cstr(self.r.ptr(class + off::CLASS_NAMESPACE)?, 256).unwrap_or_default();
+                out.push((ns, n, class));
+                class = self.r.ptr(class + off::CLASS_NEXT_CACHE)?;
+                chain += 1;
+            }
+        }
+        Ok(out)
+    }
+
     /// Fields of a class and its parents.
     fn fields(&self, class: u64) -> Result<Vec<Field>, MemError> {
         let mut out = Vec::new();
@@ -871,6 +894,72 @@ pub fn probe() -> i32 {
     // `--memory-find word ...`: list matching classes and their fields
     // (to find where the game keeps something, e.g. your recent games).
     let args: Vec<String> = std::env::args().collect();
+    // `--memory-find-field word ...`: classes holding a field whose name
+    // contains a word, with whether the class has a live instance.
+    if let Some(i) = args.iter().position(|a| a == "--memory-find-field") {
+        let mut words: Vec<String> = args[i + 1..].iter().map(|w| w.to_lowercase()).collect();
+        if words.is_empty() {
+            words = ["pastgame", "gamestats", "lastgames", "recentgames"].iter().map(|w| w.to_string()).collect();
+        }
+        println!("  Classes with a field matching {words:?}:");
+        match mono.all_classes() {
+            Ok(list) => {
+                for (ns, name, class) in list {
+                    let Ok(fields) = mono.fields(class) else { continue };
+                    let hits: Vec<&Field> = fields
+                        .iter()
+                        .filter(|f| words.iter().any(|w| f.name.to_lowercase().contains(w.as_str())))
+                        .collect();
+                    if hits.is_empty() {
+                        continue;
+                    }
+                    // A singleton? Read s_instance and the matching fields.
+                    let instance = fields
+                        .iter()
+                        .find(|f| f.is_static && f.name == "s_instance")
+                        .and_then(|f| {
+                            let data = mono.static_data(class).ok()?;
+                            (data != 0).then(|| mono.r.ptr(data + f.offset as u64).ok()).flatten()
+                        })
+                        .unwrap_or(0);
+                    let shown: Vec<String> = hits
+                        .iter()
+                        .map(|f| {
+                            let mut t = if f.is_static { format!("static {}", f.name) } else { f.name.clone() };
+                            if !f.is_static && instance != 0
+                                && let Ok(v) = mono.r.ptr(instance + f.offset as u64)
+                            {
+                                t.push_str(&format!(" = {v:#x}"));
+                                if v != 0 {
+                                    for size in ["_size", "count", "m_count"] {
+                                        if let Ok(n) = mono.obj_i32(v, size) {
+                                            t.push_str(&format!(" ({size} {n})"));
+                                            break;
+                                        }
+                                    }
+                                    if let Ok(c) = mono.object_class(v)
+                                        && let Ok(cn) = mono.r.ptr(c + off::CLASS_NAME).and_then(|p| mono.r.cstr(p, 256))
+                                    {
+                                        t.push_str(&format!(" [{cn}]"));
+                                    }
+                                }
+                            }
+                            t
+                        })
+                        .collect();
+                    let inst = if instance != 0 { format!("  s_instance {instance:#x}") } else { String::new() };
+                    println!(
+                        "    {}{}{}  [{}]",
+                        if ns.is_empty() { String::new() } else { format!("{ns}.") },
+                        name,
+                        inst,
+                        shown.join(", ")
+                    );
+                }
+            }
+            Err(e) => println!("    {e}"),
+        }
+    }
     if let Some(i) = args.iter().position(|a| a == "--memory-find") {
         let mut words: Vec<String> = args[i + 1..].iter().map(|w| w.to_lowercase()).collect();
         if words.is_empty() {
