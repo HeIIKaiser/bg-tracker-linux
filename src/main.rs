@@ -843,7 +843,7 @@ fn main() -> glib::ExitCode {
                         let history = boards_clone.history(&s.game_id, opp.player_number);
                         resolve_hero_display(s, &history)
                     });
-                    popup_clone.show(&opp.display_name, snapshot.as_ref(), hero.as_ref(), x, y);
+                    popup_clone.show(&opp.display_name, Some(opp.player_number), snapshot.as_ref(), hero.as_ref(), x, y);
                 }
                 None => {
                     popup_clone.hide();
@@ -867,7 +867,7 @@ fn main() -> glib::ExitCode {
                                 let history = boards.history(&s.game_id, opp.player_number);
                                 resolve_hero_display(s, &history)
                             });
-                            popup.show(&opp.display_name, snapshot.as_ref(), hero.as_ref(), 0, 0);
+                            popup.show(&opp.display_name, Some(opp.player_number), snapshot.as_ref(), hero.as_ref(), 0, 0);
                         }
                         None => popup.hide(),
                     }
@@ -898,7 +898,7 @@ fn main() -> glib::ExitCode {
                                 .find(|(id, _)| *id == opp.player_number)
                                 .map(|(_, n)| n.split('#').next().unwrap_or(n).to_string())
                                 .unwrap_or(opp.display_name.clone());
-                            popup.show(&name, snapshot.as_ref(), hero.as_ref(), 0, 0);
+                            popup.show(&name, Some(opp.player_number), snapshot.as_ref(), hero.as_ref(), 0, 0);
                         }
                         None => popup.hide(),
                     }

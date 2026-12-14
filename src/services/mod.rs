@@ -17,6 +17,7 @@ pub mod opponent_board;
 pub mod sim_mapper;
 pub mod session;
 pub mod simulator;
+pub mod tier_history;
 pub mod updater;
 pub mod window_detector;
 pub mod x11_geometry;

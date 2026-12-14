@@ -11,6 +11,13 @@ The tracker updates itself; these are the changes in each version.
 - **Lobby tribes row** at the top-left: the five tribes in this game.
 - **Pick your icon style** with the new **Tribes** button: card art, letters or
   symbols (or off). Remembered between runs.
+- **Tier progression** in the last-board hover: the turn each opponent reached each
+  tavern tier ("T2 turn 2 · T3 turn 4 · T4 turn 6"), like HDT and Firestone.
+- **Counters redone as separate tiles** with card pictures instead of one box of text.
+- **Every counter can be switched off on its own**, for this game or for good: in
+  layout mode (⇲) all counters show; click one to switch it.
+- **Gold spent** counters: this turn (Lovesick Balladist's buff) and this game
+  (Thorim, the 45-gold Timewarp hero).
 - `--memory-probe` also prints each portrait's tier and tribe counts.
 
 ## v0.9.0 (2026-12-14)

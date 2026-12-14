@@ -34,7 +34,9 @@ or Firestone.
   pick (the **Tribes** button). Needs memory reading.
 - **Last seen board on hover.** Hover an opponent's portrait and their board from the
   last time you saw it pops up, drawn like the game's board: art, attack/health,
-  tavern tier, golden frame, taunt, divine shield, reborn, venom, windfury.
+  tavern tier, golden frame, taunt, divine shield, reborn, venom, windfury. Above the
+  board: **when they reached each tier** ("T2 turn 2 · T3 turn 4 · T4 turn 6"), to
+  judge tempo against tiering.
 - **Opponents panel** (OP) with everyone's last boards. *(from the original project)*
 
 ![Names and ratings on the portraits](docs/images/portrait-ratings.png)
@@ -57,12 +59,16 @@ or Firestone.
   not in your lobby go to the bottom.
 - Click a comp for its core and add-on minions, when to commit and how to play.
 
+![Counters, and the same in layout mode with Deathrattles switched off](docs/images/counters.png)
 ![Comp guides](docs/images/comps.png) ![A comp](docs/images/comp-guide.png)
 
 **Your game**
-- **Counters strip:** lingering buffs and economy that the game hides, non-zero only:
-  Blood Gem, tavern spell, Elemental, Pirate and Volumizer buffs, gold next turn,
-  free refreshes, fodders in the next refresh, plus "this game" tallies.
+- **Counters:** lingering buffs and economy that the game hides, each as its own small
+  tile with a card picture, shown once they have a value: Blood Gem, tavern spell,
+  Elemental, Pirate and Volumizer buffs, gold next turn, free refreshes, fodders in the
+  next refresh, **gold spent this turn** (Lovesick Balladist) and **this game** (Thorim,
+  the 45-gold Timewarp hero), plus "this game" tallies. Any counter can be switched
+  off, for one game or for good (see layout mode below).
 - **Session panel:** today's games (a day starts at 06:00), top-4 wins/losses,
   average placement, your rating at the start vs now, and the last game's change.
 - **Combat odds** against your next opponent. *(from the original project, needs Node.js)*
@@ -218,6 +224,10 @@ Click **⇲**. Every panel gets a dashed outline and takes the mouse:
 
 The card preview of the minion list shows a sample card in layout mode, so it can be
 moved and resized too.
+
+Layout mode also lists every counter, including the ones with nothing to show yet.
+Click one (without dragging) to switch it: **shown → off this game → off for good →
+shown**. "Off this game" comes back in the next game; "off for good" is saved.
 
 Click **⇲** again to finish. Positions and sizes are saved per panel and kept relative
 to the game window, so they survive restarts and resolution changes. Outside layout

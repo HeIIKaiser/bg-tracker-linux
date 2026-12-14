@@ -63,6 +63,8 @@ const VOLUMIZER_HP: Tag = tag("4469", &["BACON_VOLUMIZER_HEALTH_BUFF"]);
 const GOLD_NEXT: Tag = tag("4286", &["BACON_PLAYER_EXTRA_GOLD_NEXT_TURN"]);
 const GOLD_OVERDRAWN: Tag = tag("4287", &["BACON_PLAYER_OVERDRAWN_GOLD_NEXT_TURN"]);
 const FREE_REFRESH: Tag = tag("4536", &["BACON_FREE_REFRESH_COUNT"]);
+const GOLD_USED_TURN: Tag = tag("25", &["RESOURCES_USED"]);
+const GOLD_SPENT_GAME: Tag = tag("418", &["NUM_RESOURCES_SPENT_THIS_GAME"]);
 const FODDERS: Tag = tag("4664", &["BACON_FODDERS_IN_REFRESH", "BACON_FODDER_TOOLTIP"]);
 
 /// "This game" tallies, shown when non-zero.
@@ -130,6 +132,20 @@ pub fn counters_for(state: &GameState) -> Vec<Counter> {
     if fr != 0 {
         out.push(Counter { label: "Free refreshes", value: fr.to_string(), kind: CounterKind::Buff });
     }
+    // Gold spent: the game keeps a running total; this turn is the total
+    // minus where it stood when the turn's gold was reset.
+    let spent = read(&ents, &GOLD_SPENT_GAME);
+    if spent > 0 {
+        let used = read(&ents, &GOLD_USED_TURN);
+        let mut base = SPENT_AT_TURN_START.load(Ordering::Relaxed);
+        if used == 0 || base < 0 || base > spent {
+            // New turn, a new game, or started mid-turn.
+            base = spent - used;
+            SPENT_AT_TURN_START.store(base, Ordering::Relaxed);
+        }
+        out.push(Counter { label: "Gold spent this turn", value: (spent - base).to_string(), kind: CounterKind::Buff });
+        out.push(Counter { label: "Gold spent this game", value: spent.to_string(), kind: CounterKind::Tally });
+    }
     let fod = read(&ents, &FODDERS);
     if fod != 0 {
         out.push(Counter { label: "Fodders next refresh", value: fod.to_string(), kind: CounterKind::Buff });
@@ -142,6 +158,31 @@ pub fn counters_for(state: &GameState) -> Vec<Counter> {
     }
     out
 }
+
+/// The game's gold-spent total when this turn started.
+static SPENT_AT_TURN_START: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// Every counter there is, in display order (layout mode lists them all so
+/// they can be switched on and off before they ever show up).
+pub const ALL_COUNTERS: &[(&str, CounterKind)] = &[
+    ("Blood Gem", CounterKind::Buff),
+    ("Tavern spells", CounterKind::Buff),
+    ("Elementals", CounterKind::Buff),
+    ("Pirates", CounterKind::Buff),
+    ("Volumizer", CounterKind::Buff),
+    ("Gold next turn", CounterKind::Buff),
+    ("Free refreshes", CounterKind::Buff),
+    ("Fodders next refresh", CounterKind::Buff),
+    ("Gold spent this turn", CounterKind::Buff),
+    ("Gold spent this game", CounterKind::Tally),
+    ("Elementals played", CounterKind::Tally),
+    ("Beasts summoned", CounterKind::Tally),
+    ("Pirates summoned", CounterKind::Tally),
+    ("Magnetized", CounterKind::Tally),
+    ("Battlecries", CounterKind::Tally),
+    ("Deathrattles", CounterKind::Tally),
+    ("Spells cast", CounterKind::Tally),
+];
 
 static COUNTERS: Mutex<Vec<Counter>> = Mutex::new(Vec::new());
 /// Bumped whenever [`COUNTERS`] changes, so the UI only redraws on change.
@@ -193,6 +234,14 @@ pub fn observe_battle_tag(tag: Option<&str>) {
     {
         info!("Session: local player is {}", name);
         *n = Some(name.to_string());
+    }
+}
+
+/// Sets the counters directly (demos and screenshots).
+pub fn demo_set_counters(v: Vec<Counter>) {
+    if let Ok(mut c) = COUNTERS.lock() {
+        *c = v;
+        COUNTERS_REV.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -446,6 +495,49 @@ mod tests {
                 "Battlecries 9",
             ]
         );
+    }
+
+    #[test]
+    fn gold_spent_this_turn_and_game() {
+        // New turn: used reset to 0 with 6 spent so far.
+        let st = state_with(&[("NUM_RESOURCES_SPENT_THIS_GAME", 6), ("RESOURCES_USED", 0)], &[]);
+        assert_eq!(shown(&st), vec!["Gold spent this turn 0", "Gold spent this game 6"]);
+        // Bought a minion and rolled once.
+        let st = state_with(&[("NUM_RESOURCES_SPENT_THIS_GAME", 10), ("RESOURCES_USED", 4)], &[]);
+        assert_eq!(shown(&st), vec!["Gold spent this turn 4", "Gold spent this game 10"]);
+        // Logged by number.
+        let st = state_with(&[("418", 12), ("25", 6)], &[]);
+        assert_eq!(shown(&st), vec!["Gold spent this turn 6", "Gold spent this game 12"]);
+    }
+
+    #[test]
+    fn every_counter_is_listed_once() {
+        let st = state_with(
+            &[
+                ("BACON_BLOODGEMBUFFATKVALUE", 1),
+                ("TAVERN_SPELL_ATTACK_INCREASE", 1),
+                ("BACON_ELEMENTAL_BUFFATKVALUE", 1),
+                ("BACON_PIRATE_BUFFATKVALUE", 1),
+                ("BACON_VOLUMIZER_ATTACK_BUFF", 1),
+                ("BACON_PLAYER_EXTRA_GOLD_NEXT_TURN", 1),
+                ("BACON_FREE_REFRESH_COUNT", 1),
+                ("BACON_FODDERS_IN_REFRESH", 1),
+                ("NUM_RESOURCES_SPENT_THIS_GAME", 1),
+                ("BACON_ELEMENTAL_PLAY_COUNTER", 1),
+                ("BACON_BEASTS_SUMMONED_THIS_GAME", 1),
+                ("BACON_PIRATES_SUMMONED_THIS_GAME", 1),
+                ("BACON_NUM_MAGNETIZE_THIS_GAME", 1),
+                ("BATTLECRIES_TRIGGERED_THIS_GAME", 1),
+                ("DEATHRATTLES_TRIGGERED_THIS_GAME", 1),
+                ("NUM_SPELLS_PLAYED_THIS_GAME", 1),
+            ],
+            &[],
+        );
+        let mut got: Vec<&str> = counters_for(&st).iter().map(|c| c.label).collect();
+        let mut all: Vec<&str> = ALL_COUNTERS.iter().map(|(n, _)| *n).collect();
+        got.sort();
+        all.sort();
+        assert_eq!(got, all);
     }
 
     #[test]

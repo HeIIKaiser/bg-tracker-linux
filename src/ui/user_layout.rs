@@ -32,6 +32,9 @@ pub struct UserLayout {
     /// How tribes are drawn next to the portraits and in the lobby row.
     #[serde(default)]
     pub tribe_icons: TribeIcons,
+    /// Counters switched off for good (by name).
+    #[serde(default)]
+    pub hidden_counters: Vec<String>,
 }
 
 /// Tribe icon style (a setting), or off.
@@ -183,5 +186,21 @@ pub fn tribe_icons() -> TribeIcons {
 /// Sets the tribe icon style (saved).
 pub fn set_tribe_icons(style: TribeIcons) {
     with(|l| l.tribe_icons = style);
+    save();
+}
+
+/// Whether a counter is switched off for good.
+pub fn counter_hidden(name: &str) -> bool {
+    with(|l| l.hidden_counters.iter().any(|n| n == name))
+}
+
+/// Switches a counter off for good, or back on (saved).
+pub fn set_counter_hidden(name: &str, hidden: bool) {
+    with(|l| {
+        l.hidden_counters.retain(|n| n != name);
+        if hidden {
+            l.hidden_counters.push(name.to_string());
+        }
+    });
     save();
 }

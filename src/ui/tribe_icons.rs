@@ -97,9 +97,8 @@ pub fn on_art_loaded(f: impl Fn() + 'static) {
     with_art(|a| a.listeners.push(Rc::new(f)));
 }
 
-/// The picture for a tribe, starting the download the first time.
-fn art(t: Tribe) -> Option<gdk_pixbuf::Pixbuf> {
-    let id = art_card(t);
+/// A card's art, starting the download the first time.
+pub fn card_art(id: &'static str) -> Option<gdk_pixbuf::Pixbuf> {
     let (have, service) = with_art(|a| {
         if let Some(p) = a.images.get(id) {
             return (Some(p.clone()), None);
@@ -120,6 +119,37 @@ fn art(t: Tribe) -> Option<gdk_pixbuf::Pixbuf> {
         });
     }
     have
+}
+
+/// The picture for a tribe.
+fn art(t: Tribe) -> Option<gdk_pixbuf::Pixbuf> {
+    card_art(art_card(t))
+}
+
+/// A card's art in a round gold frame; until it loads, a dark disc with
+/// `fallback` (a letter or two).
+pub fn draw_card_disc(cr: &Context, id: &'static str, fallback: &str, x: f64, y: f64, r: f64) {
+    let _ = cr.save();
+    cr.new_path();
+    match card_art(id) {
+        Some(p) => art_icon(cr, &p, x, y, r),
+        None => {
+            cr.arc(x, y, r, 0.0, TAU);
+            cr.set_source_rgb(0.12, 0.1, 0.16);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgb(GOLD.0, GOLD.1, GOLD.2);
+            cr.set_line_width(r * 0.14);
+            let _ = cr.stroke();
+            cr.select_font_face("Sans", FontSlant::Normal, FontWeight::Bold);
+            cr.set_font_size(r * 0.8);
+            if let Ok(e) = cr.text_extents(fallback) {
+                cr.move_to(x - e.width() / 2.0 - e.x_bearing(), y + e.height() / 2.0);
+                let _ = cr.show_text(fallback);
+            }
+        }
+    }
+    let _ = cr.restore();
+    cr.new_path();
 }
 
 // ---------------------------------------------------------------------------

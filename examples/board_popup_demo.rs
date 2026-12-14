@@ -49,7 +49,10 @@ fn main() -> glib::ExitCode {
         let popup = std::rc::Rc::new(popup);
         let p = popup.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
-            p.show("Heistbaron Togwaggle", Some(&snap), None, 0, 0);
+            for (tier, turn) in [(2, 2), (3, 4), (4, 6), (5, 9)] {
+                battlegrounds_tracker::services::tier_history::observe(3, tier, turn);
+            }
+            p.show("Heistbaron Togwaggle", Some(3), Some(&snap), None, 0, 0);
         });
         std::mem::forget((popup, hold));
     });

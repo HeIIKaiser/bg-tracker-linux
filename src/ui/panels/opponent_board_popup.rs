@@ -609,6 +609,8 @@ pub struct OpponentBoardPopup {
     hp_label: Label,
     staleness_label: Label,
     ghost_label: Label,
+    /// When they reached each tavern tier.
+    tiers_label: Label,
     hero_orb: Rc<ArtTile>,
     board_box: GtkBox,
     no_board_label: Label,
@@ -701,7 +703,14 @@ impl OpponentBoardPopup {
         no_board_label.add_css_class("no-screenshot");
         no_board_label.set_visible(false);
 
+        // Tier progression: "T2 turn 2 · T3 turn 4 · ..."
+        let tiers_label = Label::new(None::<&str>);
+        tiers_label.add_css_class("opponent-tiers");
+        tiers_label.set_halign(gtk4::Align::Start);
+        tiers_label.set_visible(false);
+
         container.append(&header);
+        container.append(&tiers_label);
         container.append(&board_box);
         container.append(&no_board_label);
 
@@ -714,6 +723,7 @@ impl OpponentBoardPopup {
             hp_label,
             staleness_label,
             ghost_label,
+            tiers_label,
             hero_orb,
             board_box,
             no_board_label,
@@ -745,6 +755,7 @@ impl OpponentBoardPopup {
     pub fn show(
         &self,
         player_name: &str,
+        player: Option<i32>,
         snapshot: Option<&BoardSnapshot>,
         hero: Option<&HeroDisplay>,
         _x: i32,
@@ -757,6 +768,12 @@ impl OpponentBoardPopup {
         );
 
         Self::clear_board(&self.board_box);
+
+        let tiers = player
+            .or(snapshot.map(|s| s.player_number))
+            .and_then(crate::services::tier_history::line);
+        self.tiers_label.set_text(tiers.as_deref().unwrap_or(""));
+        self.tiers_label.set_visible(tiers.is_some());
 
         match snapshot {
             None => {
@@ -977,6 +994,11 @@ pub const BOARD_POPUP_CSS: &str = r#"
 .opponent-turn {
     font-size: 12px;
     color: #aaaaaa;
+}
+.opponent-tiers {
+    font-size: 12px;
+    font-weight: bold;
+    color: #d9a8ff;
 }
 
 .ghost-badge {

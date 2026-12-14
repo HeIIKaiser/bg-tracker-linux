@@ -1108,6 +1108,13 @@ fn run() {
                                 info!("Memory: leaderboard (player id, place) {:?}", places);
                                 update_view(|v| v.places = places);
                             }
+                            let live = crate::services::minion_pool::live();
+                            let turn = if live.in_game { live.turn } else { 0 };
+                            for t in &tiles {
+                                if let Some(tier) = t.tier {
+                                    crate::services::tier_history::observe(t.player_id, tier, turn);
+                                }
+                            }
                             if !tiles.is_empty() && view().tiles != tiles {
                                 debug!("Memory: tiles {:?}", tiles);
                                 update_view(|v| v.tiles = tiles);

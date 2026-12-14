@@ -498,6 +498,8 @@ pub struct Live {
     pub duos: bool,
     /// (player id, leaderboard place 1-8) for everyone in the game.
     pub places: Vec<(i32, i32)>,
+    /// Battlegrounds turn (round), 0 before the first.
+    pub turn: i32,
 }
 
 impl Live {
@@ -690,13 +692,24 @@ pub fn observe_state(state: &GameState) {
             p.sort();
             p
         },
+        turn: state.bg_turn(),
     };
+    // Tier progression: a new game starts over, then every player's tier.
+    if live.in_game && !t.live.in_game {
+        crate::services::tier_history::reset();
+    }
+    if live.in_game {
+        for p in state.players() {
+            crate::services::tier_history::observe(p.player_number, p.tavern_tier, live.turn);
+        }
+    }
     let changed = live.in_game != t.live.in_game
         || live.tribes != t.live.tribes
         || live.shop != t.live.shop
         || live.tier != t.live.tier
         || live.max_tier != t.live.max_tier
         || live.places != t.live.places
+        || live.turn != t.live.turn
         || live.duos != t.live.duos;
     if changed {
         if live.tribes != t.live.tribes {
