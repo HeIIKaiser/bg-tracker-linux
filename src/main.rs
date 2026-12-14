@@ -467,7 +467,7 @@ fn service_pending_combat_sim(
 
 fn main() -> glib::ExitCode {
     // `--memory-probe`: check that the game's memory can be read, then exit.
-    if std::env::args().any(|a| a == "--memory-probe") {
+    if std::env::args().any(|a| a == "--memory-probe" || a == "--memory-find") {
         let code = battlegrounds_tracker::services::hs_memory::probe();
         return if code == 0 { glib::ExitCode::SUCCESS } else { glib::ExitCode::FAILURE };
     }

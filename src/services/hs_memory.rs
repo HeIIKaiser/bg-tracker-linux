@@ -256,6 +256,34 @@ impl<M: Memory> Mono<M> {
         }
     }
 
+    /// Classes in Assembly-CSharp whose name contains any of `words`
+    /// (case-insensitive): (namespace, name, class).
+    fn find_classes(&self, words: &[String]) -> Result<Vec<(String, String, u64)>, MemError> {
+        let cache = self.image + off::IMAGE_CLASS_CACHE;
+        let size = self.r.u32(cache + off::HASH_SIZE)? as u64;
+        let table = self.r.ptr(cache + off::HASH_TABLE)?;
+        if size == 0 || size > 1_000_000 || table == 0 {
+            return Err(MemError::NotFound(format!("class cache looks wrong (size {size})")));
+        }
+        let mut out = Vec::new();
+        for i in 0..size {
+            let mut class = self.r.ptr(table + i * 8)?;
+            let mut chain = 0;
+            while class != 0 && chain < 10_000 {
+                let n = self.r.cstr(self.r.ptr(class + off::CLASS_NAME)?, 256)?;
+                let lower = n.to_lowercase();
+                if words.iter().any(|w| lower.contains(w.as_str())) {
+                    let ns = self.r.cstr(self.r.ptr(class + off::CLASS_NAMESPACE)?, 256).unwrap_or_default();
+                    out.push((ns, n, class));
+                }
+                class = self.r.ptr(class + off::CLASS_NEXT_CACHE)?;
+                chain += 1;
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
     /// Fields of a class and its parents.
     fn fields(&self, class: u64) -> Result<Vec<Field>, MemError> {
         let mut out = Vec::new();
@@ -840,6 +868,33 @@ pub fn probe() -> i32 {
         }
     };
     println!("  Assembly-CSharp image at {:#x}", mono.image);
+    // `--memory-find word ...`: list matching classes and their fields
+    // (to find where the game keeps something, e.g. your recent games).
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--memory-find") {
+        let mut words: Vec<String> = args[i + 1..].iter().map(|w| w.to_lowercase()).collect();
+        if words.is_empty() {
+            words = ["recent", "history", "lastgame", "pastgame", "postgame", "endgame", "matchresult", "previous", "baconrecap"]
+                .iter()
+                .map(|w| w.to_string())
+                .collect();
+        }
+        println!("  Classes matching {words:?}:");
+        match mono.find_classes(&words) {
+            Ok(list) => {
+                for (ns, name, class) in list {
+                    let fields = mono.fields(class).unwrap_or_default();
+                    let shown: Vec<String> = fields
+                        .iter()
+                        .take(40)
+                        .map(|f| if f.is_static { format!("static {}", f.name) } else { f.name.clone() })
+                        .collect();
+                    println!("    {}{}  [{}]", if ns.is_empty() { String::new() } else { format!("{ns}.") }, name, shown.join(", "));
+                }
+            }
+            Err(e) => println!("    {e}"),
+        }
+    }
     match mono.class("GameState") {
         Ok(c) => println!("  GameState class at {c:#x}"),
         Err(e) => {
