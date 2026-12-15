@@ -2,7 +2,7 @@
 
 The tracker updates itself; these are the changes in each version.
 
-## v0.10.1
+## v0.10.1 (2026-12-15)
 
 - **Fixed: the last-board hover could show the wrong player's board** (an old one,
   or a board for someone you hadn't fought yet; issues #7 and #8). Two ways of
