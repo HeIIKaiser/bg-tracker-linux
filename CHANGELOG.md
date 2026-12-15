@@ -4,6 +4,12 @@ The tracker updates itself; these are the changes in each version.
 
 ## v0.10.1
 
+- **Fixed: the last-board hover could show the wrong player's board** (an old one,
+  or a board for someone you hadn't fought yet; issues #7 and #8). Two ways of
+  telling which portrait you hover were fighting each other, and the one based on
+  the log's leaderboard order lags behind the screen. The game's own answer (from
+  memory) is now the only one used when it's available, and the fallback uses the
+  game's current order.
 - **Triples** in the last-board hover now come from the game log for every player
   (the game's memory only had them for portraits you had hovered).
 - `--memory-find-field`: finds which part of the game holds something (for reading

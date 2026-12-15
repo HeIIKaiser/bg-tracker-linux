@@ -213,11 +213,12 @@ impl OpponentListWindow {
     /// in-game portrait column is ordered by place, so portrait N is
     /// place N (your own portrait has no entry here).
     pub fn opponent_at_place(&self, place: i32) -> Option<OpponentInfo> {
-        self.opponents
-            .borrow()
-            .values()
-            .find(|o| o.leaderboard_place == place)
-            .cloned()
+        // Two entries can claim a place for a moment while the leaderboard
+        // reshuffles; none is better than a wrong one.
+        let opponents = self.opponents.borrow();
+        let mut at = opponents.values().filter(|o| o.leaderboard_place == place);
+        let first = at.next().cloned();
+        if at.next().is_some() { None } else { first }
     }
 
     /// The opponent with this player id (the hero's PLAYER_ID tag).

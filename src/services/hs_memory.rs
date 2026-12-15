@@ -1133,6 +1133,16 @@ pub fn view() -> MemView {
     VIEW.lock().map(|v| v.clone()).unwrap_or_default()
 }
 
+/// Set once reading the hovered portrait from memory has worked; then the
+/// mouse-position guess is not needed (and can be wrong: the leaderboard
+/// order from the log lags behind the screen).
+static HOVER_WORKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the hovered portrait is read from memory.
+pub fn hover_works() -> bool {
+    HOVER_WORKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Sets what the overlay thinks memory says (demos and screenshots).
 pub fn demo_set_view(v: MemView) {
     update_view(|old| *old = v);
@@ -1241,7 +1251,13 @@ fn run() {
                 }
             } else {
                 // Hovered portrait: every 100 ms.
-                let h = m.hovered_player().unwrap_or(None);
+                let h = match m.hovered_player() {
+                    Ok(h) => {
+                        HOVER_WORKS.store(true, std::sync::atomic::Ordering::Relaxed);
+                        h
+                    }
+                    Err(_) => None,
+                };
                 if h != last_hover {
                     last_hover = h;
                     update_view(|v| v.hovered = h);

@@ -877,7 +877,22 @@ fn main() -> glib::ExitCode {
             let list = Rc::clone(&opponent_list);
             glib::spawn_future_local(async move {
                 while let Ok(slot) = portrait_hover_rx.recv().await {
-                    let opp = slot.and_then(|k| list.opponent_at_place(k as i32 + 1));
+                    // Memory says exactly which portrait is hovered: leave it
+                    // to that (below). Two sources fighting showed the wrong
+                    // player's board (issues #7, #8).
+                    if battlegrounds_tracker::services::hs_memory::hover_works() {
+                        continue;
+                    }
+                    // Place -> player: the game's own order from memory when
+                    // there is one (the log's order lags behind the screen).
+                    let places = battlegrounds_tracker::services::hs_memory::view().places;
+                    let opp = slot.and_then(|k| {
+                        let place = k as i32 + 1;
+                        match places.iter().find(|(_, p)| *p == place) {
+                            Some((id, _)) => list.opponent_by_player(*id),
+                            None => list.opponent_at_place(place),
+                        }
+                    });
                     match opp {
                         Some(opp) => {
                             let snapshot = boards.current_snapshot(opp.player_number);
@@ -2241,6 +2256,48 @@ mod tests {
                     boards.current_snapshot(n).is_some(),
                     "opponent {n} must have a snapshot after catchup"
                 );
+            }
+        });
+    }
+
+    #[test]
+    #[ignore]
+    fn debug_print_board_snapshots_per_combat() {
+        use tokio::runtime::Runtime;
+        Runtime::new().unwrap().block_on(async {
+            use battlegrounds_tracker::services::log_parser::LogParser;
+            use std::io::BufRead;
+            let path = std::env::var("DEBUG_LOG").unwrap_or("tests/fixtures/mid_game_catchup_turn7.log".into());
+            let (tx, _rx) = async_channel::unbounded();
+            let mut controller = GameController::new(std::env::var("DEBUG_LIVE").is_err());
+            let card_db = Arc::new(CardDatabase::new());
+            let client = Arc::new(HSReplayClient::new());
+            let (mut wiring, boards) = in_memory_wiring();
+            let mut pending_game_id = None;
+            let mut deferred: Vec<(i32, u32)> = Vec::new();
+            let mut parser = LogParser::new();
+            let mut last: std::collections::HashMap<i32, String> = Default::default();
+            for line in std::io::BufReader::new(std::fs::File::open(path).unwrap()).lines().map_while(Result::ok) {
+                if line.contains("CREATE_GAME") {
+                    let date = get_current_date();
+                    if let Some(g) = parse_game_id_from_log_timestamp(&line, &date) {
+                        wiring.game_id = Some(g.clone());
+                        wiring.boards.new_game();
+                        pending_game_id = Some(g);
+                    }
+                }
+                if let Some(event) = parser.parse_line(&line) {
+                    process_and_dispatch(&mut controller, event, &tx, Arc::clone(&card_db), Arc::clone(&client), &mut pending_game_id, &mut wiring, &mut deferred);
+                }
+                for n in 1..=8 {
+                    if let Some(s) = boards.current_snapshot(n) {
+                        let d = format!("turn {} hero {} minions {:?}", s.turn, s.hero_card_id, s.minions.iter().map(|m| format!("{}({}/{})", m.card_id, m.attack, m.health)).collect::<Vec<_>>());
+                        if last.get(&n) != Some(&d) {
+                            println!("[{}] player {n}: {d}", &line[2..15]);
+                            last.insert(n, d);
+                        }
+                    }
+                }
             }
         });
     }
