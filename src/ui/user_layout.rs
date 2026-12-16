@@ -148,6 +148,16 @@ pub fn set_zoom(name: &str, z: f64) {
     });
 }
 
+/// Puts one panel back to where it started, at its normal size.
+pub fn reset_one(name: &str) {
+    with(|l| {
+        l.offsets.remove(name);
+        l.zoom.remove(name);
+    });
+    save();
+    info!("Layout: {name} reset");
+}
+
 /// Forgets all moved positions and panel sizes.
 pub fn reset_offsets() {
     with(|l| {

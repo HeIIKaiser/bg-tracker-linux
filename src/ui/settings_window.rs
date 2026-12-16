@@ -339,8 +339,13 @@ fn minions_page() -> GtkBox {
     section(&p, "Pinned cards (test)");
     p.append(&row(
         "Rings around pinned cards in the shop",
-        Some("Test feature. Right-click a minion (or a tribe heading) in the minion list to pin it; a comp's guide can pin its core cards. Pinned cards in Bob's shop get a gold ring. Layout mode rings every shop card, to check the positions."),
+        Some("Test feature. Right-click a minion (or a tribe heading) in the minion list to pin it; a comp's guide can pin its core cards. Pinned cards in Bob's shop get a gold ring."),
         &onoff(ul::on(opt::HALOS, false), |on| ul::set_on(opt::HALOS, on)),
+    ));
+    p.append(&row(
+        "Line the rings up with your screen",
+        Some("Open layout mode (⇲ on the control bar) while Bob's shop is on screen: every shop card gets a ring, with a gold Shop row bar under them. Drag the bar to move the rings, scroll on it to make the row bigger or smaller."),
+        &action("Reset rings", || ul::reset_one(crate::ui::panels::shop_halos::LAYOUT_NAME)),
     ));
     let pins = ul::pinned_cards().len() + ul::pinned_tribes().len();
     p.append(&row(

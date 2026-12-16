@@ -86,7 +86,7 @@ or Firestone.
 
 ![Counters: tiles, pills, pills with names](docs/images/counters.png)
 ![Odds box, open and folded](docs/images/odds-box.png)
-![Rings around pinned shop cards (top), every card ringed in layout mode (bottom)](docs/images/halos.png)
+![Rings around pinned shop cards (top); layout mode rings every card, with the Shop row bar to line them up (bottom)](docs/images/halos.png)
 ![Session recap: hover a game for its warband (top); last game's warband for a Timewarped Thief (bottom)](docs/images/recap-warbands.png)
 ![Comp guides](docs/images/comps.png) ![A comp](docs/images/comp-guide.png)
 
@@ -101,7 +101,10 @@ or Firestone.
 - **Rings around pinned cards in the shop** *(test feature, off by default; Settings →
   Minion list)*: right-click a minion or a tribe heading in the minion list to pin it,
   or pin a comp's core cards from its guide. Pinned cards in Bob's shop get a gold
-  ring, which helps in fast-rolling builds.
+  ring, which helps in fast-rolling builds. If the rings don't sit on the cards on
+  your screen, open layout mode while the shop is up: every card gets a ring and a
+  gold **Shop row** bar appears under them. Drag the bar to move the rings, scroll on
+  it to make the row bigger or smaller (Settings → Minion list → Reset rings undoes it).
 - **Session recap** (left of the leaderboard, like hsbg.cards): your rating at the
   start of the session and now, and your last games with hero, place and rating
   change. **Hover a game to see its final warband.** The tracker keeps your last 20

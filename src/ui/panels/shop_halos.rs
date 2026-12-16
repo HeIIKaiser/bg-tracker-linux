@@ -6,6 +6,11 @@
 //! sits on screen follows from how many cards Bob offers (the row is
 //! centred, minions first, then spells). Measured on a 16:9 4K screen;
 //! positions are in 1080p units from the centre, so other sizes scale.
+//!
+//! In layout mode a gold "Shop row" bar sits under the row: dragging it
+//! moves every ring, scrolling on it makes the row (ring size and
+//! spacing) bigger or smaller. The rings and the bar share one layout
+//! name, so they keep one saved position and size.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,7 +18,7 @@ use std::time::Duration;
 
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{CssProvider, DrawingArea, Window};
+use gtk4::{CssProvider, DrawingArea, Label, Window};
 
 use crate::services::minion_pool::{self, ShopSlot};
 use crate::services::mmr::{GAME_GEOMETRY, MENU_VISIBLE};
@@ -31,6 +36,13 @@ const OVAL: (f64, f64) = (132.0, 166.0);
 const CARD: (f64, f64) = (140.0, 148.0);
 const THICK: f64 = 5.0;
 const MAX: usize = 9;
+/// Saved position and size of the whole row (rings and the layout bar).
+pub const LAYOUT_NAME: &str = "battlegrounds-tracker-halos";
+/// The layout-mode bar: as wide as a full row of seven minions, just
+/// under the rings.
+const BAR_W: f64 = 6.0 * MINION_STEP + OVAL.0;
+const BAR_H: f64 = 30.0;
+const BAR_GAP: f64 = 8.0;
 
 /// Centre x of each slot, relative to the screen centre (1080p units).
 pub fn slot_offsets(slots: &[ShopSlot]) -> Vec<f64> {
@@ -64,19 +76,24 @@ fn pinned(slot: &ShopSlot, cards: &[i32], tribes: &[String]) -> bool {
 
 pub struct ShopHalos {
     rings: Vec<(Window, DrawingArea)>,
+    bar: (Window, Label),
     key: Cell<u64>,
 }
 
 impl ShopHalos {
     pub fn new() -> Rc<Self> {
         let css = CssProvider::new();
-        css.load_from_string("window.bgt-halo { background-color: #ffd54a; }");
+        css.load_from_string(
+            "window.bgt-halo { background-color: #ffd54a; } \
+             window.bgt-halo-bar { background-color: #ffd54a; background-image: none; } \
+             window.bgt-halo-bar label { color: #2a1d05; font-weight: bold; }",
+        );
         let mut rings = Vec::new();
         for i in 0..MAX {
             let w = Window::builder().title("Battlegrounds Pinned").decorated(false).resizable(false).build();
             w.init_layer_shell();
             w.set_layer(Layer::Overlay);
-            w.set_namespace("battlegrounds-tracker-halos");
+            w.set_namespace(LAYOUT_NAME);
             w.set_exclusive_zone(-1);
             w.set_keyboard_mode(KeyboardMode::None);
             w.set_anchor(Edge::Top, true);
@@ -92,7 +109,24 @@ impl ShopHalos {
             crate::ui::layer::set_click_through(&w, true);
             rings.push((w, area));
         }
-        let panel = Rc::new(Self { rings, key: Cell::new(u64::MAX) });
+        let bar = {
+            let w = Window::builder().title("Battlegrounds Shop Row").decorated(false).resizable(false).build();
+            w.init_layer_shell();
+            w.set_layer(Layer::Overlay);
+            w.set_exclusive_zone(-1);
+            w.set_keyboard_mode(KeyboardMode::None);
+            w.set_anchor(Edge::Top, true);
+            w.set_anchor(Edge::Left, true);
+            w.set_anchor(Edge::Right, false);
+            w.set_anchor(Edge::Bottom, false);
+            w.add_css_class("bgt-halo-bar");
+            let label = Label::new(Some("Shop row: drag to line the rings up with the cards, scroll to resize"));
+            label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            w.set_child(Some(&label));
+            w.set_namespace(LAYOUT_NAME);
+            (w, label)
+        };
+        let panel = Rc::new(Self { rings, bar, key: Cell::new(u64::MAX) });
         let weak = Rc::downgrade(&panel);
         // Fast: rolling replaces the shop several times a second.
         glib::timeout_add_local(Duration::from_millis(50), move || match weak.upgrade() {
@@ -110,6 +144,9 @@ impl ShopHalos {
             if w.is_visible() {
                 w.set_visible(false);
             }
+        }
+        if self.bar.0.is_visible() {
+            self.bar.0.set_visible(false);
         }
     }
 
@@ -138,6 +175,36 @@ impl ShopHalos {
 
         let k = game.height as f64 / 1080.0;
         let center = game.width as f64 / k / 2.0;
+        // The overlay's scale (2 on 4K): the window may not have a
+        // monitor yet the first time.
+        let s = crate::ui::layer::ui_scale().max(1) as f64;
+        // Row size from layout mode (scroll on the bar). The windows'
+        // zoom containers grow their content by `z`; positions are worked
+        // out here so the row grows around its centre.
+        let z = ul::zoom(LAYOUT_NAME);
+        // Keep every window's zoom in step with the saved one (a reset in
+        // Settings changes it without going through layout mode).
+        for w in self.rings.iter().map(|(w, _)| w).chain(std::iter::once(&self.bar.0)) {
+            if let Some(b) = crate::ui::zoom::bin_of(w)
+                && (b.zoom() - z).abs() > 0.001
+            {
+                b.set_zoom(z);
+            }
+        }
+
+        if edit {
+            let (w, label) = &self.bar;
+            label.set_size_request((BAR_W * k / s).round() as i32, (BAR_H * k / s).round() as i32);
+            game_anchor::place(
+                w,
+                &game,
+                GameAnchor::TopLeft { x: center - BAR_W * z / 2.0, y: SHOP_Y + (OVAL.1 / 2.0 + BAR_GAP) * z },
+            );
+            game_anchor::refit(w);
+        } else if self.bar.0.is_visible() {
+            self.bar.0.set_visible(false);
+        }
+
         let offsets = slot_offsets(&live.shop_slots);
         let mut used = 0;
         for (slot, dx) in live.shop_slots.iter().zip(offsets) {
@@ -148,13 +215,14 @@ impl ShopHalos {
             let (w, area) = &self.rings[used];
             used += 1;
             let (rw, rh) = if slot.spell { CARD } else { OVAL };
-            // The overlay's scale (2 on 4K): the window may not have a
-            // monitor yet the first time.
-            let s = crate::ui::layer::ui_scale().max(1) as f64;
-            // Units -> logical px.
+            // Units -> logical px (the zoom container adds `z`).
             area.set_content_width((rw * k / s).round() as i32);
             area.set_content_height((rh * k / s).round() as i32);
-            game_anchor::place(w, &game, GameAnchor::TopLeft { x: center + dx - rw / 2.0, y: SHOP_Y - rh / 2.0 });
+            game_anchor::place(
+                w,
+                &game,
+                GameAnchor::TopLeft { x: center + (dx - rw / 2.0) * z, y: SHOP_Y - rh / 2.0 * z },
+            );
             game_anchor::refit(w);
             let win = w.clone();
             let oval = !slot.spell;

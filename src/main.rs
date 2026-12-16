@@ -2308,6 +2308,50 @@ mod tests {
     /// board the tracker would capture (first dispatch-ready input).
     #[test]
     #[ignore]
+    fn debug_time_catchup_full() {
+        use tokio::runtime::Runtime;
+        Runtime::new().unwrap().block_on(async {
+            use battlegrounds_tracker::services::log_parser::LogParser;
+            use std::io::{BufRead, Seek};
+            let path = std::env::var("DEBUG_LOG").expect("DEBUG_LOG");
+            let from: u64 = std::env::var("DEBUG_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+            let to: u64 = std::env::var("DEBUG_TO").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX);
+            let mut f = std::fs::File::open(path).unwrap();
+            f.seek(std::io::SeekFrom::Start(from)).unwrap();
+            let (tx, rx) = async_channel::unbounded();
+            let mut controller = GameController::new(true);
+            let card_db = Arc::new(CardDatabase::new());
+            let client = Arc::new(HSReplayClient::new());
+            let (mut wiring, _boards) = in_memory_wiring();
+            let mut pending_game_id = None;
+            let mut deferred: Vec<(i32, u32)> = Vec::new();
+            let mut parser = LogParser::new();
+            let (mut pos, mut events, mut max_deferred, mut deferred_events) = (from, 0u64, 0usize, 0u64);
+            let start = Instant::now();
+            let mut last = Instant::now();
+            for line in std::io::BufReader::new(f).lines().map_while(Result::ok) {
+                pos += line.len() as u64 + 1;
+                if pos > to { break; }
+                if let Some(event) = parser.parse_line(&line) {
+                    events += 1;
+                    if !deferred.is_empty() { deferred_events += 1; }
+                    process_and_dispatch(&mut controller, event, &tx, Arc::clone(&card_db), Arc::clone(&client),
+                        &mut pending_game_id, &mut wiring, &mut deferred);
+                    max_deferred = max_deferred.max(deferred.len());
+                }
+                if last.elapsed() > Duration::from_secs(10) {
+                    last = Instant::now();
+                    println!("  .. {} MB after {:?}, turn {}, deferred {:?}", (pos - from) / 1_000_000, start.elapsed(), controller.state().bg_turn(), deferred);
+                }
+            }
+            println!("{} MB, {events} events in {:?}; ui msgs {}; max deferred {max_deferred}, events with deferred pending {deferred_events}; turn {} phase {:?} in_game {} is_bg {}",
+                (pos - from) / 1_000_000, start.elapsed(), rx.len(), controller.state().bg_turn(),
+                controller.state().phase(), controller.state().phase().is_in_game(), controller.state().is_battlegrounds());
+        });
+    }
+
+    #[test]
+    #[ignore]
     fn debug_replay_live_captures() {
         use battlegrounds_tracker::services::log_parser::LogParser;
         use battlegrounds_tracker::services::sim_mapper::{build_battle_input, is_dispatch_ready};

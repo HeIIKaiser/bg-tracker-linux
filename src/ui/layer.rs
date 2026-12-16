@@ -357,7 +357,10 @@ fn install_drag(window: &gtk4::Window) {
             return glib::Propagation::Stop;
         };
         let Some(bin) = crate::ui::zoom::bin_of(&w) else { return glib::Propagation::Stop };
-        let step = if dy < 0.0 { 1.1 } else { 1.0 / 1.1 };
+        // The shop rings get small steps: they are lined up with the cards.
+        let fine = name == crate::ui::panels::shop_halos::LAYOUT_NAME;
+        let up = if fine { 1.01 } else { 1.1 };
+        let step = if dy < 0.0 { up } else { 1.0 / up };
         let z = (bin.zoom() * step).clamp(crate::ui::zoom::MIN_ZOOM, crate::ui::zoom::MAX_ZOOM);
         let z = (z * 100.0).round() / 100.0;
         crate::ui::user_layout::set_zoom(&name, z);

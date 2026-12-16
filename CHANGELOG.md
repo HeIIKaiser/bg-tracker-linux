@@ -2,6 +2,14 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.10.4 (2026-12-16)
+
+- **Line up the shop rings yourself**: if the rings around pinned cards don't sit on
+  the cards on your screen, open layout mode while Bob's shop is up. Every card gets
+  a ring and a gold **Shop row** bar appears under them: drag the bar to move all the
+  rings, scroll on it to make the row (ring size and spacing) bigger or smaller, in
+  small steps. Settings → Minion list → **Reset rings** puts them back.
+
 ## v0.10.3 (2026-12-16)
 
 - **Check for updates now**: Settings → App & updates has a "Check now" button that
