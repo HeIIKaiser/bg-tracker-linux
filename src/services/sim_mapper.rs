@@ -455,10 +455,72 @@ pub fn build_battle_input(
         .player_by_number(opponent_number)
         .ok_or(SimMapperError::OpponentNotFound(opponent_number))?;
 
+    let player_board = board_info(state, player, true)?;
+    // The opponent side by their own controller; in combat, when that
+    // finds nothing (a dead player's ghost fights with a different hero and
+    // controller), every minion in play that isn't yours is theirs.
+    let opponent_board = match board_info(state, opponent, false) {
+        Ok(b) if b["board"].as_array().is_some_and(|m| !m.is_empty()) => b,
+        other => match combat_opponent_fallback(state, player, opponent) {
+            Some(b) => b,
+            None => other?,
+        },
+    };
     Ok(serde_json::json!({
-        "playerBoard": board_info(state, player, true)?,
-        "opponentBoard": board_info(state, opponent, false)?,
+        "playerBoard": player_board,
+        "opponentBoard": opponent_board,
         "gameState": { "currentTurn": state.bg_turn() },
+    }))
+}
+
+/// The opponent's board during combat without knowing their controller:
+/// every minion in play not controlled by you. None outside combat or when
+/// there's nothing.
+fn combat_opponent_fallback(state: &GameState, local: &BgPlayer, opponent: &BgPlayer) -> Option<serde_json::Value> {
+    if state.phase() != crate::core::game_state::BgPhase::Combat {
+        return None;
+    }
+    let mine = controller_id(state, local)?;
+    let mut minions: Vec<(i32, &Entity)> = state
+        .entities()
+        .find(|e| {
+            e.zone() == Some(ZONE_PLAY)
+                && e.controller().is_some_and(|c| c != mine)
+                && e.get_tag(GameTag::CardId) == Some(CARDTYPE_MINION)
+                && e.get_tag(GameTag::Health).is_some()
+        })
+        .filter(|e| mapped_health(e, state) > 0)
+        .map(|e| (e.get_tag(GameTag::ZonePosition).unwrap_or(i32::MAX), e))
+        .collect();
+    if minions.is_empty() {
+        return None;
+    }
+    minions.sort_by_key(|(pos, _)| *pos);
+    let board: Vec<serde_json::Value> = minions
+        .iter()
+        .filter_map(|(_, e)| {
+            let ench = enchant_contribution(state, e.id());
+            minion_value(e, ench).map(|mut m| {
+                let payload = enchantments_payload(state, e.id());
+                if !payload.is_empty() {
+                    m["enchantments"] = serde_json::Value::Array(payload);
+                }
+                m
+            })
+        })
+        .collect();
+    let hero = opponent.hero_card_id.clone().unwrap_or_else(|| "TB_BaconShop_HERO_KelThuzad".to_string());
+    Some(serde_json::json!({
+        "player": {
+            "cardId": hero,
+            "hpLeft": opponent.effective_health(),
+            "tavernTier": opponent.tavern_tier,
+            "heroPowers": [],
+            "questEntities": [],
+            "friendly": false,
+            "entityId": opponent.hero_entity_id.unwrap_or(0),
+        },
+        "board": board,
     }))
 }
 

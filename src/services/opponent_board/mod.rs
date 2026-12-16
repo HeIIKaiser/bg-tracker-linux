@@ -83,6 +83,11 @@ pub fn record_opponent_board(
     // Your own side too: the last fight's board is "your warband last game".
     crate::services::game_history::observe_own_board(battle_input, turn);
     match BoardSnapshot::from_battle_input(battle_input, game_id, player_number, turn) {
+        // An empty board (input shipped before their minions arrived) must
+        // not replace a real one.
+        Some(snapshot) if snapshot.minions.is_empty() && service.current_snapshot(player_number).is_some_and(|s| !s.minions.is_empty()) => {
+            debug!("Opponent board for player {player_number} (turn {turn}) empty — keeping the last one");
+        }
         Some(snapshot) => service.record(snapshot),
         None => debug!(
             "Opponent board snapshot not extractable vs player {player_number} (turn {turn})"

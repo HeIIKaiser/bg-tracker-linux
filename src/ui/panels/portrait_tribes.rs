@@ -196,6 +196,10 @@ impl PortraitTribes {
             b.as_ref().map(|b| (b.tier, b.tribe.map(|(t, n)| (format!("{t:?}"), n)))).hash(&mut h);
         }
         self.art_rev.get().hash(&mut h);
+        // Right of the name/rating tags when they show, so the rank stays
+        // readable.
+        let badge_x = BADGE_X.max(crate::ui::panels::portrait_mmr::tags_right() + 4.0);
+        (badge_x as i64).hash(&mut h);
         crate::ui::layer::edit_mode().hash(&mut h);
         let key = h.finish();
         if key == self.key.get() {
@@ -211,7 +215,7 @@ impl PortraitTribes {
             *slot.data.borrow_mut() = badge.clone();
             slot.area.queue_draw();
             let top = PORTRAIT_Y0 + i as f64 * PORTRAIT_PITCH;
-            game_anchor::place(&slot.window, &game, GameAnchor::TopLeft { x: BADGE_X, y: top + 2.0 });
+            game_anchor::place(&slot.window, &game, GameAnchor::TopLeft { x: badge_x, y: top + 2.0 });
             game_anchor::refit(&slot.window);
         }
 

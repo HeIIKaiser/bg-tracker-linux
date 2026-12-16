@@ -108,6 +108,10 @@ impl PortraitMmr {
     }
 
     fn tick(&self) {
+        let shown_before = self.slots.iter().any(|s| s.window.is_visible());
+        if !shown_before {
+            TAGS_RIGHT.with(|t| t.set(0.0));
+        }
         let game = GAME_GEOMETRY.lock().ok().and_then(|g| *g);
         let live = minion_pool::live();
         let ratings: Vec<PlayerRating> = PLAYER_RATINGS.lock().map(|r| r.clone()).unwrap_or_default();
@@ -123,6 +127,7 @@ impl PortraitMmr {
         let mem_places = crate::services::hs_memory::view().places;
         let places = if mem_places.is_empty() { live.places.clone() } else { mem_places };
         let Some(game) = game.filter(|_| show) else {
+            TAGS_RIGHT.with(|t| t.set(0.0));
             self.hide_all();
             self.key.set(u64::MAX);
             return;
@@ -140,6 +145,8 @@ impl PortraitMmr {
         }
         self.key.set(key);
 
+        let mut right: f64 = 0.0;
+        let k = game.height as f64 / 1080.0;
         for (i, slot) in self.slots.iter().enumerate() {
             let place = i as i32 + 1;
             let Some(player) = places.iter().find(|(_, p)| *p == place).map(|(id, _)| *id) else {
@@ -173,6 +180,25 @@ impl PortraitMmr {
             let anchor = GameAnchor::TopLeft { x: PORTRAIT_X + 8.0, y: top + 4.0 };
             game_anchor::place(&slot.window, &game, anchor);
             game_anchor::refit(&slot.window);
+            // Where this tag ends (1080p units), so the tier/tribe badges
+            // can sit right of the widest one instead of over the rank.
+            if let Some(child) = slot.window.child() {
+                let s = crate::ui::layer::monitor_of(&slot.window).map_or(1, |m| m.scale_factor()).max(1) as f64;
+                let zoom = crate::ui::zoom::bin_of(&slot.window).map_or(1.0, |b| b.zoom());
+                let (_, w, _, _) = child.measure(gtk4::Orientation::Horizontal, -1);
+                right = right.max(PORTRAIT_X + 8.0 + f64::from(w) * s * zoom / k);
+            }
         }
+        TAGS_RIGHT.with(|t| t.set(right));
     }
+}
+
+thread_local! {
+    /// Right edge of the widest name/rating tag (1080p units), 0 when none.
+    static TAGS_RIGHT: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Right edge of the widest name/rating tag showing (1080p units), 0 if none.
+pub fn tags_right() -> f64 {
+    TAGS_RIGHT.with(std::cell::Cell::get)
 }

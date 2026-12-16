@@ -2,6 +2,16 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.10.2
+
+- **Fixed: tier and tribe badges covered the end of the rating tag** (the rank). The
+  badges now sit right of the widest name/rating tag.
+- **Fixed: last boards for dead players could stay old.** A fight against a dead
+  player's ghost uses a different hero, so their board wasn't recorded; it is now
+  (the board they died with). Combat odds against ghosts use the same fix.
+- A board recorded before the opponent's minions had arrived (empty) no longer
+  replaces the last real one.
+
 ## v0.10.1 (2026-12-15)
 
 - **Fixed: the last-board hover could show the wrong player's board** (an old one,
