@@ -2,6 +2,12 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.10.6 (2026-12-16)
+
+- **Fixed: the folded odds box showed up as an empty little square** whenever one of
+  the numbers was under 1% or over 99% (most fights have a tie chance under 1%). It
+  now reads e.g. "Odds 62.0% · <1% · 37.6%" as intended.
+
 ## v0.10.5 (2026-12-16)
 
 - **Combat odds are much more accurate.** The odds were often wildly off because the

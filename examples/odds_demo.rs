@@ -30,7 +30,8 @@ fn main() -> glib::ExitCode {
         vm.on_game_started();
         vm.set_overlay_visible(true);
         vm.on_combat_started();
-        vm.set_result("Bobsbuddy", 62.0, 16.0, 21.0, 10000);
+        let tie: f64 = std::env::var("DEMO_TIE").ok().and_then(|v| v.parse().ok()).unwrap_or(16.0);
+        vm.set_result("Bobsbuddy", 62.0, tie, 38.0 - tie, 10000);
         let b = battlegrounds_tracker::ui::panels::odds_box::OddsBox::new(Arc::new(RwLock::new(vm)));
         // DEMO_TOGGLE=1: fold it a few seconds in, like a click.
         if std::env::var("DEMO_TOGGLE").is_ok() {

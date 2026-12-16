@@ -235,12 +235,14 @@ impl OddsBox {
         self.full.set_visible(has && !folded && error.is_none());
         self.folded.set_visible(folded && error.is_none());
         let p = |v: Option<f64>| v.map(format_pct).unwrap_or_else(|| "–".to_string());
+        // For markup: "<1%" / ">99%" would break it and leave the line empty.
+        let pm = |v: Option<f64>| glib::markup_escape_text(&p(v)).to_string();
         if folded {
             self.folded.set_markup(&format!(
                 "Odds  <span foreground=\"#8fd18a\"><b>{}</b></span>  ·  {}  ·  <span foreground=\"#f08a7a\"><b>{}</b></span>  ▾",
-                p(w),
-                p(t),
-                p(l)
+                pm(w),
+                pm(t),
+                pm(l)
             ));
         }
         for (label, v) in self.pcts.iter().zip([w, t, l]) {
