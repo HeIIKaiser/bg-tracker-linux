@@ -109,6 +109,83 @@ pub fn is_newer(remote: &str, local: &str) -> bool {
     }
 }
 
+/// The version installed by an update and not running yet, if any.
+static INSTALLED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// What the last update check said (shown in the settings window).
+static STATUS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static CHECKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn set_status(s: impl Into<String>) {
+    if let Ok(mut g) = STATUS.lock() {
+        *g = s.into();
+    }
+}
+
+/// What the last update check said ("" before the first one).
+pub fn status() -> String {
+    STATUS.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// The newer version installed and waiting for a restart, if any.
+pub fn installed_version() -> Option<String> {
+    INSTALLED.lock().ok().and_then(|g| g.clone())
+}
+
+/// Whether a check is running now.
+pub fn checking() -> bool {
+    CHECKING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// One check right now (the settings window's button): downloads and
+/// installs a newer release; restart to use it.
+pub fn check_now() {
+    if CHECKING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let Some(appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from) else {
+        set_status("Updates work in the AppImage only; this copy wasn't started from one.");
+        CHECKING.store(false, std::sync::atomic::Ordering::Relaxed);
+        return;
+    };
+    set_status("Checking…");
+    std::thread::Builder::new()
+        .name("update-check".into())
+        .spawn(move || {
+            run_check(&appimage);
+            CHECKING.store(false, std::sync::atomic::Ordering::Relaxed);
+        })
+        .ok();
+}
+
+/// One check: status, install, and the ready flag.
+fn run_check(appimage: &Path) {
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            set_status(format!("Couldn't check: {e}"));
+            return;
+        }
+    };
+    let already = installed_version();
+    match rt.block_on(check_and_install(appimage, already.as_deref())) {
+        Ok(Some(v)) => {
+            if let Ok(mut g) = INSTALLED.lock() {
+                *g = Some(v.clone());
+            }
+            UPDATE_READY.store(true, std::sync::atomic::Ordering::Relaxed);
+            set_status(format!("v{v} installed. Restart the tracker to use it."));
+        }
+        Ok(None) => match &already {
+            Some(v) => set_status(format!("v{v} installed. Restart the tracker to use it.")),
+            None => set_status(format!("Up to date (v{VERSION}).")),
+        },
+        Err(e) => {
+            warn!("Auto-update check failed: {:#}", e);
+            set_status(format!("Check failed: {e}"));
+        }
+    }
+}
+
 /// Starts the background update checker (no-op outside an AppImage).
 pub fn start() {
     if std::env::var("BGT_AUTO_UPDATE").map(|v| v == "0").unwrap_or(false)
@@ -126,19 +203,10 @@ pub fn start() {
         .name("updater".into())
         .spawn(move || {
             std::thread::sleep(first_check_delay());
-            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                Ok(rt) => rt,
-                Err(e) => return warn!("Auto-update: no runtime: {}", e),
-            };
-            let mut installed: Option<String> = None;
             loop {
-                match rt.block_on(check_and_install(&appimage, installed.as_deref())) {
-                    Ok(Some(v)) => {
-                        installed = Some(v);
-                        UPDATE_READY.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    Ok(None) => {}
-                    Err(e) => warn!("Auto-update check failed: {:#}", e),
+                if !CHECKING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    run_check(&appimage);
+                    CHECKING.store(false, std::sync::atomic::Ordering::Relaxed);
                 }
                 std::thread::sleep(CHECK_INTERVAL);
             }
@@ -176,6 +244,7 @@ async fn check_and_install(appimage: &Path, already: Option<&str>) -> anyhow::Re
         .find(|a| a.name.ends_with(".AppImage"))
         .ok_or_else(|| anyhow::anyhow!("release {} has no .AppImage asset", release.tag_name))?;
     info!("Auto-update: downloading v{} ({} MB)", newest, asset.size / 1_000_000);
+    set_status(format!("Downloading v{newest} ({} MB)…", asset.size / 1_000_000));
 
     let bytes = client
         .get(&asset.browser_download_url)

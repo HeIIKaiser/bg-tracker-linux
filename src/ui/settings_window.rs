@@ -397,6 +397,40 @@ fn app_page() -> GtkBox {
         Some("Checks GitHub for a new version and updates itself (AppImage only). Applies from the next start."),
         &onoff(ul::on(opt::AUTO_UPDATE, true), |on| ul::set_on(opt::AUTO_UPDATE, on)),
     ));
+    // Check now, with what it found; restart into an installed update.
+    let status = Label::new(None);
+    status.add_css_class("row-desc");
+    status.set_xalign(0.0);
+    status.set_wrap(true);
+    let buttons = GtkBox::new(Orientation::Horizontal, 8);
+    let check = action("Check now", crate::services::updater::check_now);
+    let restart = action("Restart now", || {
+        if crate::services::updater::spawn_restart()
+            && let Some(app) = gtk4::gio::Application::default()
+        {
+            use gtk4::prelude::ApplicationExt;
+            app.quit();
+        }
+    });
+    restart.set_visible(false);
+    buttons.append(&check);
+    buttons.append(&restart);
+    let r = row("Check for updates", None, &buttons);
+    p.append(&r);
+    p.append(&status);
+    {
+        let (status, check, restart) = (status.clone(), check.clone(), restart.clone());
+        glib::timeout_add_local(Duration::from_millis(300), move || {
+            if status.root().is_none() {
+                return glib::ControlFlow::Break;
+            }
+            let s = crate::services::updater::status();
+            status.set_text(if s.is_empty() { "Checks on start and every 30 minutes." } else { &s });
+            check.set_sensitive(!crate::services::updater::checking());
+            restart.set_visible(crate::services::updater::installed_version().is_some());
+            glib::ControlFlow::Continue
+        });
+    }
     let links = GtkBox::new(Orientation::Horizontal, 8);
     links.append(&action("Patch notes", || {
         open_url("https://github.com/HeIIKaiser/bg-tracker-linux/blob/main/CHANGELOG.md")

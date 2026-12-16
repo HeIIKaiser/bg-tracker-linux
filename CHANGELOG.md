@@ -2,6 +2,13 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.10.3
+
+- **Check for updates now**: Settings → App & updates has a "Check now" button that
+  shows what it found (up to date, downloading, installed), and a "Restart now"
+  button once a new version is installed. Automatic checks still run on start and
+  every 30 minutes.
+
 ## v0.10.2 (2026-12-16)
 
 - **Test feature: rings around pinned cards in Bob's shop** (off by default; Settings
