@@ -155,6 +155,20 @@ const COMBAT_SIM_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_millis(2000),
 ];
 
+/// How long to wait for the fight's MAIN_START step before falling back to
+/// the retry schedule.
+const FIGHT_SETUP_WAIT: Duration = Duration::from_millis(2000);
+
+/// The log line where a fight is set up and nothing has happened yet: both
+/// boards are built, start-of-combat effects and attacks come after. The
+/// first attack is the late fallback (start of combat already applied).
+fn is_fight_setup_line(line: &str) -> bool {
+    let t = line.trim_end();
+    t.contains("GameState.DebugPrintPower()")
+        && ((t.contains("Entity=GameEntity") && t.ends_with("tag=STEP value=MAIN_START"))
+            || t.contains("BLOCK_START BlockType=ATTACK"))
+}
+
 /// A combat simulation whose snapshot failed at combat start because the
 /// opponent's state was incomplete (see [`COMBAT_SIM_RETRY_DELAYS`]).
 ///
@@ -184,27 +198,6 @@ enum CombatSimAttempt {
     /// Retry schedule exhausted — hide the odds panel and clear the
     /// pending entry.
     GiveUp,
-}
-
-/// Dispatch one odds simulation task with a fresh dispatch generation
-/// (used by combat start, pending retries, and mid-combat reruns).
-/// The generation-based stale guard guarantees only the newest dispatched
-/// odds result can reach the viewmodel.
-fn dispatch_odds_sim(
-    wiring: &mut CombatSimWiring,
-    battle_input: serde_json::Value,
-    opponent_name: String,
-    ui_tx: &async_channel::Sender<UiMessage>,
-) {
-    let generation = wiring.next_odds_generation();
-    tokio::spawn(run_simulation_task(
-        Arc::clone(&wiring.simulator),
-        battle_input,
-        opponent_name,
-        ui_tx.clone(),
-        generation,
-        Arc::clone(&wiring.latest_odds_generation),
-    ));
 }
 
 impl CombatSimWiring {
@@ -1343,6 +1336,18 @@ async fn run_log_watcher(
                 Ok(line) => line,
                 Err(_elapsed) => continue, // retry deadline reached
             }
+        } else if let Some(since) = PENDING_END.lock().ok().and_then(|p| p.as_ref().map(|e| e.since)) {
+            // Waiting for the final fight to play out; show the end anyway
+            // if the animations never report back.
+            let left = END_FALLBACK.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                finish_pending_end(&tx, "no animation end in the log");
+                continue;
+            }
+            match tokio::time::timeout(left, rx.recv()).await {
+                Ok(line) => line,
+                Err(_elapsed) => continue,
+            }
         } else if battlegrounds_tracker::services::minion_pool::needs_rescan() {
             // Catch up the minion list (shop, tribes) once the log goes quiet.
             match tokio::time::timeout(Duration::from_millis(450), rx.recv()).await {
@@ -1425,6 +1430,10 @@ async fn run_log_watcher(
 
         lines_received += 1;
 
+        if is_shown_game_end(&line) {
+            finish_pending_end(&tx, "final fight played out");
+        }
+
         // Debug: Log every 100th line to see what we're receiving
         if lines_received <= 5 || lines_received.is_multiple_of(100) {
             debug!("Line {}: {}", lines_received, &line[..line.len().min(120)]);
@@ -1466,6 +1475,15 @@ async fn run_log_watcher(
             );
         }
 
+        // The fight is set up: take the boards now (see PendingCombatSim).
+        if sim_wiring.pending.is_some()
+            && !controller.is_catchup()
+            && controller.state().phase() == battlegrounds_tracker::core::game_state::BgPhase::Combat
+            && is_fight_setup_line(&line)
+        {
+            service_pending_combat_sim(&mut sim_wiring, controller.state(), &tx);
+        }
+
         // Periodic stats report
         if last_report.elapsed().as_secs() >= 10 {
             debug!(
@@ -1477,6 +1495,43 @@ async fn run_log_watcher(
     }
 
     Ok(())
+}
+
+/// A game end the tracker has seen but not shown yet. The game decides the
+/// result (`GameState` lines) up to a minute before the final fight has
+/// played out on screen, so the overlay waits for the animations to catch
+/// up (the `PowerTaskList` copy of the game end) before it reacts:
+/// hiding early would give the result away.
+struct PendingEnd {
+    placement: Option<i32>,
+    hero_card_id: Option<String>,
+    duos: bool,
+    since: Instant,
+}
+
+static PENDING_END: std::sync::Mutex<Option<PendingEnd>> = std::sync::Mutex::new(None);
+
+/// How long to wait for the animations before showing the end anyway.
+const END_FALLBACK: Duration = Duration::from_secs(240);
+
+/// The end of the game as shown on screen (all animations done).
+fn is_shown_game_end(line: &str) -> bool {
+    line.contains("PowerTaskList.DebugPrintPower") && line.contains("Entity=GameEntity tag=STATE value=COMPLETE")
+}
+
+/// Shows a pending game end now: records it and hides the game panels.
+fn finish_pending_end(ui_tx: &async_channel::Sender<UiMessage>, why: &str) {
+    let Some(end) = PENDING_END.lock().ok().and_then(|mut p| p.take()) else { return };
+    info!(
+        "Game end shown ({why}, {:.0} s after the result)",
+        end.since.elapsed().as_secs_f64()
+    );
+    battlegrounds_tracker::services::mmr::END_PENDING.store(false, Ordering::Relaxed);
+    battlegrounds_tracker::services::session::record_game_end(end.placement);
+    battlegrounds_tracker::services::game_history::finish(end.placement, end.hero_card_id.as_deref(), end.duos);
+    battlegrounds_tracker::services::session::clear_counters();
+    battlegrounds_tracker::services::minion_pool::game_ended();
+    let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::Ended));
 }
 
 /// Process a log event through the GameController and dispatch resulting state changes to UI.
@@ -1528,6 +1583,7 @@ fn process_and_dispatch(
     for change in state_changes {
         match change {
             StateChange::GameStarted => {
+                finish_pending_end(ui_tx, "a new game started");
                 // Use the pending game_id from CREATE_GAME log line, or a
                 // fallback — but never clobber a game_id the catch-up path
                 // already attached to the wiring (mid-game restart with no
@@ -1563,21 +1619,20 @@ fn process_and_dispatch(
                     placement, hero_card_id, duration_secs
                 );
 
-                battlegrounds_tracker::services::session::record_game_end(placement);
-                battlegrounds_tracker::services::game_history::finish(
-                    placement,
-                    hero_card_id.as_deref(),
-                    battlegrounds_tracker::services::minion_pool::live().duos,
-                );
-                battlegrounds_tracker::services::session::clear_counters();
-                battlegrounds_tracker::services::minion_pool::game_ended();
-
                 // Drop any simulation pending from the final combat.
                 sim_wiring.pending = None;
                 sim_wiring.game_id = None;
 
-                // Send GameEnded to hide overlay
-                let _ = ui_tx.send_blocking(UiCommand::Game(GameCommand::Ended));
+                // Shown once the final fight has played out (see PendingEnd).
+                if let Ok(mut p) = PENDING_END.lock() {
+                    *p = Some(PendingEnd {
+                        placement,
+                        hero_card_id,
+                        duos: battlegrounds_tracker::services::minion_pool::live().duos,
+                        since: Instant::now(),
+                    });
+                }
+                battlegrounds_tracker::services::mmr::END_PENDING.store(true, Ordering::Relaxed);
             }
 
             StateChange::TurnAdvanced(turn) => {
@@ -1688,80 +1743,18 @@ fn process_and_dispatch(
                 if let Some(opponent_id) = next_opponent_id {
                     let turn = controller.state().bg_turn().max(0) as u32;
 
-                    // Snapshot the game state for combat simulation. The
-                    // controller state is exclusively owned here (no lock),
-                    // so deep-copying the input JSON is the whole
-                    // "snapshot" — no lock is held across the await below.
-                    match build_battle_input(controller.state(), Some(opponent_id)) {
-                        Ok(battle_input) if !is_dispatch_ready(&battle_input) => {
-                            // Snapshot resolves but is structurally incomplete
-                            // (boards mid-scrub / one side empty). Defer to
-                            // the timer-based retry loop.
-                            debug!(
-                                "Deferring combat simulation (turn {turn}): incomplete sim input — {}",
-                                sim_input_summary(&battle_input)
-                            );
-                            sim_wiring.pending = Some(PendingCombatSim {
-                                opponent_id,
-                                turn,
-                                failed_retries: 0,
-                                next_retry_at: Instant::now() + COMBAT_SIM_RETRY_DELAYS[0],
-                            });
-                        }
-                        Ok(battle_input) => {
-                            let opponent_name = controller
-                                .state()
-                                .display_name_for(opponent_id)
-                                .unwrap_or_else(|| format!("player {opponent_id}"));
-                            info!(
-                                "Dispatching combat simulation vs {} (turn {})",
-                                opponent_name, turn
-                            );
-                            debug!(
-                                "Combat sim input vs {}: {}",
-                                opponent_name,
-                                sim_input_summary(&battle_input)
-                            );
-                            dispatch_odds_sim(
-                                sim_wiring,
-                                battle_input.clone(),
-                                opponent_name.clone(),
-                                ui_tx,
-                            );
-                            // Record the opponent side of the SAME battle input the
-                            // simulator just received (reuse, don't re-parse).
-                            if let Some(game_id) = sim_wiring.game_id.as_deref() {
-                                record_opponent_board(
-                                    &sim_wiring.boards,
-                                    &battle_input,
-                                    game_id,
-                                    opponent_id,
-                                    turn,
-                                );
-                            } else {
-                                warn!(
-                                    "No game_id at combat start — opponent board for player {opponent_id} not recorded"
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            // Snapshot incomplete right now — the opponent's
-                            // PLAYER_ID / hero state typically arrives via
-                            // tag changes ~200 ms after the phase flip.
-                            // Schedule timer-based retries that re-read the
-                            // fresh game state instead of silently hiding
-                            // the odds panel for this combat (ticket 05
-                            // error policy: fallback only once retries are
-                            // exhausted).
-                            debug!("Deferring combat simulation (turn {turn}) for retry: {e}");
-                            sim_wiring.pending = Some(PendingCombatSim {
-                                opponent_id,
-                                turn,
-                                failed_retries: 0,
-                                next_retry_at: Instant::now() + COMBAT_SIM_RETRY_DELAYS[0],
-                            });
-                        }
-                    }
+                    // Wait for the fight to be set up: right after the flip
+                    // the opponent's board doesn't exist yet, and by the
+                    // time a timer fires the whole fight has usually been
+                    // logged already (only the survivors are left). The log
+                    // loop takes the boards at the game's MAIN_START step
+                    // (see `is_fight_setup_line`); the timer is a fallback.
+                    sim_wiring.pending = Some(PendingCombatSim {
+                        opponent_id,
+                        turn,
+                        failed_retries: 0,
+                        next_retry_at: Instant::now() + FIGHT_SETUP_WAIT,
+                    });
                 }
             }
 
@@ -2348,6 +2341,188 @@ mod tests {
                 (pos - from) / 1_000_000, start.elapsed(), rx.len(), controller.state().bg_turn(),
                 controller.state().phase(), controller.state().phase().is_in_game(), controller.state().is_battlegrounds());
         });
+    }
+
+    /// Saves the odds input of every fight in DEBUG_LOG with how the fight
+    /// really ended, to DEBUG_OUT (one JSON file per fight), to score the
+    /// simulator against real results.
+    /// The live path end to end on DEBUG_LOG: every line goes through
+    /// `process_and_dispatch` and the fight-setup check, like the log loop;
+    /// prints the opponent board size recorded for each fight.
+    #[test]
+    #[ignore]
+    fn debug_live_fight_boards() {
+        use tokio::runtime::Runtime;
+        unsafe { std::env::set_var("BG_SIM_NODE_PATH", "/nonexistent") };
+        Runtime::new().unwrap().block_on(async {
+            use battlegrounds_tracker::core::game_state::BgPhase;
+            use battlegrounds_tracker::services::log_parser::LogParser;
+            use std::io::BufRead;
+            let path = std::env::var("DEBUG_LOG").expect("DEBUG_LOG");
+            let (tx, _rx) = async_channel::unbounded();
+            let mut controller = GameController::new(false);
+            let card_db = Arc::new(CardDatabase::new());
+            let client = Arc::new(HSReplayClient::new());
+            let (mut wiring, boards) = in_memory_wiring();
+            let mut pending_game_id = None;
+            let mut deferred: Vec<(i32, u32)> = Vec::new();
+            let mut parser = LogParser::new();
+            let mut sizes = Vec::new();
+            for line in std::io::BufReader::new(std::fs::File::open(path).unwrap()).lines().map_while(Result::ok) {
+                if let Some(event) = parser.parse_line(&line) {
+                    process_and_dispatch(&mut controller, event, &tx, Arc::clone(&card_db), Arc::clone(&client),
+                        &mut pending_game_id, &mut wiring, &mut deferred);
+                }
+                if let Some(p) = wiring.pending.as_ref()
+                    && controller.state().phase() == BgPhase::Combat
+                    && is_fight_setup_line(&line)
+                {
+                    let (opp, turn) = (p.opponent_id, p.turn);
+                    wiring.game_id.get_or_insert_with(|| "g".into());
+                    service_pending_combat_sim(&mut wiring, controller.state(), &tx);
+                    if wiring.pending.is_none() {
+                        let n = boards.current_snapshot(opp).map_or(0, |b| b.minions.len());
+                        sizes.push(format!("t{turn}:{n}"));
+                    }
+                }
+            }
+            println!("opponent board sizes at dispatch: {}", sizes.join(" "));
+        });
+    }
+
+    /// When the UI hears about each game end in DEBUG_LOG (log line number
+    /// and timestamp), with the game-end deferral of the log loop.
+    #[test]
+    #[ignore]
+    fn debug_game_end_timing() {
+        use tokio::runtime::Runtime;
+        unsafe { std::env::set_var("BG_SIM_NODE_PATH", "/nonexistent") };
+        Runtime::new().unwrap().block_on(async {
+            use battlegrounds_tracker::services::log_parser::LogParser;
+            use std::io::BufRead;
+            let path = std::env::var("DEBUG_LOG").expect("DEBUG_LOG");
+            let (tx, rx) = async_channel::unbounded();
+            let mut controller = GameController::new(false);
+            let card_db = Arc::new(CardDatabase::new());
+            let client = Arc::new(HSReplayClient::new());
+            let (mut wiring, _boards) = in_memory_wiring();
+            let mut pending_game_id = None;
+            let mut deferred: Vec<(i32, u32)> = Vec::new();
+            let mut parser = LogParser::new();
+            for (i, line) in std::io::BufReader::new(std::fs::File::open(path).unwrap()).lines().map_while(Result::ok).enumerate() {
+                if is_shown_game_end(&line) {
+                    finish_pending_end(&tx, "final fight played out");
+                }
+                let had = PENDING_END.lock().unwrap().is_some();
+                if let Some(event) = parser.parse_line(&line) {
+                    process_and_dispatch(&mut controller, event, &tx, Arc::clone(&card_db), Arc::clone(&client),
+                        &mut pending_game_id, &mut wiring, &mut deferred);
+                }
+                if !had && PENDING_END.lock().unwrap().is_some() {
+                    println!("result in the log at line {} ({})", i + 1, &line[2..18]);
+                }
+                while let Ok(m) = rx.try_recv() {
+                    if matches!(m, UiCommand::Game(GameCommand::Ended)) {
+                        println!("  UI told the game ended at line {} ({})", i + 1, &line[2..18]);
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    #[ignore]
+    fn debug_dump_fights() {
+        use battlegrounds_tracker::services::log_parser::LogParser;
+        use battlegrounds_tracker::services::sim_mapper::{build_battle_input, is_dispatch_ready};
+        use std::io::BufRead;
+        let path = std::env::var("DEBUG_LOG").expect("DEBUG_LOG");
+        let out = std::path::PathBuf::from(std::env::var("DEBUG_OUT").expect("DEBUG_OUT"));
+        std::fs::create_dir_all(&out).unwrap();
+        let mut controller = GameController::new(false);
+        let mut parser = LogParser::new();
+        let mut games = 0;
+        let mut n: u64 = 0;
+        // The fight in progress: (game, turn, my controller, input) and the
+        // last hero hit seen in it: (owner, damage).
+        let mut open: Option<(i32, i32, i32, serde_json::Value)> = None;
+        let mut hit: Option<(i32, i32)> = None;
+        let mut in_fight = false;
+        let mut done: Option<(i32, i32)> = None;
+        let mut saved = 0;
+        let field = |line: &str, key: &str| -> Option<i32> {
+            let i = line.rfind(key)? + key.len();
+            line[i..].split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+        };
+        for line in std::io::BufReader::new(std::fs::File::open(path).unwrap()).lines().map_while(Result::ok) {
+            if line.contains("GameState.DebugPrintPower() - CREATE_GAME") {
+                games += 1;
+                open = None;
+            }
+            if line.contains("GameState.DebugPrintPower()") {
+                if line.contains("Entity=GameEntity tag=BOARD_VISUAL_STATE value=2") {
+                    in_fight = true;
+                    hit = None;
+                } else if line.contains("Entity=GameEntity tag=BOARD_VISUAL_STATE value=1") && in_fight {
+                    in_fight = false;
+                    if let Some((g, t, mine, input)) = open.take() {
+                        let (actual, dmg) = match hit {
+                            None => ("tied", 0),
+                            Some((owner, d)) if owner == mine => ("lost", d),
+                            Some((_, d)) => ("won", d),
+                        };
+                        let rec = serde_json::json!({ "game": g, "turn": t, "actual": actual, "damage": dmg, "input": input });
+                        std::fs::write(out.join(format!("g{g}_t{t:02}.json")), rec.to_string()).unwrap();
+                        saved += 1;
+                    }
+                } else if in_fight
+                    && line.contains("tag=PREDAMAGE value=")
+                    && line.contains("zonePos=0")
+                    && line.contains("HERO")
+                    && let (Some(d), Some(owner)) = (field(&line, "tag=PREDAMAGE value="), field(&line, " player="))
+                    && d > 0
+                {
+                    hit = Some((owner, d));
+                }
+            }
+            // DEBUG_AT=main_start: take the boards when the game reaches the
+            // MAIN_START step (both boards built, nothing has happened yet);
+            // otherwise every 25 events like the old live retries.
+            let at_main_start = std::env::var("DEBUG_AT").is_ok_and(|v| v == "main_start");
+            let main_start_now = in_fight && is_fight_setup_line(&line);
+            if let Some(event) = parser.parse_line(&line) {
+                let _ = controller.process_event(event, None::<&fn(&str) -> Option<String>>);
+            }
+            let st = controller.state();
+            if !in_fight {
+                continue;
+            }
+            let key = (games, st.bg_turn());
+            if done == Some(key) {
+                continue;
+            }
+            n += 1;
+            if at_main_start {
+                if !main_start_now {
+                    continue;
+                }
+            } else if !n.is_multiple_of(25) {
+                continue;
+            }
+            let Some(opp) = st.next_opponent_id() else { continue };
+            let mine = st
+                .local_player()
+                .and_then(|p| p.hero_entity_id)
+                .and_then(|h| st.entities().get(h))
+                .and_then(|e| e.controller());
+            if let (Ok(input), Some(mine)) = (build_battle_input(st, Some(opp)), mine)
+                && is_dispatch_ready(&input)
+            {
+                done = Some(key);
+                open = Some((games, st.bg_turn(), mine, input));
+            }
+        }
+        println!("saved {saved} fights from {games} games");
     }
 
     #[test]

@@ -2,6 +2,23 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.10.5 (2026-12-16)
+
+- **Combat odds are much more accurate.** The odds were often wildly off because the
+  tracker read the boards too late: by then the game had already written the whole
+  fight to its log, so it simulated against the minions left alive at the end (often
+  just 1-2 on the opponent's side). It now takes both boards at the moment the fight
+  is set up, before anything happens. Replaying 4 games of real logs, the fights
+  where the real result had been given under a 15% chance went from 13 of 45 to 2 of
+  38. The opponents' last boards (hover a portrait) are full boards for the same reason.
+- **Hero powers are now sent to the simulator** (they were always empty), so heroes
+  whose power acts in combat are simulated properly.
+- **The final fight is no longer spoiled.** The game decides the result long before
+  the fight has played out on screen (30-60+ seconds of animations); the tracker
+  used to hide the odds, ratings and minion list right away, giving the result
+  away. It now waits until the fight has finished playing.
+- **Fixed: the odds box was off-centre** after folding or unfolding it.
+
 ## v0.10.4 (2026-12-16)
 
 - **Line up the shop rings yourself**: if the rings around pinned cards don't sit on

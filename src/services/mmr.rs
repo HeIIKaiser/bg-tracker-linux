@@ -396,6 +396,9 @@ const MENU_CHECK_EVERY: Duration = Duration::from_secs(3);
 
 /// Set while the Battlegrounds menu (with your rating) is on screen.
 pub static MENU_VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The game's result is in but the final fight is still playing on screen;
+/// the overlay stays up until it's done.
+pub static END_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Bumped each time the menu appears; the UI treats that as "no game is
 /// running" (catches games whose end the log didn't show).
 pub static MENU_SEEN_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

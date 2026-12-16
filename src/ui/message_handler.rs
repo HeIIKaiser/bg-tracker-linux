@@ -330,7 +330,11 @@ impl UiMessageHandler {
         crate::services::session::clear_counters();
         if self.bg_active.get() {
             info!("Battlegrounds menu on screen while a game was active - treating it as ended");
-            crate::services::session::record_missed_game_end();
+            // A game end that is only waiting for its animations is recorded
+            // by the log side; don't count it twice.
+            if !crate::services::mmr::END_PENDING.load(std::sync::atomic::Ordering::Relaxed) {
+                crate::services::session::record_missed_game_end();
+            }
             self.handle_game(&GameCommand::Ended);
         }
     }

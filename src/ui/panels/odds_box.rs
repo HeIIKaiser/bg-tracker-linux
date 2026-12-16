@@ -52,6 +52,8 @@ pub struct OddsBox {
     bar_values: Rc<Cell<(f64, f64, f64)>>,
     chips: [Label; 4],
     key: Cell<u64>,
+    /// Window width the box was last centred on.
+    placed_w: Cell<i32>,
 }
 
 impl OddsBox {
@@ -175,11 +177,13 @@ impl OddsBox {
             bar_values,
             chips,
             key: Cell::new(u64::MAX),
+            placed_w: Cell::new(-1),
         });
         let weak = Rc::downgrade(&panel);
         glib::timeout_add_local(Duration::from_millis(250), move || match weak.upgrade() {
             Some(p) => {
                 p.tick(&viewmodel);
+                p.recentre();
                 glib::ControlFlow::Continue
             }
             None => glib::ControlFlow::Break,
@@ -264,5 +268,23 @@ impl OddsBox {
             GameAnchor::TopLeft { x: (game_w_units - width_units) / 2.0, y: 2.0 },
         );
         game_anchor::refit(&self.window);
+        self.placed_w.set(-1);
+    }
+
+    /// Centres the box on the width the window really took: the measure
+    /// before a refit can still be the old content's (fold/unfold, new
+    /// numbers), which left it off-centre.
+    fn recentre(&self) {
+        let w = self.window.width();
+        if w <= 1 || !self.window.is_visible() || w == self.placed_w.get() {
+            return;
+        }
+        let Some(game) = GAME_GEOMETRY.lock().ok().and_then(|g| *g) else { return };
+        let k = game.height as f64 / 1080.0;
+        let s = crate::ui::layer::monitor_of(&self.window).map_or(1, |m| m.scale_factor()).max(1) as f64;
+        let width_units = f64::from(w) * s / k;
+        let game_w_units = game.width as f64 / k;
+        game_anchor::place(&self.window, &game, GameAnchor::TopLeft { x: (game_w_units - width_units) / 2.0, y: 2.0 });
+        self.placed_w.set(w);
     }
 }

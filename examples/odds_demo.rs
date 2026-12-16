@@ -32,6 +32,12 @@ fn main() -> glib::ExitCode {
         vm.on_combat_started();
         vm.set_result("Bobsbuddy", 62.0, 16.0, 21.0, 10000);
         let b = battlegrounds_tracker::ui::panels::odds_box::OddsBox::new(Arc::new(RwLock::new(vm)));
+        // DEMO_TOGGLE=1: fold it a few seconds in, like a click.
+        if std::env::var("DEMO_TOGGLE").is_ok() {
+            glib::timeout_add_local_once(std::time::Duration::from_secs(4), || {
+                ul::set_on(opt::ODDS_FOLDED, !ul::on(opt::ODDS_FOLDED, false));
+            });
+        }
         std::mem::forget((b, hold));
     });
     app.run_with_args::<&str>(&[])

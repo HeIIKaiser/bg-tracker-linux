@@ -56,6 +56,9 @@ const CARDTYPE_ENCHANTMENT: i32 = 6;
 /// Hearthstone `CARDTYPE` enum value for battlegrounds trinkets.
 const CARDTYPE_TRINKET: i32 = 44;
 
+/// `CARDTYPE` value for hero powers.
+const CARDTYPE_HERO_POWER: i32 = 10;
+
 /// Trinket placeholder dummies present on the player entity from game start
 /// until trinket pickup (turn 6/9). They have no simulator semantics.
 const TRINKET_PLACEHOLDERS: [&str; 2] = ["BG30_Trinket_1st", "BG30_Trinket_2nd"];
@@ -286,6 +289,42 @@ fn trinkets_payload(state: &GameState, controller: i32) -> Vec<serde_json::Value
         .collect()
 }
 
+/// The player's hero power(s) in the shape the simulator takes (as
+/// Firestone sends them): several heroes' powers act in combat, and some
+/// keep their state in the script data (e.g. a size or a stored minion).
+/// The newest copy wins: the game makes a fresh one for the fight.
+fn hero_powers_payload(state: &GameState, controller: i32) -> Vec<serde_json::Value> {
+    let mut powers: Vec<&Entity> = state
+        .entities()
+        .find(|e| {
+            e.zone() == Some(ZONE_PLAY)
+                && e.controller() == Some(controller)
+                && e.get_tag(GameTag::CardId) == Some(CARDTYPE_HERO_POWER)
+                && e.card_id().is_some_and(|c| !c.is_empty())
+        })
+        .collect();
+    powers.sort_by_key(|e| std::cmp::Reverse(e.id()));
+    let mut seen = std::collections::HashSet::new();
+    powers
+        .into_iter()
+        .filter(|e| seen.insert(e.card_id().unwrap_or_default().to_string()))
+        .filter_map(|e| {
+            let tag = |name: &str| e.get_tag(GameTag::Unknown(name.into())).unwrap_or(0);
+            Some(serde_json::json!({
+                "cardId": e.card_id()?,
+                "entityId": e.id(),
+                "used": unknown_tag(e, "43", "EXHAUSTED") == Some(1),
+                "info": e.get_tag(GameTag::ScriptDataNum1).unwrap_or(0),
+                "info2": e.get_tag(GameTag::ScriptDataNum2).unwrap_or(0),
+                "info3": tag("TAG_SCRIPT_DATA_NUM_3"),
+                "info4": tag("TAG_SCRIPT_DATA_NUM_4"),
+                "info5": tag("TAG_SCRIPT_DATA_NUM_5"),
+                "info6": tag("TAG_SCRIPT_DATA_NUM_6"),
+            }))
+        })
+        .collect()
+}
+
 /// Build the `globalInfo` object for one player from the counters carried
 /// on its PLAYER entity (see [`GLOBAL_INFO_COUNTERS`]). Returns `None` when
 /// the log carries none of them (the key stays omitted, never an empty
@@ -430,6 +469,17 @@ fn board_info(
         "board": board,
     }))
     .map(|mut value| {
+        if std::env::var("BGT_SIM_NO_HP").is_err() {
+            let powers = hero_powers_payload(state, controller);
+            if let Some(first) = powers.first() {
+                value["player"]["heroPowerId"] = first["cardId"].clone();
+                value["player"]["heroPowerEntityId"] = first["entityId"].clone();
+                value["player"]["heroPowerUsed"] = first["used"].clone();
+                value["player"]["heroPowerInfo"] = first["info"].clone();
+                value["player"]["heroPowerInfo2"] = first["info2"].clone();
+                value["player"]["heroPowers"] = serde_json::Value::Array(powers);
+            }
+        }
         let trinkets = trinkets_payload(state, controller);
         if !trinkets.is_empty() {
             value["player"]["trinkets"] = serde_json::Value::Array(trinkets);
