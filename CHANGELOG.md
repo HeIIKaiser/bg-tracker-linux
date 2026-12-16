@@ -4,6 +4,12 @@ The tracker updates itself; these are the changes in each version.
 
 ## v0.10.2
 
+- **Test feature: rings around pinned cards in Bob's shop** (off by default; Settings
+  → Minion list). Right-click a minion or a tribe heading in the minion list to pin
+  it, or pin a comp's core cards from its guide; pinned cards in the shop get a gold
+  ring. Layout mode rings every shop card so the positions can be checked. Feedback
+  welcome, especially with fast rolling.
+
 - **Fixed: tier and tribe badges covered the end of the rating tag** (the rank). The
   badges now sit right of the widest name/rating tag.
 - **Fixed: the last board could be Bob's shop instead of the opponent's board.**

@@ -336,6 +336,18 @@ fn minions_page() -> GtkBox {
     desc.set_xalign(0.0);
     desc.set_wrap(true);
     p.append(&desc);
+    section(&p, "Pinned cards (test)");
+    p.append(&row(
+        "Rings around pinned cards in the shop",
+        Some("Test feature. Right-click a minion (or a tribe heading) in the minion list to pin it; a comp's guide can pin its core cards. Pinned cards in Bob's shop get a gold ring. Layout mode rings every shop card, to check the positions."),
+        &onoff(ul::on(opt::HALOS, false), |on| ul::set_on(opt::HALOS, on)),
+    ));
+    let pins = ul::pinned_cards().len() + ul::pinned_tribes().len();
+    p.append(&row(
+        "Unpin everything",
+        Some(&format!("{pins} pinned now.")),
+        &action("Clear pins", ul::clear_pins),
+    ));
     p
 }
 

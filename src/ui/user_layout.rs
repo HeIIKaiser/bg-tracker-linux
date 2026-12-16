@@ -241,6 +241,8 @@ pub mod opt {
     /// The new odds box folded to one line.
     pub const ODDS_FOLDED: &str = "odds_folded";
     pub const AUTO_UPDATE: &str = "auto_update";
+    /// Rings around pinned cards in Bob's shop (test feature, off by default).
+    pub const HALOS: &str = "halos";
     /// Last game's warband for Timewarped (Master) Thief.
     pub const WARBANDS: &str = "warbands";
     /// "new" (recap of last games, left) or "classic" (today's summary).
@@ -350,4 +352,51 @@ pub fn set_counter_own_place(name: &str, own: bool, home: Option<(f64, f64)>) {
 pub fn counter_layout_name(name: &str) -> String {
     let slug: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
     format!("battlegrounds-tracker-counter-{slug}")
+}
+
+// --- Pinned cards and tribes (rings in the shop) ---------------------------
+
+fn id_list(key: &str) -> Vec<String> {
+    choice(key, "").split(',').filter(|s| !s.is_empty()).map(str::to_string).collect()
+}
+
+fn toggle_in(key: &str, item: &str) {
+    let mut v = id_list(key);
+    if let Some(i) = v.iter().position(|x| x == item) {
+        v.remove(i);
+    } else {
+        v.push(item.to_string());
+    }
+    set_choice(key, &v.join(","));
+}
+
+/// Pinned pool cards (dbf ids).
+pub fn pinned_cards() -> Vec<i32> {
+    id_list("pins").iter().filter_map(|s| s.parse().ok()).collect()
+}
+
+/// Pins or unpins a card.
+pub fn toggle_pin_card(dbf_id: i32) {
+    toggle_in("pins", &dbf_id.to_string());
+}
+
+/// Sets the pinned cards (e.g. a comp's).
+pub fn set_pinned_cards(ids: &[i32]) {
+    set_choice("pins", &ids.iter().map(i32::to_string).collect::<Vec<_>>().join(","));
+}
+
+/// Pinned tribes, by name ("Pirate").
+pub fn pinned_tribes() -> Vec<String> {
+    id_list("pin_tribes")
+}
+
+/// Pins or unpins a tribe.
+pub fn toggle_pin_tribe(name: &str) {
+    toggle_in("pin_tribes", name);
+}
+
+/// Unpins everything.
+pub fn clear_pins() {
+    set_choice("pins", "");
+    set_choice("pin_tribes", "");
 }

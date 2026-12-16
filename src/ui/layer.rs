@@ -738,3 +738,69 @@ pub fn set_layout_name(window: &gtk4::Window, name: &str) {
     }
     reposition(window, true);
 }
+
+/// Cuts an X11 overlay window to a ring: an ellipse outline (`oval`) or a
+/// rounded-rectangle outline, `thickness` logical px wide. Used for the
+/// rings around pinned shop cards (see-through windows come out black on
+/// some setups, so the window itself is cut to the ring).
+pub fn set_ring(window: &gtk4::Window, oval: bool, thickness: f64) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+    use x11rb::protocol::xproto::{ClipOrdering, Rectangle};
+    let Some(xid) = x11_xid(window) else { return };
+    let Some(surface) = window.surface() else { return };
+    let scale = surface.scale_factor().max(1) as f64;
+    let (w, h) = (surface.width() as f64 * scale, surface.height() as f64 * scale);
+    if w < 4.0 || h < 4.0 {
+        return;
+    }
+    let t = (thickness * scale).max(1.0);
+    // Half-width of the shape at height y (from the centre), outer and inner.
+    let span = |y: f64, a: f64, b: f64| -> Option<f64> {
+        if a <= 0.0 || b <= 0.0 {
+            return None;
+        }
+        if oval {
+            let dy = y / b;
+            (dy.abs() <= 1.0).then(|| a * (1.0 - dy * dy).sqrt())
+        } else {
+            // Rounded rectangle, corner radius 12% of the width.
+            let r = (a * 0.24).min(b);
+            let ay = y.abs();
+            if ay > b {
+                None
+            } else if ay <= b - r {
+                Some(a)
+            } else {
+                let d = ay - (b - r);
+                Some(a - r + (r * r - d * d).max(0.0).sqrt())
+            }
+        }
+    };
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let mut rects = Vec::new();
+    for row in 0..h as i32 {
+        let y = row as f64 + 0.5 - cy;
+        let Some(outer) = span(y, cx, cy) else { continue };
+        let inner = span(y, cx - t, cy - t);
+        let seg = |x0: f64, x1: f64| Rectangle {
+            x: x0.round() as i16,
+            y: row as i16,
+            width: (x1 - x0).round().max(1.0) as u16,
+            height: 1,
+        };
+        match inner {
+            Some(i) if i > 0.5 => {
+                rects.push(seg(cx - outer, cx - i));
+                rects.push(seg(cx + i, cx + outer));
+            }
+            _ => rects.push(seg(cx - outer, cx + outer)),
+        }
+    }
+    with_x11(|c| {
+        let _ = c.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, xid, 0, 0, &rects);
+        // Clicks go through the ring to the card.
+        let _ = c.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, xid, 0, 0, &[]);
+        let _ = c.flush();
+    });
+}

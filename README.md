@@ -86,6 +86,7 @@ or Firestone.
 
 ![Counters: tiles, pills, pills with names](docs/images/counters.png)
 ![Odds box, open and folded](docs/images/odds-box.png)
+![Rings around pinned shop cards (top), every card ringed in layout mode (bottom)](docs/images/halos.png)
 ![Session recap: hover a game for its warband (top); last game's warband for a Timewarped Thief (bottom)](docs/images/recap-warbands.png)
 ![Comp guides](docs/images/comps.png) ![A comp](docs/images/comp-guide.png)
 
@@ -97,6 +98,10 @@ or Firestone.
   the 45-gold Timewarp hero), plus "this game" tallies. Tiles or round pills (a
   setting). Any counter can be switched off, for one game or for good, in ⚙ settings
   or in layout mode.
+- **Rings around pinned cards in the shop** *(test feature, off by default; Settings →
+  Minion list)*: right-click a minion or a tribe heading in the minion list to pin it,
+  or pin a comp's core cards from its guide. Pinned cards in Bob's shop get a gold
+  ring, which helps in fast-rolling builds.
 - **Session recap** (left of the leaderboard, like hsbg.cards): your rating at the
   start of the session and now, and your last games with hero, place and rating
   change. **Hover a game to see its final warband.** The tracker keeps your last 20

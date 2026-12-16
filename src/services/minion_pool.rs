@@ -503,9 +503,22 @@ pub struct Live {
     /// (player id, triples this game) from the log's PLAYER_TRIPLES on each
     /// hero; the memory reader only knows triples for portraits hovered once.
     pub triples: Vec<(i32, i32)>,
+    /// Bob's shop, minions in order then spells (recruit phase only).
+    pub shop_slots: Vec<ShopSlot>,
     /// A Timewarped Thief / Master Thief is offered or in your hand
     /// (`Thief::Master` keeps stats, `Thief::Plain` sets them to 20/20).
     pub thief: Option<Thief>,
+}
+
+/// One card in Bob's shop, for placing things over it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ShopSlot {
+    /// Position in the shop (ZONE_POSITION).
+    pub pos: i32,
+    pub card_id: String,
+    /// The pool card it is (golden or not), when known.
+    pub dbf_id: Option<i32>,
+    pub spell: bool,
 }
 
 /// Cards that give a minion from your warband last game.
@@ -653,6 +666,7 @@ pub fn observe_state(state: &GameState) {
     let mut duos = false;
     let mut thief: Option<Thief> = None;
     let mut triples: std::collections::BTreeMap<i32, i32> = std::collections::BTreeMap::new();
+    let mut shop_slots: Vec<ShopSlot> = Vec::new();
     for e in state.entities().iter() {
         if !duos && tag_by_name(e, "BACON_DUO_TEAMMATE_PLAYER_ID").is_some_and(|v| v > 0) {
             duos = true;
@@ -682,6 +696,16 @@ pub fn observe_state(state: &GameState) {
         }
         // In combat the opponent's board sits on Bob's side too.
         let in_shop = phase != BgPhase::Combat && phase != BgPhase::GameOver && e.zone() == Some(1) && theirs;
+        // Every minion and spell Bob offers, known to the pool or not, so
+        // positions on screen add up.
+        if in_shop && matches!(e.get_tag(GameTag::CardId), Some(4) | Some(5)) {
+            shop_slots.push(ShopSlot {
+                pos: e.get_tag(GameTag::ZonePosition).unwrap_or(99),
+                card_id: id.to_string(),
+                dbf_id: pool.by_card_id(id).or_else(|| pool.other_by_card_id(id)).map(|c| c.dbf_id),
+                spell: e.get_tag(GameTag::CardId) == Some(5),
+            });
+        }
         // Pool minions anywhere prove their tribe. Bob only offers pool
         // minions, so anything in his shop counts too, even when our card
         // data doesn't know it's in the pool yet (new patch).
@@ -739,6 +763,10 @@ pub fn observe_state(state: &GameState) {
         turn: state.bg_turn(),
         thief,
         triples: triples.into_iter().collect(),
+        shop_slots: {
+            shop_slots.sort_by_key(|s| (s.spell, s.pos));
+            shop_slots
+        },
     };
     // Tier progression: a new game starts over, then every player's tier.
     if live.in_game && !t.live.in_game {
@@ -758,6 +786,7 @@ pub fn observe_state(state: &GameState) {
         || live.turn != t.live.turn
         || live.thief != t.live.thief
         || live.triples != t.live.triples
+        || live.shop_slots != t.live.shop_slots
         || live.duos != t.live.duos;
     if changed {
         if live.tribes != t.live.tribes {

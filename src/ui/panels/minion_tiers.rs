@@ -626,6 +626,23 @@ impl MinionTiersPanel {
             self.note(&g.summary);
         }
         let cards = |ids: &[i32]| -> Vec<&PoolCard> { ids.iter().filter_map(|d| pool.any_by_dbf(*d)).collect() };
+        // Pin the comp's core cards (rings in the shop, test feature).
+        if crate::ui::user_layout::on(crate::ui::user_layout::opt::HALOS, false) {
+            let pin = Label::new(Some("◎ Pin these core cards (replaces your pins)"));
+            pin.add_css_class("bgt-mt-back");
+            pin.set_xalign(0.0);
+            let ids = g.core_cards.clone();
+            let click = GestureClick::new();
+            let weak = Rc::downgrade(self);
+            click.connect_released(move |_, _, _, _| {
+                crate::ui::user_layout::set_pinned_cards(&ids);
+                if let Some(p) = weak.upgrade() {
+                    p.open(Some(View::Comp(id)));
+                }
+            });
+            pin.add_controller(click);
+            self.list.append(&pin);
+        }
         self.group("Core", None, &cards(&g.core_cards), live);
         self.group("Add-ons", None, &cards(&g.addon_cards), live);
         for (title, text) in [
@@ -669,6 +686,28 @@ impl MinionTiersPanel {
             h.add_css_class(t.css());
         }
         h.set_xalign(0.0);
+        // Right-click a tribe heading: pin / unpin the whole tribe.
+        if let Some(t) = tribe {
+            if crate::ui::user_layout::pinned_tribes().iter().any(|n| n == t.name()) {
+                h.add_css_class("pinned");
+            }
+            let click = GestureClick::new();
+            click.set_button(3);
+            let hh = h.clone();
+            click.connect_released(move |_, _, _, _| {
+                use crate::ui::user_layout as ul;
+                if !ul::on(ul::opt::HALOS, false) {
+                    return;
+                }
+                ul::toggle_pin_tribe(t.name());
+                if ul::pinned_tribes().iter().any(|n| n == t.name()) {
+                    hh.add_css_class("pinned");
+                } else {
+                    hh.remove_css_class("pinned");
+                }
+            });
+            h.add_controller(click);
+        }
         self.list.append(&h);
         for c in cards {
             self.list.append(&self.row(c, live));
@@ -682,6 +721,30 @@ impl MinionTiersPanel {
         let in_shop = live.shop.contains(&c.dbf_id);
         if in_shop {
             row.add_css_class("shop");
+        }
+        // Right-click: pin / unpin (rings around it in the shop, when the
+        // test feature is on).
+        if crate::ui::user_layout::pinned_cards().contains(&c.dbf_id) {
+            row.add_css_class("pinned");
+        }
+        {
+            let click = GestureClick::new();
+            click.set_button(3);
+            let dbf = c.dbf_id;
+            let r = row.clone();
+            click.connect_released(move |_, _, _, _| {
+                use crate::ui::user_layout as ul;
+                if !ul::on(ul::opt::HALOS, false) {
+                    return;
+                }
+                ul::toggle_pin_card(dbf);
+                if ul::pinned_cards().contains(&dbf) {
+                    r.add_css_class("pinned");
+                } else {
+                    r.remove_css_class("pinned");
+                }
+            });
+            row.add_controller(click);
         }
         let tier = Label::new(Some(&c.tier.to_string()));
         tier.add_css_class("bgt-mt-row-tier");
@@ -911,6 +974,8 @@ window.bgt-mt-card-window { background-color: rgb(20, 16, 28); }
 .bgt-mt-row:hover { background-color: rgb(46, 38, 62); }
 .bgt-mt-row.shop { background-color: rgb(58, 48, 22); }
 .bgt-mt-row.shop .bgt-mt-name { color: #ffe08a; }
+.bgt-mt-row.pinned { border-left: 3px solid #ffd54a; box-shadow: inset 0 0 0 1px #ffd54a; }
+.bgt-mt-group.pinned { border-left: 3px solid #ffd54a; }
 .bgt-mt-row-tier { font-size: 8pt; font-weight: bold; color: #1c1626; background-color: #c9a75a;
                    min-width: 12px; padding: 0 2px; }
 .bgt-mt-name { font-size: 9pt; color: #e8e2f2; }

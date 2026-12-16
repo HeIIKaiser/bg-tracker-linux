@@ -815,6 +815,8 @@ fn main() -> glib::ExitCode {
         std::mem::forget(battlegrounds_tracker::ui::panels::last_warband::LastWarband::new());
         // Session recap with your last games, left of the leaderboard.
         std::mem::forget(battlegrounds_tracker::ui::panels::session_recap::SessionRecap::new());
+        // Rings around pinned cards in Bob's shop (test feature, off by default).
+        std::mem::forget(battlegrounds_tracker::ui::panels::shop_halos::ShopHalos::new());
 
         // BG-only overlay visibility state tracking
         // Overlay is only shown when BOTH conditions are true:
