@@ -2302,6 +2302,52 @@ mod tests {
         });
     }
 
+    /// Replays a Power.log as if live and prints, per fight, the opponent
+    /// board the tracker would capture (first dispatch-ready input).
+    #[test]
+    #[ignore]
+    fn debug_replay_live_captures() {
+        use battlegrounds_tracker::services::log_parser::LogParser;
+        use battlegrounds_tracker::services::sim_mapper::{build_battle_input, is_dispatch_ready};
+        use std::io::BufRead;
+        let path = std::env::var("DEBUG_LOG").expect("DEBUG_LOG");
+        let mut controller = GameController::new(false);
+        let mut parser = LogParser::new();
+        let mut captured_turn: Option<(i32, i32)> = None;
+        let mut games = 0;
+        let mut n: u64 = 0;
+        for line in std::io::BufReader::new(std::fs::File::open(path).unwrap()).lines().map_while(Result::ok) {
+            if line.contains("GameState.DebugPrintPower() - CREATE_GAME") {
+                games += 1;
+            }
+            let Some(event) = parser.parse_line(&line) else { continue };
+            let _ = controller.process_event(event, None::<&fn(&str) -> Option<String>>);
+            let st = controller.state();
+            if st.phase() != battlegrounds_tracker::core::game_state::BgPhase::Combat {
+                continue;
+            }
+            let key = (games, st.bg_turn());
+            if captured_turn == Some(key) {
+                continue;
+            }
+            // Like the live retries (300 ms apart): not after every line.
+            n += 1;
+            if n % 25 != 0 {
+                continue;
+            }
+            let Some(opp) = st.next_opponent_id() else { continue };
+            if let Ok(input) = build_battle_input(st, Some(opp)) {
+                if is_dispatch_ready(&input) {
+                    captured_turn = Some(key);
+                    let b: Vec<String> = input["opponentBoard"]["board"].as_array().unwrap().iter()
+                        .map(|m| format!("{} {}/{}", m["cardId"].as_str().unwrap_or("?"), m["attack"], m["health"])).collect();
+                    println!("game {} turn {} vs player {} ({}): {:?}", games, st.bg_turn(), opp,
+                        input["opponentBoard"]["player"]["cardId"].as_str().unwrap_or("?"), b);
+                }
+            }
+        }
+    }
+
     // =====================================================================
     // Fix 3 regression: odds panel must be visible throughout a mid-game
     // catchup → combat → recruit → combat sequence once the overlay gate is

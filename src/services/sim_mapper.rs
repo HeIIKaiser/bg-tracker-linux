@@ -391,6 +391,10 @@ fn board_info(
         .find(|e| {
             is_board_minion(&e, controller, hero_entity_id) && e.get_tag(GameTag::Health).is_some()
         })
+        // Their fight board is made of new entities created at combat start;
+        // older ones under the same controller are Bob's shop, still on the
+        // table for a moment (it was being sent as their board).
+        .filter(|e| friendly || state.combat_entity_floor().is_none_or(|floor| e.id() > floor))
         // Dead minions must not reach the simulator: at combat start this is
         // a no-op (nothing is damaged yet); mid-combat (rerun path) dead
         // minions linger in ZONE_PLAY for a while with DAMAGE >= HEALTH.
@@ -486,6 +490,7 @@ fn combat_opponent_fallback(state: &GameState, local: &BgPlayer, opponent: &BgPl
         .find(|e| {
             e.zone() == Some(ZONE_PLAY)
                 && e.controller().is_some_and(|c| c != mine)
+                && state.combat_entity_floor().is_none_or(|floor| e.id() > floor)
                 && e.get_tag(GameTag::CardId) == Some(CARDTYPE_MINION)
                 && e.get_tag(GameTag::Health).is_some()
         })

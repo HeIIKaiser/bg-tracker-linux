@@ -6,6 +6,14 @@ The tracker updates itself; these are the changes in each version.
 
 - **Fixed: tier and tribe badges covered the end of the rating tag** (the rank). The
   badges now sit right of the widest name/rating tag.
+- **Fixed: the last board could be Bob's shop instead of the opponent's board.**
+  Found in your game logs: at the moment a fight starts, Bob's shop minions are
+  still on the table under the same owner as the opponent's fight board, and the
+  tracker sometimes saved those. Only the minions created for the fight count now.
+  This also made combat odds wrong in those fights.
+- **Fixed: some opponents' boards were never saved** (e.g. Genn in one game, "0
+  minions" for 3 seconds); when the usual lookup finds nothing in a fight, every
+  minion that isn't yours is now taken as theirs.
 - **Fixed: last boards for dead players could stay old.** A fight against a dead
   player's ghost uses a different hero, so their board wasn't recorded; it is now
   (the board they died with). Combat odds against ghosts use the same fix.

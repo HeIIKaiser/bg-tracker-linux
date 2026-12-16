@@ -138,6 +138,10 @@ pub struct GameState {
     account_lo: Option<u64>,
     /// Next opponent's player ID (for screenshot capture at combat start).
     next_opponent_id: Option<i32>,
+    /// Highest entity id when the current combat started. The opponent's
+    /// fight board is created as new entities after that; anything older
+    /// controlled by "them" is Bob's shop still on the table.
+    combat_entity_floor: Option<i32>,
 }
 
 impl GameState {
@@ -166,7 +170,19 @@ impl GameState {
 
     /// Sets the current game phase.
     pub fn set_phase(&mut self, phase: BgPhase) {
+        if phase == BgPhase::Combat && self.phase != BgPhase::Combat {
+            self.combat_entity_floor = self.entities.iter().map(|e| e.id()).max();
+        } else if phase != BgPhase::Combat {
+            self.combat_entity_floor = None;
+        }
         self.phase = phase;
+    }
+
+    /// Highest entity id when the current combat started (None outside
+    /// combat). See the field.
+    #[must_use]
+    pub fn combat_entity_floor(&self) -> Option<i32> {
+        self.combat_entity_floor
     }
 
     /// Returns the current turn number (raw Hearthstone TURN tag).
