@@ -2,7 +2,7 @@
 
 The tracker updates itself; these are the changes in each version.
 
-## v0.10.3
+## v0.10.3 (2026-12-16)
 
 - **Check for updates now**: Settings → App & updates has a "Check now" button that
   shows what it found (up to date, downloading, installed), and a "Restart now"
