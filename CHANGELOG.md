@@ -2,7 +2,7 @@
 
 The tracker updates itself; these are the changes in each version.
 
-## v0.10.2
+## v0.10.2 (2026-12-16)
 
 - **Test feature: rings around pinned cards in Bob's shop** (off by default; Settings
   → Minion list). Right-click a minion or a tribe heading in the minion list to pin
