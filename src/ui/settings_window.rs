@@ -387,15 +387,6 @@ fn session_page() -> GtkBox {
         Some("New: a box at the top with damage and lethal chances; click it to fold it to one line. Classic: the earlier panel, bottom right."),
         &seg(&["New", "Classic"], now, |i| ul::set_choice(opt::ODDS_LOOK, ["new", "classic"][i])),
     ));
-    let now = usize::from(ul::choice(opt::ODDS_ENGINE, "current") == "legacy");
-    p.append(&row(
-        "Odds engine",
-        Some("Current: the latest Firestone simulator, which knows this season's cards. Previous: the July 2026 build the tracker used before (new cards fight as plain minions there)."),
-        &seg(&["Current", "Previous"], now, |i| {
-            ul::set_choice(opt::ODDS_ENGINE, ["current", "legacy"][i]);
-            crate::services::simulator::LEGACY_ENGINE.store(i == 1, std::sync::atomic::Ordering::Relaxed);
-        }),
-    ));
     p
 }
 

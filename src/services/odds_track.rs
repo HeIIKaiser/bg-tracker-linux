@@ -118,7 +118,6 @@ fn settle(t: &mut Track, turn: i32) {
         "turn": turn,
         "win": win, "tie": tie, "loss": loss,
         "actual": outcome.name(),
-        "engine": if crate::services::simulator::LEGACY_ENGINE.load(std::sync::atomic::Ordering::Relaxed) { "legacy" } else { "current" },
         "version": crate::services::updater::VERSION,
     });
     if let Some(home) = std::env::var_os("HOME") {

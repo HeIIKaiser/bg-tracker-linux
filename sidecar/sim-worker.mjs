@@ -17,11 +17,8 @@ import { readFileSync } from 'node:fs';
 import { parentPort, workerData } from 'node:worker_threads';
 
 const require = createRequire(import.meta.url);
-// The simulator engine: the current one (knows this season's cards), or the
-// previous one kept as an option ("legacy", July 2026 build).
-const PKG = workerData.engine === 'legacy' ? 'simulate-bgs-battle-legacy' : '@firestone-hs/simulate-bgs-battle';
-const { simulateBattle, assignCards } = require(PKG);
-const { CardsData } = require(`${PKG}/dist/cards/cards-data.js`);
+const { simulateBattle, assignCards } = require('@firestone-hs/simulate-bgs-battle');
+const { CardsData } = require('@firestone-hs/simulate-bgs-battle/dist/cards/cards-data.js');
 const { AllCardsService } = require('@firestone-hs/reference-data');
 
 const cards = new AllCardsService();

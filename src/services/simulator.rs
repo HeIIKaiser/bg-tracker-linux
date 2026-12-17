@@ -219,11 +219,6 @@ impl SidecarProcess {
 ///
 /// Not `Sync`: requests are serialized through `&mut self`, matching the
 /// once-per-combat usage. The sidecar itself multiplexes if ever shared.
-/// Use the previous simulator engine (kept as an option) instead of the
-/// current one. Set from the settings; a change restarts the sidecar on its
-/// next use.
-pub static LEGACY_ENGINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// Bumped when a fresh simulator card file has been downloaded; a running
 /// sidecar restarts on its next use to load it.
 pub static SIM_CARDS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -284,17 +279,10 @@ pub async fn refresh_sim_cards() {
     }
 }
 
-/// Which engine a running sidecar was started with.
-fn engine_name(legacy: bool) -> &'static str {
-    if legacy { "legacy" } else { "current" }
-}
-
 pub struct SimulatorService {
     config: SimulatorConfig,
     process: Option<SidecarProcess>,
     next_id: u64,
-    /// The engine the running sidecar uses.
-    running_legacy: bool,
     /// The card list revision the running sidecar loaded.
     running_cards_rev: u64,
 }
@@ -313,7 +301,6 @@ impl SimulatorService {
             config,
             process: None,
             next_id: 0,
-            running_legacy: false,
             running_cards_rev: 0,
         }
     }
@@ -327,13 +314,12 @@ impl SimulatorService {
     /// [`SimError::Spawn`] / [`SimError::StartupTimeout`] / [`SimError::Protocol`]
     /// if the child could not be started or its ready line is missing.
     pub async fn ensure_running(&mut self) -> Result<(), SimError> {
-        let legacy = LEGACY_ENGINE.load(std::sync::atomic::Ordering::Relaxed);
         let cards_rev = SIM_CARDS_REV.load(std::sync::atomic::Ordering::Relaxed);
         if self.process.as_mut().is_some_and(SidecarProcess::is_alive) {
-            if legacy == self.running_legacy && cards_rev == self.running_cards_rev {
+            if cards_rev == self.running_cards_rev {
                 return Ok(());
             }
-            info!("simulator engine or card list changed, restarting the sidecar ({})", engine_name(legacy));
+            info!("simulator card list updated, restarting the sidecar");
         }
         self.kill_process().await;
         self.spawn().await
@@ -487,23 +473,19 @@ impl SimulatorService {
         if !script.is_file() {
             return Err(SimError::SidecarMissing(script));
         }
-        let legacy = LEGACY_ENGINE.load(std::sync::atomic::Ordering::Relaxed);
-        self.running_legacy = legacy;
         self.running_cards_rev = SIM_CARDS_REV.load(std::sync::atomic::Ordering::Relaxed);
         let mut command = Command::new(node);
         command
             .arg(&script)
             .current_dir(&self.config.sidecar_dir)
             .env("BG_SIM_WORKERS", self.config.workers.to_string())
-            .env("BGT_SIM_ENGINE", engine_name(legacy))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         info!(
-            "spawning simulator sidecar (workers={}, engine {})",
-            self.config.workers,
-            engine_name(legacy)
+            "spawning simulator sidecar (workers={})",
+            self.config.workers
         );
         let mut child = command.spawn().map_err(|e| {
             SimError::Spawn(if e.kind() == std::io::ErrorKind::NotFound {

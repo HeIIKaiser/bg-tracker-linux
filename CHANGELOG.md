@@ -10,8 +10,7 @@ The tracker updates itself; these are the changes in each version.
 - **New simulator with this season's cards.** The odds now use the latest Firestone
   simulator (2.1.4), which knows the current card pool. The one used before (July
   2026) had no code for the two newest card sets, about 45% of the minions in those
-  games, so they fought as plain bodies. The previous engine stays in Settings →
-  Session & odds → Odds engine.
+  games, so they fought as plain bodies.
 - **The card list stays current.** The simulator's card list used to be only as new
   as the tracker release, and the odds stop on a card they don't know, so a patch
   could switch them off until the next update. The tracker now downloads the latest

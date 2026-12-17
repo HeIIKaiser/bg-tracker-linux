@@ -779,11 +779,7 @@ fn main() -> glib::ExitCode {
         };
 
         battlegrounds_tracker::services::updater::start();
-        {
-            use battlegrounds_tracker::ui::user_layout as ul;
-            let legacy = ul::choice(ul::opt::ODDS_ENGINE, "current") == "legacy";
-            battlegrounds_tracker::services::simulator::LEGACY_ENGINE.store(legacy, Ordering::Relaxed);
-        }
+
 
         // Once an update is downloaded, restart into it at a safe moment:
         // on the Battlegrounds menu or with Hearthstone closed, never mid-game.

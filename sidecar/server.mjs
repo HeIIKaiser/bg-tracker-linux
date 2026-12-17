@@ -124,7 +124,7 @@ function spawnWorker(index) {
     // JSON-lines protocol on stdout, and one stray console.log from inside the
     // simulator would corrupt it. Drained so nothing backs up.
     const worker = new Worker(WORKER_FILE, {
-        workerData: { cardsFile: cardsFile.file, engine: process.env.BGT_SIM_ENGINE === 'legacy' ? 'legacy' : 'current' },
+        workerData: { cardsFile: cardsFile.file },
         stdout: true,
         stderr: true,
     });
