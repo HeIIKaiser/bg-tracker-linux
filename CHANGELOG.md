@@ -2,6 +2,12 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.11.1 (2026-12-17)
+
+- **The odds history file no longer grows forever.** `~/bglnx-tracker/odds-history.jsonl`
+  keeps the last 1000 fights (about 100 KB), trimmed at the start of each game, with
+  the percentages rounded to one decimal.
+
 ## v0.11.0 (2026-12-17)
 
 **Combat odds overhaul.** Every change was checked by replaying 4 real games

@@ -127,7 +127,7 @@ or Firestone.
   win / tie / loss, your and their average damage, and both lethal chances. Click it
   to fold it to one line. Uses the latest Firestone simulator with an up-to-date card
   list; a ⚠ line says when the odds can't be sure (an opponent's secret). Every
-  fight's odds and real result are saved to `~/bglnx-tracker/odds-history.jsonl`.
+  fight's odds and real result are saved to `~/bglnx-tracker/odds-history.jsonl` (the last 1000 fights).
   *(needs Node.js; the classic panel is still an option)*
 - **Hero stats** during hero selection (HG). *(from the original project, uses HSReplay)*
 - **Turn counter.** *(from the original project)*

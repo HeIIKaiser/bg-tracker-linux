@@ -1,6 +1,7 @@
 //! Checks the combat odds against how fights really end, the way HDT keeps
 //! an eye on its own: every fight's prediction and real result go to
-//! `~/bglnx-tracker/odds-history.jsonl`, the log keeps a running score, and
+//! `~/bglnx-tracker/odds-history.jsonl` (the last 1000 fights), the log
+//! keeps a running score, and
 //! a result the odds called (nearly) impossible is logged as a warning —
 //! that's how the next input bug shows up.
 //!
@@ -48,12 +49,38 @@ struct Track {
 
 static TRACK: Mutex<Option<Track>> = Mutex::new(None);
 
-/// A new game: forget the turns of the last one (the score carries on).
+/// How many fights the history file keeps (about 100 KB).
+const HISTORY_MAX: usize = 1000;
+
+fn history_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("bglnx-tracker").join("odds-history.jsonl"))
+}
+
+/// Keeps only the last `max` lines of the history file (it would otherwise
+/// grow forever on everyone's computer).
+fn trim_history(path: &std::path::Path, max: usize) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= max {
+        return;
+    }
+    let kept = lines[lines.len() - max..].join("\n") + "\n";
+    let tmp = path.with_extension("jsonl.part");
+    if std::fs::write(&tmp, kept).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+/// A new game: forget the turns of the last one (the score carries on) and
+/// trim the history file.
 pub fn new_game() {
     if let Ok(mut t) = TRACK.lock() {
         let t = t.get_or_insert_with(Track::default);
         t.predictions.clear();
         t.outcomes.clear();
+    }
+    if let Some(path) = history_file() {
+        trim_history(&path, HISTORY_MAX);
     }
 }
 
@@ -113,18 +140,18 @@ fn settle(t: &mut Track, turn: i32) {
         t.fights,
         t.surprises
     );
+    let r1 = |v: f64| (v * 10.0).round() / 10.0;
     let line = serde_json::json!({
         "time": chrono_now(),
         "turn": turn,
-        "win": win, "tie": tie, "loss": loss,
+        "win": r1(win), "tie": r1(tie), "loss": r1(loss),
         "actual": outcome.name(),
         "version": crate::services::updater::VERSION,
     });
-    if let Some(home) = std::env::var_os("HOME") {
-        let path = std::path::PathBuf::from(home).join("bglnx-tracker").join("odds-history.jsonl");
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(f, "{line}");
-        }
+    if let Some(path) = history_file()
+        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path)
+    {
+        let _ = writeln!(f, "{line}");
     }
 }
 
@@ -184,6 +211,22 @@ impl OutcomeWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_keeps_the_last_fights() {
+        let dir = std::env::temp_dir().join(format!("odds-track-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("h.jsonl");
+        let text: String = (0..12).map(|i| format!("{{\"n\":{i}}}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        trim_history(&path, 5);
+        let kept = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(kept.lines().count(), 5);
+        assert!(kept.starts_with("{\"n\":7}") && kept.ends_with("{\"n\":11}\n"));
+        trim_history(&path, 5); // already short: untouched
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), kept);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn watcher_reads_who_took_the_hit() {
