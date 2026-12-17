@@ -1292,6 +1292,19 @@ impl GameController {
     fn handle_hero_selected(&mut self, entity_id: EntityId, card_id: String) -> Vec<StateChange> {
         info!("=== HERO SELECTED: {} (entity={}) ===", card_id, entity_id);
 
+        // A pick made while choosing heroes isn't always a hero: Vanessa the
+        // Ringleader makes you pick a minion right away, which used to become
+        // "your hero" (wrong hero, health and tier for the whole game).
+        let card_type = self.state.entities().get(entity_id).and_then(|e| e.get_tag(GameTag::CardId));
+        let is_hero = match card_type {
+            Some(t) => t == CARDTYPE_HERO,
+            None => card_id.contains("HERO"),
+        };
+        if !is_hero {
+            debug!("Ignoring a non-hero pick during hero selection: {card_id} (entity={entity_id})");
+            return Vec::new();
+        }
+
         // Only link during HeroSelection phase
         if self.state.phase() == BgPhase::HeroSelection {
             if let Some(player) = self.state.local_player_mut() {
@@ -1883,6 +1896,31 @@ mod tests {
             &changes[0],
             StateChange::HeroSelected { entity_id: 100, card_id } if card_id == "TB_BaconShop_HERO_01"
         ));
+    }
+
+    #[test]
+    fn test_minion_pick_during_hero_selection_is_not_the_hero() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::HeroSelection);
+        let player = BgPlayer {
+            entity_id: 2,
+            player_number: 3,
+            is_local: true,
+            hero_entity_id: Some(73),
+            ..Default::default()
+        };
+        controller.state_mut().add_player(player);
+        controller.state_mut().set_local_player_id(2);
+        // Vanessa's opening pick: a minion (CARDTYPE 4).
+        let e = controller.state_mut().entities_mut().get_or_create(470);
+        e.set_card_id("BG25_011");
+        e.set_tag(GameTag::CardId, 4);
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Player(PlayerEvent::HeroSelected { entity_id: 470, card_id: "BG25_011".to_string() }),
+            None,
+        );
+        assert!(changes.is_empty());
+        assert_eq!(controller.state().local_player().unwrap().hero_entity_id, Some(73));
     }
 
     #[test]

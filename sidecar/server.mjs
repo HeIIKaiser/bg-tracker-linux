@@ -53,6 +53,17 @@ const PARTIAL_MIN_INTERVAL_MS = 120;
 function findCardsFile() {
     const bundled = join(fileURLToPath(new URL('.', import.meta.url)), 'firestone-cards.json');
     if (existsSync(bundled)) {
+        // The tracker keeps a downloaded copy fresh in the cache; after a
+        // patch it knows cards the bundled one (as old as the release) doesn't.
+        let cacheTime = 0;
+        try {
+            cacheTime = statSync(CARDS_CACHE_FILE).mtimeMs;
+        } catch {
+            // no downloaded copy
+        }
+        if (cacheTime > statSync(bundled).mtimeMs) {
+            return { file: CARDS_CACHE_FILE, source: 'cache (newer than bundled)' };
+        }
         return { file: bundled, source: 'bundled' };
     }
     let mtimeMs = 0;
@@ -113,7 +124,7 @@ function spawnWorker(index) {
     // JSON-lines protocol on stdout, and one stray console.log from inside the
     // simulator would corrupt it. Drained so nothing backs up.
     const worker = new Worker(WORKER_FILE, {
-        workerData: { cardsFile: cardsFile.file },
+        workerData: { cardsFile: cardsFile.file, engine: process.env.BGT_SIM_ENGINE === 'legacy' ? 'legacy' : 'current' },
         stdout: true,
         stderr: true,
     });

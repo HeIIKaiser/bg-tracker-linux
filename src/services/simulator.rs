@@ -219,10 +219,84 @@ impl SidecarProcess {
 ///
 /// Not `Sync`: requests are serialized through `&mut self`, matching the
 /// once-per-combat usage. The sidecar itself multiplexes if ever shared.
+/// Use the previous simulator engine (kept as an option) instead of the
+/// current one. Set from the settings; a change restarts the sidecar on its
+/// next use.
+pub static LEGACY_ENGINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Bumped when a fresh simulator card file has been downloaded; a running
+/// sidecar restarts on its next use to load it.
+pub static SIM_CARDS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Where the simulator's card file (Firestone's card list) is kept.
+pub fn sim_cards_cache_file() -> PathBuf {
+    let base = env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".cache"));
+    base.join("battlegrounds-tracker").join("firestone-cards.json")
+}
+
+/// Keeps the simulator's card list current: the copy bundled in the
+/// AppImage is only as new as the release, and the sidecar refuses fights
+/// with cards it doesn't know, so after a patch the odds would stop until
+/// the next tracker update. Downloads the list when the cached copy is
+/// missing or over a day old; the sidecar uses whichever copy is newer.
+pub async fn refresh_sim_cards() {
+    const URL: &str = "https://static.zerotoheroes.com/data/cards/cards_enUS.gz.json";
+    const MAX_AGE: Duration = Duration::from_secs(24 * 3600);
+    let file = sim_cards_cache_file();
+    let fresh = std::fs::metadata(&file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < MAX_AGE);
+    if fresh {
+        return;
+    }
+    let result: Result<usize, String> = async {
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(60)).build().map_err(|e| e.to_string())?;
+        let response = client.get(URL).send().await.map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("HTTP {}", response.status()));
+        }
+        let body = response.text().await.map_err(|e| e.to_string())?;
+        // A truncated or HTML answer must never replace a working file.
+        let cards = serde_json::from_str::<serde_json::Value>(&body).map_err(|e| format!("not a card list: {e}"))?;
+        let count = cards.as_array().map(Vec::len).unwrap_or(0);
+        if count < 1000 {
+            return Err(format!("only {count} cards"));
+        }
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let tmp = file.with_extension("json.part");
+        std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &file).map_err(|e| e.to_string())?;
+        Ok(count)
+    }
+    .await;
+    match result {
+        Ok(count) => {
+            info!("Simulator card list updated ({count} cards)");
+            SIM_CARDS_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Err(e) => warn!("Could not update the simulator card list: {e}"),
+    }
+}
+
+/// Which engine a running sidecar was started with.
+fn engine_name(legacy: bool) -> &'static str {
+    if legacy { "legacy" } else { "current" }
+}
+
 pub struct SimulatorService {
     config: SimulatorConfig,
     process: Option<SidecarProcess>,
     next_id: u64,
+    /// The engine the running sidecar uses.
+    running_legacy: bool,
+    /// The card list revision the running sidecar loaded.
+    running_cards_rev: u64,
 }
 
 impl Default for SimulatorService {
@@ -239,6 +313,8 @@ impl SimulatorService {
             config,
             process: None,
             next_id: 0,
+            running_legacy: false,
+            running_cards_rev: 0,
         }
     }
 
@@ -251,8 +327,13 @@ impl SimulatorService {
     /// [`SimError::Spawn`] / [`SimError::StartupTimeout`] / [`SimError::Protocol`]
     /// if the child could not be started or its ready line is missing.
     pub async fn ensure_running(&mut self) -> Result<(), SimError> {
+        let legacy = LEGACY_ENGINE.load(std::sync::atomic::Ordering::Relaxed);
+        let cards_rev = SIM_CARDS_REV.load(std::sync::atomic::Ordering::Relaxed);
         if self.process.as_mut().is_some_and(SidecarProcess::is_alive) {
-            return Ok(());
+            if legacy == self.running_legacy && cards_rev == self.running_cards_rev {
+                return Ok(());
+            }
+            info!("simulator engine or card list changed, restarting the sidecar ({})", engine_name(legacy));
         }
         self.kill_process().await;
         self.spawn().await
@@ -406,18 +487,23 @@ impl SimulatorService {
         if !script.is_file() {
             return Err(SimError::SidecarMissing(script));
         }
+        let legacy = LEGACY_ENGINE.load(std::sync::atomic::Ordering::Relaxed);
+        self.running_legacy = legacy;
+        self.running_cards_rev = SIM_CARDS_REV.load(std::sync::atomic::Ordering::Relaxed);
         let mut command = Command::new(node);
         command
             .arg(&script)
             .current_dir(&self.config.sidecar_dir)
             .env("BG_SIM_WORKERS", self.config.workers.to_string())
+            .env("BGT_SIM_ENGINE", engine_name(legacy))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         info!(
-            "spawning simulator sidecar (workers={})",
-            self.config.workers
+            "spawning simulator sidecar (workers={}, engine {})",
+            self.config.workers,
+            engine_name(legacy)
         );
         let mut child = command.spawn().map_err(|e| {
             SimError::Spawn(if e.kind() == std::io::ErrorKind::NotFound {

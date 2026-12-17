@@ -14,6 +14,7 @@ pub mod minion_pool;
 pub mod mmr;
 pub mod log_parser;
 pub mod log_watcher;
+pub mod odds_track;
 pub mod opponent_board;
 pub mod sim_mapper;
 pub mod session;

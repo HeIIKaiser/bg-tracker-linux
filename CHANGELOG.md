@@ -2,6 +2,46 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.11.0 (2026-12-17)
+
+**Combat odds overhaul.** Every change was checked by replaying 4 real games
+(46 fights) and comparing the odds with how each fight really ended.
+
+- **New simulator with this season's cards.** The odds now use the latest Firestone
+  simulator (2.1.4), which knows the current card pool. The one used before (July
+  2026) had no code for the two newest card sets, about 45% of the minions in those
+  games, so they fought as plain bodies. The previous engine stays in Settings →
+  Session & odds → Odds engine.
+- **The card list stays current.** The simulator's card list used to be only as new
+  as the tracker release, and the odds stop on a card they don't know, so a patch
+  could switch them off until the next update. The tracker now downloads the latest
+  list daily (its own card list too, instead of weekly).
+- **Fights are read at the right moment every time.** In about 1 fight in 7 the game
+  builds the boards later than usual; the tracker then read them after
+  start-of-combat effects had already happened. It now waits for the game's own
+  "fight set up" signal (what HDT uses).
+- **Much fuller fight input**, matching what HDT and Firestone send:
+  - the opponent's minions' enchantments (they were always missing, so the simulator
+    added some aura buffs a second time);
+  - per-game counters for both players: undead attack, blood gems, beetles, whelps,
+    growing ooze, tavern spells, battlecries and more (the opponent's were empty);
+  - the correct tavern tier and health for both players (the opponent's tier was
+    always 1);
+  - minion details (divine shield charges, Resilient, the values some cards store);
+  - the lobby's tribes and anomaly, and your secrets.
+- **Fixed: Vanessa the Ringleader's opening pick became "your hero".** For the rest of
+  that game the tracker thought you were playing a minion (wrong health and tier).
+- **No more odds from half-read boards.** If the boards can't be read in full, the
+  odds box stays empty for that fight instead of guessing.
+- **A warning when the odds can't be sure:** "⚠ Opponent has a secret" (secrets are
+  hidden until they trigger) or "⚠ Few simulations finished". When the opponent's
+  secret triggers, the odds re-run with it.
+- **No more odds jumping mid-fight.** The old mid-fight re-run used a mix of the
+  finished and the replaying fight and could show wild numbers; it's off.
+- **The tracker checks itself.** Every fight's odds and real result go to
+  `~/bglnx-tracker/odds-history.jsonl`, and the log keeps a running score, so wrong
+  odds can be traced.
+
 ## v0.10.6 (2026-12-16)
 
 - **Fixed: the folded odds box showed up as an empty little square** whenever one of

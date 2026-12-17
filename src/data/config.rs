@@ -15,11 +15,13 @@ pub struct Config {
     /// Whether to automatically start a new session on tracker launch.
     #[serde(default = "default_true")]
     pub auto_start_session: bool,
-    /// Mid-combat odds re-simulation (ACC2): re-run the combat simulation
-    /// on board-affecting tag changes during the watched fight (debounced,
-    /// capped) so in-combat scaling is reflected. Default ON; set to
-    /// `false` to restore the once-per-combat snapshot behavior.
-    #[serde(default = "default_true")]
+    /// Mid-combat odds re-simulation from the board as it is during the
+    /// fight (on board-affecting tag changes, debounced, capped). Default
+    /// OFF: the log holds the whole fight before it plays out, so "the board
+    /// now" mixes finished and replaying states and gave wildly wrong odds.
+    /// (Stored under a new key, so configs that saved the old default ON
+    /// don't keep it.) Revealed secrets re-run the starting snapshot instead.
+    #[serde(default, rename = "mid_combat_board_reruns")]
     pub mid_combat_reruns: bool,
 }
 
@@ -31,7 +33,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             auto_start_session: true,
-            mid_combat_reruns: true,
+            mid_combat_reruns: false,
         }
     }
 }
@@ -121,16 +123,18 @@ mod tests {
         let config = Config::default();
 
         assert!(config.auto_start_session);
-        // ACC2: mid-combat reruns default ON, and old configs without the
-        // field must keep it enabled.
+        // Board re-runs mid-fight default OFF, and an old config that saved
+        // the previous default (ON, under the old key) doesn't keep it.
         let restored: Config = serde_json::from_str("{}").unwrap();
-        assert!(restored.mid_combat_reruns);
+        assert!(!restored.mid_combat_reruns);
+        let old: Config = serde_json::from_str(r#"{"mid_combat_reruns": true}"#).unwrap();
+        assert!(!old.mid_combat_reruns);
     }
 
     #[test]
-    fn test_mid_combat_reruns_disabled_by_config() {
-        let restored: Config = serde_json::from_str(r#"{"mid_combat_reruns": false}"#).unwrap();
-        assert!(!restored.mid_combat_reruns);
+    fn test_mid_combat_reruns_enabled_by_config() {
+        let restored: Config = serde_json::from_str(r#"{"mid_combat_board_reruns": true}"#).unwrap();
+        assert!(restored.mid_combat_reruns);
     }
 
     #[test]

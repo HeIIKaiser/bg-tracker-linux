@@ -17,8 +17,11 @@ import { readFileSync } from 'node:fs';
 import { parentPort, workerData } from 'node:worker_threads';
 
 const require = createRequire(import.meta.url);
-const { simulateBattle, assignCards } = require('@firestone-hs/simulate-bgs-battle');
-const { CardsData } = require('@firestone-hs/simulate-bgs-battle/dist/cards/cards-data.js');
+// The simulator engine: the current one (knows this season's cards), or the
+// previous one kept as an option ("legacy", July 2026 build).
+const PKG = workerData.engine === 'legacy' ? 'simulate-bgs-battle-legacy' : '@firestone-hs/simulate-bgs-battle';
+const { simulateBattle, assignCards } = require(PKG);
+const { CardsData } = require(`${PKG}/dist/cards/cards-data.js`);
 const { AllCardsService } = require('@firestone-hs/reference-data');
 
 const cards = new AllCardsService();
@@ -45,6 +48,14 @@ function run(jobId, shard, input, sims) {
         ...input,
         options: { ...input.options, numberOfSimulations: sims },
     };
+    // The tracker sends the anomaly as a dbf id; the simulator wants card ids.
+    const dbf = battleInput.gameState?.anomalyDbfId;
+    if (dbf && !battleInput.gameState.anomalies?.length) {
+        const card = cards.getCard(dbf);
+        if (card?.id) {
+            battleInput.gameState = { ...battleInput.gameState, anomalies: [card.id] };
+        }
+    }
     const tribes = battleInput.gameState?.validTribes;
     const anomalies = battleInput.gameState?.anomalies;
     if (tribes?.length || anomalies?.length) {

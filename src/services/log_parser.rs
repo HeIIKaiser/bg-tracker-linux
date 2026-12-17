@@ -197,8 +197,11 @@ lazy_static! {
     ).expect("invalid regex: FULL_ENTITY_RE");
 
     // SHOW_ENTITY - Updating Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id=5 zone=DECK zonePos=0 cardId= player=1] CardID=CS2_092
+    // or, in GameState lines, with a bare id: SHOW_ENTITY - Updating Entity=10803 CardID=BG28_520e2
+    // (how the opponent's fight-board enchantments are revealed; ignoring it
+    // left them as blank entities until the PowerTaskList copy came by).
     static ref SHOW_ENTITY_RE: Regex = Regex::new(
-        r"SHOW_ENTITY - Updating Entity=.*?id=(\d+).*?CardID=(\S+)"
+        r"SHOW_ENTITY - Updating Entity=(?:\[.*?\bid=(\d+).*?\]|(\d+)) CardID=(\S+)"
     ).expect("invalid regex: SHOW_ENTITY_RE");
 
     // CHANGE_ENTITY - Updating Entity=[entityName=Lesser Trinket id=321 zone=PLAY
@@ -469,8 +472,8 @@ impl LogParser {
 
         // SHOW_ENTITY
         if let Some(caps) = SHOW_ENTITY_RE.captures(content) {
-            let entity_id: EntityId = caps.get(1)?.as_str().parse().ok()?;
-            let card_id = caps.get(2)?.as_str().to_string();
+            let entity_id: EntityId = caps.get(1).or_else(|| caps.get(2))?.as_str().parse().ok()?;
+            let card_id = caps.get(3)?.as_str().to_string();
 
             self.current_entity = Some(PendingEntity {
                 entity_id,
@@ -907,6 +910,23 @@ mod multi_line_entity_tests {
     #[test]
     fn test_full_entity_without_card_id() {
         let mut parser = LogParser::new();
+
+        // SHOW_ENTITY with a bare entity id (GameState form)
+        let mut p2 = LogParser::new();
+        assert!(p2
+            .parse_line("D 02:49:46.1006396 GameState.DebugPrintPower() -     SHOW_ENTITY - Updating Entity=10803 CardID=BG28_520e2")
+            .is_none());
+        assert!(p2
+            .parse_line("D 02:49:46.1006396 GameState.DebugPrintPower() -         tag=ATTACHED value=10802")
+            .is_none());
+        match p2.parse_line("D 02:49:46.1006396 GameState.DebugPrintPower() -     BLOCK_END") {
+            Some(LogEvent::Entity(EntityEvent::Show { entity_id, card_id, tags })) => {
+                assert_eq!(entity_id, 10803);
+                assert_eq!(card_id, "BG28_520e2");
+                assert!(tags.contains(&(GameTag::Attached, 10802)));
+            }
+            other => panic!("bare SHOW_ENTITY not parsed: {other:?}"),
+        }
 
         // FULL_ENTITY without CardID
         let line1 =

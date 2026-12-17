@@ -84,6 +84,8 @@ async fn run_simulation_task(
         }));
         return;
     }
+    let input_hidden_secrets = input["opponentBoard"]["hiddenSecrets"].as_u64().unwrap_or(0);
+    let input_turn = input["gameState"]["currentTurn"].as_i64().unwrap_or(0) as i32;
     let outcome = {
         let mut sidecar = simulator.lock().await;
         sidecar.simulate(input, DEFAULT_SIMS).await
@@ -100,14 +102,29 @@ async fn run_simulation_task(
                 "Combat odds vs {}: W {:.1}% / T {:.1}% / L {:.1}% ({} sims)",
                 opponent_name, o.won_percent, o.tied_percent, o.lost_percent, DEFAULT_SIMS
             );
+            // Things the simulation can't know: say so next to the numbers.
+            let caveat = if o.won + o.tied + o.lost < 500 {
+                Some("Few simulations finished: rough odds")
+            } else if input_hidden_secrets > 0 {
+                Some("Opponent has a secret: odds may be off")
+            } else {
+                None
+            };
             if let Ok(mut d) = battlegrounds_tracker::ui::odds_viewmodel::ODDS_DETAILS.lock() {
                 *d = battlegrounds_tracker::ui::odds_viewmodel::OddsDetails {
                     damage_won: o.average_damage_won,
                     damage_lost: o.average_damage_lost,
                     lethal_won: o.won_lethal_percent,
                     lethal_lost: o.lost_lethal_percent,
+                    caveat,
                 };
             }
+            battlegrounds_tracker::services::odds_track::set_prediction(
+                input_turn,
+                o.won_percent,
+                o.tied_percent,
+                o.lost_percent,
+            );
             let _ = ui_tx.send_blocking(UiCommand::Odds(OddsCommand::Computed {
                 opponent_name,
                 win_pct: o.won_percent,
@@ -155,17 +172,62 @@ const COMBAT_SIM_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_millis(2000),
 ];
 
-/// How long to wait for the fight's MAIN_START step before falling back to
-/// the retry schedule.
+/// The fight revealed one of the opponent's secrets (it triggered): re-run
+/// the odds from the starting snapshot with the secret in it, like HDT.
+/// The board itself is never re-read mid-fight: the log holds the whole
+/// fight already, so "the board now" is a mix of finished and replaying.
+fn rerun_with_revealed_secrets(wiring: &mut CombatSimWiring, state: &GameState, ui_tx: &async_channel::Sender<UiMessage>) {
+    const MAX_SECRET_RERUNS: u32 = 3;
+    let Some((input, name, reruns)) = wiring.fight_input.as_mut() else { return };
+    if *reruns >= MAX_SECRET_RERUNS {
+        return;
+    }
+    let revealed = battlegrounds_tracker::services::sim_mapper::opponent_revealed_secrets(state, input);
+    if revealed.is_empty() {
+        return;
+    }
+    let known = input["opponentBoard"]["secrets"].as_array().map(Vec::len).unwrap_or(0);
+    if revealed.len() <= known {
+        return;
+    }
+    input["opponentBoard"]["secrets"] = serde_json::Value::Array(revealed.clone());
+    let hidden = input["opponentBoard"]["hiddenSecrets"].as_u64().unwrap_or(0);
+    let left = hidden.saturating_sub(revealed.len() as u64);
+    if left == 0 {
+        if let Some(o) = input["opponentBoard"].as_object_mut() {
+            o.remove("hiddenSecrets");
+        }
+    } else {
+        input["opponentBoard"]["hiddenSecrets"] = serde_json::json!(left);
+    }
+    *reruns += 1;
+    info!("Opponent secret revealed ({} known), re-running the odds vs {name}", revealed.len());
+    let (input, name) = (input.clone(), name.clone());
+    tokio::spawn(run_simulation_task(
+        Arc::clone(&wiring.simulator),
+        input,
+        name,
+        ui_tx.clone(),
+        wiring.next_odds_generation(),
+        Arc::clone(&wiring.latest_odds_generation),
+    ));
+}
+
+/// How long to wait for the fight to be set up before falling back to the
+/// retry schedule.
 const FIGHT_SETUP_WAIT: Duration = Duration::from_millis(2000);
 
 /// The log line where a fight is set up and nothing has happened yet: both
 /// boards are built, start-of-combat effects and attacks come after. The
-/// first attack is the late fallback (start of combat already applied).
+/// game raises tag 2022 on the game entity while it builds the fight and
+/// drops it when done (what HDT waits for). That is usually right after the
+/// MAIN_START step, but in some fights the boards are built after it, so
+/// the step itself isn't reliable. The first attack is the late fallback
+/// (start of combat already applied).
 fn is_fight_setup_line(line: &str) -> bool {
     let t = line.trim_end();
     t.contains("GameState.DebugPrintPower()")
-        && ((t.contains("Entity=GameEntity") && t.ends_with("tag=STEP value=MAIN_START"))
+        && ((t.contains("Entity=GameEntity") && t.ends_with("tag=2022 value=0"))
             || t.contains("BLOCK_START BlockType=ATTACK"))
 }
 
@@ -243,6 +305,10 @@ struct CombatSimWiring {
     /// and only the newest generation's result reaches the viewmodel
     /// (stale-id guard — two overlapping ids never mix in the panel).
     latest_odds_generation: Arc<AtomicU64>,
+    /// This fight's starting snapshot as last simulated, kept so it can be
+    /// re-run with information the fight reveals (an opponent's secret):
+    /// (input, opponent name, re-runs so far).
+    fight_input: Option<(serde_json::Value, String, u32)>,
 }
 
 /// Outcome of a catch-up snapshot capture attempt.
@@ -355,7 +421,8 @@ fn attempt_pending_combat_sim(pending: &PendingCombatSim, state: &GameState) -> 
         }
         // Snapshot resolves but is structurally incomplete: half of the
         // boards mid-scrub, one side empty. Keep retrying while the budget
-        // lasts — the LAST attempt ships whatever exists.
+        // lasts; then hide the odds — simulating a half-built board gives
+        // confidently wrong numbers (an empty side always "loses").
         Ok(incomplete_input) => {
             if let Some(delay) = tomorrow() {
                 debug!(
@@ -366,12 +433,12 @@ fn attempt_pending_combat_sim(pending: &PendingCombatSim, state: &GameState) -> 
                 );
                 CombatSimAttempt::RetryIn(delay)
             } else {
-                debug!(
-                    "Combat simulation: retry budget exhausted with incomplete input (turn {}) — shipping it anyway: {}",
+                info!(
+                    "Combat simulation: boards still incomplete after all retries (turn {}) — no odds this fight: {}",
                     pending.turn,
                     sim_input_summary(&incomplete_input),
                 );
-                CombatSimAttempt::Dispatch(incomplete_input, opponent_name(state))
+                CombatSimAttempt::GiveUp
             }
         }
         Err(e) => match tomorrow() {
@@ -431,6 +498,7 @@ fn service_pending_combat_sim(
                 wiring.next_odds_generation(),
                 Arc::clone(&wiring.latest_odds_generation),
             ));
+            wiring.fight_input = Some((battle_input.clone(), opponent_name.clone(), 0));
             // Same reuse point as the combat-start path: whatever the
             // simulator finally dispatched also feeds the opponent memory.
             if let Some(game_id) = wiring.game_id.as_deref() {
@@ -711,6 +779,11 @@ fn main() -> glib::ExitCode {
         };
 
         battlegrounds_tracker::services::updater::start();
+        {
+            use battlegrounds_tracker::ui::user_layout as ul;
+            let legacy = ul::choice(ul::opt::ODDS_ENGINE, "current") == "legacy";
+            battlegrounds_tracker::services::simulator::LEGACY_ENGINE.store(legacy, Ordering::Relaxed);
+        }
 
         // Once an update is downloaded, restart into it at a safe moment:
         // on the Battlegrounds menu or with Hearthstone closed, never mid-game.
@@ -1247,6 +1320,9 @@ async fn run_log_watcher(
     // Start in catchup mode - switched to real-time when CATCHUP_COMPLETE_MARKER received
     let mut controller = GameController::new(true);
 
+    // Keep the simulator's card list current (in the background).
+    tokio::spawn(battlegrounds_tracker::services::simulator::refresh_sim_cards());
+
     // Initialize card database for CardID -> DBF ID lookups
     let mut card_db = CardDatabase::new();
     match card_db.load().await {
@@ -1279,6 +1355,7 @@ async fn run_log_watcher(
     // board memory was created on the main thread and cloned in here (the
     // log loop writes snapshots; the UI popup reads them).
     let config = Config::load();
+    let mut outcome_watcher = battlegrounds_tracker::services::odds_track::OutcomeWatcher::default();
     let mut sim_wiring = CombatSimWiring {
         simulator,
         pending: None,
@@ -1286,6 +1363,7 @@ async fn run_log_watcher(
         boards: opponent_boards,
         reruns_enabled: config.mid_combat_reruns,
         latest_odds_generation: Arc::new(AtomicU64::new(0)),
+        fight_input: None,
     };
     controller.set_mid_combat_reruns(config.mid_combat_reruns);
 
@@ -1475,6 +1553,33 @@ async fn run_log_watcher(
             );
         }
 
+        // How the fight ended, to check the odds against (see odds_track).
+        if !controller.is_catchup() {
+            let st = controller.state();
+            let mine = st
+                .local_player()
+                .and_then(|p| p.hero_entity_id)
+                .and_then(|h| st.entities().get(h))
+                .and_then(|e| e.controller());
+            if let Some(outcome) = outcome_watcher.line(&line, mine) {
+                let turn = sim_wiring
+                    .fight_input
+                    .as_ref()
+                    .and_then(|(i, _, _)| i["gameState"]["currentTurn"].as_i64())
+                    .map_or(st.bg_turn(), |t| t as i32);
+                battlegrounds_tracker::services::odds_track::set_outcome(turn, outcome);
+            }
+        }
+
+        // A secret revealed in the fight: re-run from the starting snapshot.
+        if sim_wiring.fight_input.is_some()
+            && !controller.is_catchup()
+            && controller.state().phase() == battlegrounds_tracker::core::game_state::BgPhase::Combat
+            && line.contains("SHOW_ENTITY")
+        {
+            rerun_with_revealed_secrets(&mut sim_wiring, controller.state(), &tx);
+        }
+
         // The fight is set up: take the boards now (see PendingCombatSim).
         if sim_wiring.pending.is_some()
             && !controller.is_catchup()
@@ -1584,6 +1689,7 @@ fn process_and_dispatch(
         match change {
             StateChange::GameStarted => {
                 finish_pending_end(ui_tx, "a new game started");
+                battlegrounds_tracker::services::odds_track::new_game();
                 // Use the pending game_id from CREATE_GAME log line, or a
                 // fallback — but never clobber a game_id the catch-up path
                 // already attached to the wiring (mid-game restart with no
@@ -1621,6 +1727,7 @@ fn process_and_dispatch(
 
                 // Drop any simulation pending from the final combat.
                 sim_wiring.pending = None;
+                sim_wiring.fight_input = None;
                 sim_wiring.game_id = None;
 
                 // Shown once the final fight has played out (see PendingEnd).
@@ -1747,8 +1854,9 @@ fn process_and_dispatch(
                     // the opponent's board doesn't exist yet, and by the
                     // time a timer fires the whole fight has usually been
                     // logged already (only the survivors are left). The log
-                    // loop takes the boards at the game's MAIN_START step
+                    // loop takes the boards once the game has built the fight
                     // (see `is_fight_setup_line`); the timer is a fallback.
+                    sim_wiring.fight_input = None;
                     sim_wiring.pending = Some(PendingCombatSim {
                         opponent_id,
                         turn,
@@ -1995,27 +2103,17 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_input_ships_on_the_last_attempt() {
+    fn incomplete_input_gives_up_on_the_last_attempt() {
         let state = player_id_arrives(state_before_player_id());
         let state = strip_minions(state);
         let pending = PendingCombatSim {
             failed_retries: 2, // no next delay -> final attempt
             ..pending_sim()
         };
+        // A half-built board is not simulated: an empty side always "loses",
+        // which showed as near-certain wrong odds. No odds this fight instead.
         let outcome = attempt_pending_combat_sim(&pending, &state);
-        let CombatSimAttempt::Dispatch(battle_input, _) = outcome else {
-            panic!("expected final-attempt dispatch, got {outcome:?}")
-        };
-        // Ships whatever exists, still a well-formed input, even though the
-        // boards are not dispatch-ready. ACC2: the 0-health minion is now
-        // treated as dead and EXCLUDED from the mapped board (a zero-stat
-        // minion cannot leak into the simulator anymore).
-        assert!(battle_input.get("playerBoard").is_some());
-        let opp_board = battle_input["opponentBoard"]["board"].as_array().unwrap();
-        assert!(
-            opp_board.is_empty(),
-            "dead (0-health) minions are excluded from mapped boards"
-        );
+        assert!(matches!(outcome, CombatSimAttempt::GiveUp), "got {outcome:?}");
     }
 
     #[test]
@@ -2117,6 +2215,7 @@ mod tests {
             boards: Arc::clone(&boards),
             reruns_enabled: true,
             latest_odds_generation: Arc::new(AtomicU64::new(0)),
+            fight_input: None,
         };
         (wiring, boards)
     }
@@ -2368,7 +2467,19 @@ mod tests {
             let mut deferred: Vec<(i32, u32)> = Vec::new();
             let mut parser = LogParser::new();
             let mut sizes = Vec::new();
+            let mut watcher = battlegrounds_tracker::services::odds_track::OutcomeWatcher::default();
+            let mut games = 0;
             for line in std::io::BufReader::new(std::fs::File::open(path).unwrap()).lines().map_while(Result::ok) {
+                if line.contains("GameState.DebugPrintPower() - CREATE_GAME") {
+                    games += 1;
+                }
+                {
+                    let st = controller.state();
+                    let mine = st.local_player().and_then(|p| p.hero_entity_id).and_then(|h| st.entities().get(h)).and_then(|e| e.controller());
+                    if let Some(o) = watcher.line(&line, mine) {
+                        println!("outcome g{games}_t{:02} {o:?}", st.bg_turn());
+                    }
+                }
                 if let Some(event) = parser.parse_line(&line) {
                     process_and_dispatch(&mut controller, event, &tx, Arc::clone(&card_db), Arc::clone(&client),
                         &mut pending_game_id, &mut wiring, &mut deferred);
@@ -2486,7 +2597,7 @@ mod tests {
                 }
             }
             // DEBUG_AT=main_start: take the boards when the game reaches the
-            // MAIN_START step (both boards built, nothing has happened yet);
+            // end of the fight setup (both boards built, nothing has happened yet);
             // otherwise every 25 events like the old live retries.
             let at_main_start = std::env::var("DEBUG_AT").is_ok_and(|v| v == "main_start");
             let main_start_now = in_fight && is_fight_setup_line(&line);
@@ -2494,6 +2605,13 @@ mod tests {
                 let _ = controller.process_event(event, None::<&fn(&str) -> Option<String>>);
             }
             let st = controller.state();
+            if std::env::var("DEBUG_HERO_LINK").is_ok() {
+                let h = st.local_player().and_then(|p| p.hero_entity_id);
+                thread_local!(static LAST: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) });
+                if LAST.with(|l| l.replace(h)) != h {
+                    println!("g{games} local hero -> {h:?} at: {}", line.trim_end().chars().skip(2).take(200).collect::<String>());
+                }
+            }
             if !in_fight {
                 continue;
             }
@@ -2519,6 +2637,63 @@ mod tests {
                 && is_dispatch_ready(&input)
             {
                 done = Some(key);
+                if let Some(id) = std::env::var("DEBUG_ENTITY").ok().and_then(|v| v.parse::<i32>().ok()) {
+                    println!("g{games} t{} entity {id}: {:?}", st.bg_turn(), st.entities().get(id));
+                }
+                if std::env::var("DEBUG_PLAYER_ENCH").is_ok() {
+                    use battlegrounds_tracker::core::game_tag::GameTag as T;
+                    let opp_ctrl = input["opponentBoard"]["board"][0]["entityId"].as_i64()
+                        .and_then(|id| st.entities().get(id as i32)).and_then(|e| e.controller());
+                    for (label, ctrl) in [("me", Some(mine)), ("opp", opp_ctrl)] {
+                        let Some(ctrl) = ctrl else { continue };
+                        let pent = if label == "me" {
+                            st.local_player().map(|p| p.entity_id).unwrap_or(0)
+                        } else {
+                            st.entities().find(|e| e.card_id() == Some("Bacon_TagTransferPlayerE") && e.controller() == Some(ctrl) && e.zone() == Some(1))
+                                .filter_map(|e| e.get_tag(T::Attached)).max().unwrap_or(0)
+                        };
+                        let tt: Vec<String> = st.entities().find(|e| e.card_id() == Some("Bacon_TagTransferPlayerE") && e.controller() == Some(ctrl) && e.zone() == Some(1)).map(|e| format!("{}:{:?}", e.id(), e.get_tag(T::Attached))).collect();
+                        println!("g{games} t{} {label} ctrl {ctrl} player entity {pent} transfers {:?}", st.bg_turn(), tt);
+                        let att: Vec<String> = st
+                            .entities()
+                            .find(|e| e.get_tag(T::Attached) == Some(pent) && e.zone() == Some(1))
+                            .map(|e| format!("{}[{},{}]", e.card_id().unwrap_or("?"), e.get_tag(T::ScriptDataNum1).unwrap_or(0), e.get_tag(T::ScriptDataNum2).unwrap_or(0)))
+                            .collect();
+                        println!("g{games} t{} {label} player {ctrl}: {}", st.bg_turn(), att.join(" "));
+                    }
+                }
+                if std::env::var("DEBUG_TIER").is_ok() {
+                    let t = |e: Option<&battlegrounds_tracker::core::entity::Entity>| e.and_then(|e| e.get_tag(battlegrounds_tracker::core::game_tag::GameTag::PlayerTechLevel));
+                    let me = st.local_player().unwrap();
+                    let opp = st.player_by_number(opp).unwrap();
+                    let opp_ctrl = input["opponentBoard"]["board"][0]["entityId"].as_i64().and_then(|id| st.entities().get(id as i32)).and_then(|e| e.controller());
+                    let transfer = st.entities().find(|e| e.card_id() == Some("Bacon_TagTransferPlayerE") && e.controller() == opp_ctrl && e.zone() == Some(1)).max_by_key(|e| e.id());
+                    let combat_heroes: Vec<String> = st.entities().find(|e| e.get_tag(battlegrounds_tracker::core::game_tag::GameTag::CardId) == Some(3) && e.zone() == Some(1)).map(|e| format!("{}:{}:{:?}:{:?}", e.id(), e.card_id().unwrap_or("?"), e.controller(), t(Some(e)))).collect();
+                    println!("g{games} t{} me hero {:?} tier {:?} tracked {} player-ent {:?} | opp hero {:?} tier {:?} tracked {} transfer {:?} | heroes in play {:?}", st.bg_turn(),
+                        me.hero_entity_id, t(me.hero_entity_id.and_then(|h| st.entities().get(h))), me.tavern_tier, t(st.entities().get(me.entity_id)),
+                        opp.hero_entity_id, t(opp.hero_entity_id.and_then(|h| st.entities().get(h))), opp.tavern_tier, t(transfer), combat_heroes);
+                }
+                if std::env::var("DEBUG_HP").is_ok() {
+                    use battlegrounds_tracker::core::game_tag::GameTag as T;
+                    let hps: Vec<String> = st.entities().find(|e| e.get_tag(T::CardId) == Some(10)).filter(|e| e.zone() == Some(1))
+                        .map(|e| format!("{}:{}:{:?}", e.id(), e.card_id().unwrap_or("?"), e.controller())).collect();
+                    println!("g{games} t{} hero powers in play {:?}", st.bg_turn(), hps);
+                }
+                if std::env::var("DEBUG_ATTACHED").is_ok() {
+                    // What hangs off each opponent minion: (card type, card id, zone).
+                    for m in input["opponentBoard"]["board"].as_array().into_iter().flatten() {
+                        let id = m["entityId"].as_i64().unwrap_or(0) as i32;
+                        let att: Vec<String> = st
+                            .entities()
+                            .find(|e| e.get_tag(battlegrounds_tracker::core::game_tag::GameTag::Attached) == Some(id))
+                            .map(|e| format!("{:?}:{}:{:?}", e.get_tag(battlegrounds_tracker::core::game_tag::GameTag::CardId), e.card_id().unwrap_or("?"), e.zone()))
+                            .collect();
+                        println!("g{games} t{} opp {} {} attached {:?}", st.bg_turn(), id, m["cardId"], att);
+                    }
+                }
+                if std::env::var("DEBUG_SHOW_TRIGGER").is_ok() {
+                    println!("g{games} t{} trigger: {}", st.bg_turn(), line.trim_end().chars().skip(2).take(150).collect::<String>());
+                }
                 open = Some((games, st.bg_turn(), mine, input));
             }
         }

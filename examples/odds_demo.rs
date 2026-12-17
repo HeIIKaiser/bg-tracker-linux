@@ -25,6 +25,7 @@ fn main() -> glib::ExitCode {
         ul::set_on(opt::ODDS_FOLDED, std::env::var("DEMO_FOLDED").is_ok());
         *ODDS_DETAILS.lock().unwrap() = OddsDetails {
             damage_won: Some(12.2), damage_lost: Some(10.1), lethal_won: Some(8.0), lethal_lost: Some(12.0),
+            caveat: std::env::var("DEMO_CAVEAT").is_ok().then_some("Opponent has a secret: odds may be off"),
         };
         let mut vm = OddsViewModel::new();
         vm.on_game_started();

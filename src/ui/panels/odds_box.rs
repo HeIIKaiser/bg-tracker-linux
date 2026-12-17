@@ -26,6 +26,7 @@ const CSS: &str = r#"
 window.bgt-odds-window { background-color: #161a24; }
 .bgt-odds { background-color: #161a24; border: 1px solid #2c3446; padding: 0; }
 .bgt-odds.stale { opacity: 0.72; }
+.bgt-odds label.caveat { color: #ffcf5a; font-size: 9pt; padding: 3px 8px 4px 8px; border-top: 1px solid #2c3446; }
 .bgt-odds .cell { padding: 4px 22px 5px 22px; border-right: 1px solid #2c3446; }
 .bgt-odds .cell.last { border-right: none; }
 .bgt-odds .head { font-size: 7.5pt; font-weight: bold; color: #9aa3b5; }
@@ -51,6 +52,8 @@ pub struct OddsBox {
     bar: DrawingArea,
     bar_values: Rc<Cell<(f64, f64, f64)>>,
     chips: [Label; 4],
+    /// "⚠ ..." line under the chips.
+    caveat: Label,
     key: Cell<u64>,
     /// Window width the box was last centred on.
     placed_w: Cell<i32>,
@@ -141,6 +144,14 @@ impl OddsBox {
             chip("bad", true, "Their average damage when you lose"),
         ];
         full.append(&chips_row);
+        // Why the odds may be off (a secret, too few simulations); hidden
+        // when there's nothing to say.
+        let caveat = Label::new(None);
+        caveat.add_css_class("caveat");
+        caveat.set_wrap(true);
+        caveat.set_max_width_chars(40);
+        caveat.set_visible(false);
+        full.append(&caveat);
 
         let folded = Label::new(None);
         folded.add_css_class("folded");
@@ -176,6 +187,7 @@ impl OddsBox {
             bar,
             bar_values,
             chips,
+            caveat,
             key: Cell::new(u64::MAX),
             placed_w: Cell::new(-1),
         });
@@ -239,12 +251,17 @@ impl OddsBox {
         let pm = |v: Option<f64>| glib::markup_escape_text(&p(v)).to_string();
         if folded {
             self.folded.set_markup(&format!(
-                "Odds  <span foreground=\"#8fd18a\"><b>{}</b></span>  ·  {}  ·  <span foreground=\"#f08a7a\"><b>{}</b></span>  ▾",
+                "Odds  <span foreground=\"#8fd18a\"><b>{}</b></span>  ·  {}  ·  <span foreground=\"#f08a7a\"><b>{}</b></span>{}  ▾",
                 pm(w),
                 pm(t),
-                pm(l)
+                pm(l),
+                if has && details.caveat.is_some() { "  <span foreground=\"#ffcf5a\">⚠</span>" } else { "" }
             ));
         }
+        let caveat = details.caveat.filter(|_| has && error.is_none());
+        self.caveat.set_text(&caveat.map(|c| format!("⚠ {c}")).unwrap_or_default());
+        self.caveat.set_visible(caveat.is_some());
+        self.frame.set_tooltip_text(caveat);
         for (label, v) in self.pcts.iter().zip([w, t, l]) {
             label.set_text(&p(v));
         }

@@ -6,6 +6,17 @@ comp guides, lingering-buff counters, session MMR tracking and combat odds.
 
 ![Minion list with the card on hover](docs/images/minion-list.png)
 
+## What's new in v0.11.0
+
+**Combat odds overhaul.** The latest Firestone simulator with this season's cards, a
+card list that updates itself daily, and a much fuller fight input (enchantments,
+per-game counters, tiers and health for both players), so the odds now match what
+HDT and Firestone calculate. The odds box warns when it can't be sure (e.g. the
+opponent has a secret). The previous engine stays selectable in Settings → Session &
+odds. Details in the [patch notes](CHANGELOG.md).
+
+![Odds box with a warning, and the engine setting](docs/images/odds-engine.png)
+
 ## What's new in v0.10.0
 
 A new look, closer to hsbg.cards, with the old one kept as an option everywhere.
@@ -115,8 +126,10 @@ or Firestone.
   Thief), so you know what you'd Discover from.
 - **Combat odds** against your next opponent, in a box at the top like other trackers:
   win / tie / loss, your and their average damage, and both lethal chances. Click it
-  to fold it to one line. *(simulator from the original project, needs Node.js; the
-  classic panel is still an option)*
+  to fold it to one line. Uses the latest Firestone simulator with an up-to-date card
+  list; a ⚠ line says when the odds can't be sure (an opponent's secret). Every
+  fight's odds and real result are saved to `~/bglnx-tracker/odds-history.jsonl`.
+  *(needs Node.js; the classic panel and the previous engine are still options)*
 - **Hero stats** during hero selection (HG). *(from the original project, uses HSReplay)*
 - **Turn counter.** *(from the original project)*
 
@@ -313,7 +326,8 @@ Click **⚙** on the control bar. The settings window has a page per area:
   and go; one with its own place is moved and resized on its own in layout mode.
 - **Opponents' last boards:** on/off, look (new or classic).
 - **Session & odds:** session panel (new recap or classic), last game's warband for
-  Thieves, combat odds on/off and style (new box or classic).
+  Thieves, combat odds on/off, style (new box or classic) and engine (current or
+  previous).
 - **Minion list**, **App & updates** (automatic updates, links).
 
 Changes apply right away and are saved in `~/bglnx-tracker/layout.json`. The window

@@ -542,6 +542,8 @@ pub struct OddsDetails {
     pub lethal_won: Option<f64>,
     /// Chance (of all fights) that they kill you.
     pub lethal_lost: Option<f64>,
+    /// Why these odds may be off (shown as a warning), if anything.
+    pub caveat: Option<&'static str>,
 }
 
 /// The details for the latest odds result.
@@ -550,4 +552,5 @@ pub static ODDS_DETAILS: std::sync::Mutex<OddsDetails> = std::sync::Mutex::new(O
     damage_lost: None,
     lethal_won: None,
     lethal_lost: None,
+    caveat: None,
 });

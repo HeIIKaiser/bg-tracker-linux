@@ -47,6 +47,10 @@ pub const DEFAULT_SIMS: u32 = 8000;
 /// Hearthstone `ZONE` enum value for entities currently in play.
 const ZONE_PLAY: i32 = 1;
 
+/// `ZONE` value for secrets (the log parser's numbering: SETASIDE 5,
+/// SECRET 6, REMOVEDFROMGAME 7).
+const ZONE_SECRET: i32 = 6;
+
 /// Hearthstone `CARDTYPE` enum value for minions.
 const CARDTYPE_MINION: i32 = 4;
 
@@ -55,6 +59,9 @@ const CARDTYPE_ENCHANTMENT: i32 = 6;
 
 /// Hearthstone `CARDTYPE` enum value for battlegrounds trinkets.
 const CARDTYPE_TRINKET: i32 = 44;
+
+/// `CARDTYPE` value for heroes.
+const CARDTYPE_HERO: i32 = 3;
 
 /// `CARDTYPE` value for hero powers.
 const CARDTYPE_HERO_POWER: i32 = 10;
@@ -144,7 +151,45 @@ const GLOBAL_INFO_COUNTERS: &[(&str, &str, &str)] = &[
         "BATTLECRIES_TRIGGERED_THIS_GAME",
         "BattlecriesTriggeredThisGame",
     ),
+    ("3088", "TAVERN_SPELLS_PLAYED_THIS_GAME", "TavernSpellsCastThisGame"),
+    (
+        "2717",
+        "NUM_FRIENDLY_MINIONS_THAT_DIED_LAST_TURN",
+        "FriendlyMinionsDeadLastCombat",
+    ),
+    (
+        "4799",
+        "BACON_GOLDEN_MINIONS_PLAYED_THIS_GAME",
+        "GoldenMinionsPlayedThisGame",
+    ),
+    ("4768", "CARDS_DISCARDED_THIS_GAME", "CardsDiscardedThisGame"),
 ];
+
+/// Per-game buffs the game keeps on enchantments attached to the player
+/// (not as player tags): `(card id, globalInfo field for script data 1,
+/// field for script data 2)`. Card ids from the simulator's own table; the
+/// same list HDT reads.
+const PLAYER_ENCHANT_COUNTERS: &[(&str, &str, Option<&str>)] = &[
+    ("BG25_011pe", "UndeadAttackBonus", Some("UndeadHealthBonus")),
+    ("BG26_159pe", "BloodGemAttackBonus", Some("BloodGemHealthBonus")),
+    ("BG25_008pe", "EternalKnightsDeadThisGame", None),
+    ("BG31_808pe", "BeetleAttackBuff", Some("BeetleHealthBuff")),
+    ("BG34_402pe", "WhelpAttackBuff", Some("WhelpHealthBuff")),
+    ("BG33_112pe", "HauntedCarapaceAttackBonus", Some("HauntedCarapaceHealthBonus")),
+    ("BG36_305pe", "GrowingOozeAttackBuff", Some("GrowingOozeHealthBuff")),
+    ("BG31_852e", "MutatedLasherAttackBuff", Some("MutatedLasherHealthBuff")),
+    ("BG26_537pe", "FrostlingBonus", None),
+    ("BG26_502pe", "DeepBluesPlayed", None),
+    ("BGDUO31_208pe", "SanlaynScribesDeadThisGame", None),
+    ("BG_TTN_401pe", "AstralAutomatonsSummonedThisGame", None),
+    ("BGS_018pe", "GoldrinnBuffAtk", Some("GoldrinnBuffHealth")),
+    ("BG34_Giant_362pe", "GoldrinnBuffAtk", Some("GoldrinnBuffHealth")),
+];
+
+/// The enchantment the game puts on the opponent side's player entity at
+/// every fight, carrying that opponent's per-game counters and tier (their
+/// own entity's tags can be stale, e.g. for a ghost).
+const TAG_TRANSFER: &str = "Bacon_TagTransferPlayerE";
 
 /// Errors from mapping [`GameState`] into sidecar input.
 #[derive(Debug, Error, PartialEq)]
@@ -181,54 +226,24 @@ fn controller_id(state: &GameState, player: &BgPlayer) -> Option<i32> {
         .or((player.entity_id > 0).then_some(player.entity_id))
 }
 
-/// A stat contribution carried by an enchantment entity attached to a minion.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct EnchantContribution {
-    atk: i32,
-    health: i32,
-}
-
-impl EnchantContribution {
-    fn zero() -> Self {
-        Self { atk: 0, health: 0 }
-    }
-}
-
-/// Sum the stat contributions of all enchantment entities attached to
-/// `minion_id` (entities with CARDTYPE ENCHANTMENT and ATTACHED == minion id).
-///
-/// Deliberate design note: the sum is added to, not substituted for, the
-/// minion's own tags — the enchantment entity is the authoritative carrier
-/// for persistent-stat buffs that have not been tagged onto the minion yet
-/// at dispatch time.
-fn enchant_contribution(state: &GameState, minion_id: i32) -> EnchantContribution {
-    let mut sum = EnchantContribution::zero();
-    for e in state.entities().find(|e| {
-        e.get_tag(GameTag::CardId) == Some(CARDTYPE_ENCHANTMENT)
-            && e.get_tag(GameTag::Attached) == Some(minion_id)
-    }) {
-        sum.atk += e.get_tag(GameTag::Atk).unwrap_or(0);
-        sum.health += e.get_tag(GameTag::Health).unwrap_or(0);
-    }
-    sum
-}
-
 /// Emit the sidecar `enchantments` payload for every enchantment entity
-/// attached to `host_id`. Per-card semantics live in the simulator; we only
-/// transport card id + script data. Stat-carrying enchantments without
-/// script tags (e.g. Wax Warband's `+X/+Y` carrier) expose their bonus via
-/// ATK/HEALTH tags, mirrored into the script slots like the reference
-/// tracker's `SetBloodGemStats` path.
+/// attached to `host_id` (as Firestone sends them: card id, the entity that
+/// made it, and its script data). The simulator needs them to know which
+/// effects a minion carries (extra deathrattles, Blood Gems, ...) and to not
+/// add aura buffs a second time: it re-applies an aura to any minion that
+/// lacks the aura's enchantment.
 fn enchantments_payload(state: &GameState, host_id: i32) -> Vec<serde_json::Value> {
     state
         .entities()
         .find(|e| {
             e.get_tag(GameTag::CardId) == Some(CARDTYPE_ENCHANTMENT)
                 && e.get_tag(GameTag::Attached) == Some(host_id)
+                && e.card_id().is_some_and(|c| !c.is_empty())
         })
         .map(|e| {
             serde_json::json!({
                 "cardId": e.card_id().unwrap_or(""),
+                "originEntityId": unknown_tag(e, "313", "CREATOR").unwrap_or(0),
                 "tagScriptDataNum1": first_nonzero(
                     e.get_tag(GameTag::ScriptDataNum1),
                     e.get_tag(GameTag::Atk),
@@ -325,61 +340,138 @@ fn hero_powers_payload(state: &GameState, controller: i32) -> Vec<serde_json::Va
         .collect()
 }
 
-/// Build the `globalInfo` object for one player from the counters carried
-/// on its PLAYER entity (see [`GLOBAL_INFO_COUNTERS`]). Returns `None` when
-/// the log carries none of them (the key stays omitted, never an empty
-/// guess).
-fn global_info(state: &GameState, player_entity_id: EntityId) -> Option<serde_json::Value> {
-    let entity = state.entities().get(player_entity_id)?;
+/// Where one side's player-level state lives during a fight.
+struct PlayerSources<'a> {
+    /// Carries the counter tags: your player entity, or for the opponent
+    /// the tag-transfer enchantment of this fight.
+    counters: Option<&'a Entity>,
+    /// The player entity the per-game buff enchantments are attached to.
+    player_entity: Option<EntityId>,
+}
+
+fn player_sources<'a>(state: &'a GameState, player: &BgPlayer, controller: i32, friendly: bool) -> PlayerSources<'a> {
+    if friendly {
+        return PlayerSources {
+            counters: state.entities().get(player.entity_id),
+            player_entity: Some(player.entity_id).filter(|id| *id > 0),
+        };
+    }
+    // The newest transfer under the opponent's controller is this fight's.
+    let transfer = state
+        .entities()
+        .find(|e| e.card_id() == Some(TAG_TRANSFER) && e.controller() == Some(controller) && e.zone() == Some(ZONE_PLAY))
+        .max_by_key(|e| e.id());
+    // Without a transfer (older logs), their own player entity.
+    let own = Some(player.entity_id).filter(|id| *id > 0);
+    PlayerSources {
+        counters: transfer.or_else(|| own.and_then(|id| state.entities().get(id))),
+        player_entity: transfer.and_then(|t| t.get_tag(GameTag::Attached)).or(own),
+    }
+}
+
+/// Enchantments attached to a player entity (in play). For the opponent
+/// only the ones made for this fight: the opponent side's player entity is
+/// shared by every opponent.
+fn player_enchantments(state: &GameState, player_entity: EntityId, friendly: bool) -> Vec<&Entity> {
+    state
+        .entities()
+        .find(|e| {
+            e.get_tag(GameTag::Attached) == Some(player_entity)
+                && e.zone() == Some(ZONE_PLAY)
+                && e.get_tag(GameTag::CardId) == Some(CARDTYPE_ENCHANTMENT)
+                && e.card_id().is_some_and(|c| !c.is_empty() && c != TAG_TRANSFER)
+                && (friendly || state.combat_entity_floor().is_none_or(|floor| e.id() > floor))
+        })
+        .collect()
+}
+
+/// Build the `globalInfo` object for one player: the counter tags (see
+/// [`GLOBAL_INFO_COUNTERS`]) plus the buffs kept on player enchantments
+/// (see [`PLAYER_ENCHANT_COUNTERS`]). Returns `None` when there are none.
+fn global_info(src: &PlayerSources, enchants: &[&Entity]) -> Option<serde_json::Value> {
     let mut info = serde_json::Map::new();
-    for (numeric_id, name, field) in GLOBAL_INFO_COUNTERS {
-        if let Some(value) = unknown_tag(entity, numeric_id, name).filter(|v| *v != 0) {
-            info.insert((*field).to_string(), serde_json::json!(value));
+    if let Some(entity) = src.counters {
+        for (numeric_id, name, field) in GLOBAL_INFO_COUNTERS {
+            if let Some(value) = unknown_tag(entity, numeric_id, name).filter(|v| *v != 0) {
+                info.insert((*field).to_string(), serde_json::json!(value));
+            }
+        }
+    }
+    for e in enchants {
+        let Some((_, f1, f2)) = PLAYER_ENCHANT_COUNTERS.iter().find(|(id, _, _)| e.card_id() == Some(id)) else { continue };
+        let sd = [e.get_tag(GameTag::ScriptDataNum1).unwrap_or(0), e.get_tag(GameTag::ScriptDataNum2).unwrap_or(0)];
+        for (field, v) in [(Some(*f1), sd[0]), (*f2, sd[1])] {
+            let Some(field) = field else { continue };
+            if v == 0 {
+                continue;
+            }
+            // Blood Gems: the player tags and the enchantment can both say;
+            // take the larger (as HDT). Goldrinn: several enchantments add up.
+            let old = info.get(field).and_then(|x| x.as_i64()).unwrap_or(0);
+            let new = if field.starts_with("Goldrinn") { old + i64::from(v) } else { old.max(i64::from(v)) };
+            info.insert(field.to_string(), serde_json::json!(new));
         }
     }
     (!info.is_empty()).then_some(serde_json::Value::Object(info))
 }
 
-/// Serialize one minion entity into the sidecar `BoardEntity` shape.
+/// HEALTH + ARMOR − DAMAGE of a hero entity.
+fn hero_hp(hero: &Entity) -> Option<i32> {
+    let health = hero.get_tag(GameTag::Health)?;
+    let armor = hero.get_tag(GameTag::Armor).unwrap_or(0);
+    Some(health + armor - hero.get_tag(GameTag::Damage).unwrap_or(0))
+}
+
+/// Serialize one minion entity into the sidecar `BoardEntity` shape, the
+/// way HDT and Firestone read it: attack = ATK, health = HEALTH - DAMAGE,
+/// max health = HEALTH (the tags already include every buff), keywords and
+/// the script data slots some cards keep their state in.
 ///
 /// Returns `None` for entities we cannot represent (no card id, no health
 /// tag) — omitted rather than guessed.
-fn minion_value(entity: &Entity, enchant: EnchantContribution) -> Option<serde_json::Value> {
+fn minion_value(entity: &Entity) -> Option<serde_json::Value> {
     let card_id = entity.card_id()?;
-    let health = entity.get_tag(GameTag::Health)?;
+    let max_health = entity.get_tag(GameTag::Health)?;
     let damage = entity.get_tag(GameTag::Damage).unwrap_or(0);
-    // Attached enchantments can carry stat contributions the minion's own
-    // ATK/HEALTH tags have not received yet at dispatch time (e.g.
-    // Persistent Poet / Wax Warband style persistent-token buffs). Merge
-    // them; the entity's own tags remain authoritative for damage.
-    let attack = entity.attack() + enchant.atk;
-    let health = (health + enchant.health - damage).max(0);
-    Some(serde_json::json!({
+    let tag = |id: &str, name: &str| unknown_tag(entity, id, name).unwrap_or(0);
+    // WINDFURY 3 is mega-windfury (the simulator has one flag for both).
+    let windfury = entity.get_tag(GameTag::Windfury).unwrap_or(0) > 0 || tag("1207", "MEGA_WINDFURY") > 0;
+    // A minion can carry several divine shields.
+    let shields = entity.get_tag(GameTag::DivineShield).unwrap_or(0);
+    let mut m = serde_json::json!({
         "entityId": entity.id(),
         "cardId": card_id,
-        "attack": attack,
-        "health": health,
+        "attack": entity.attack(),
+        "health": (max_health - damage).max(0),
+        "maxHealth": max_health,
         "golden": entity.is_golden(),
         "taunt": entity.has_tag(GameTag::Taunt),
-        "divineShield": entity.has_tag(GameTag::DivineShield),
+        "divineShield": shields > 0,
         "poisonous": entity.has_tag(GameTag::Poisonous),
         "venomous": entity.has_tag(GameTag::Venomous),
-        "windfury": entity.has_tag(GameTag::Windfury),
+        "windfury": windfury,
         "reborn": entity.has_tag(GameTag::Reborn),
         "cleave": entity.has_tag(GameTag::Cleave),
         "stealth": entity.has_tag(GameTag::Stealth),
-    }))
+        "resilient": tag("4983", "KEYWORD_RESILIENT") > 0,
+        "scriptDataNum1": entity.get_tag(GameTag::ScriptDataNum1).unwrap_or(0),
+        "scriptDataNum2": entity.get_tag(GameTag::ScriptDataNum2).unwrap_or(0),
+        "scriptDataNum3": tag("2889", "TAG_SCRIPT_DATA_NUM_3"),
+        "scriptDataNum4": tag("2919", "TAG_SCRIPT_DATA_NUM_4"),
+        "scriptDataNum5": tag("2920", "TAG_SCRIPT_DATA_NUM_5"),
+        "scriptDataNum6": tag("2921", "TAG_SCRIPT_DATA_NUM_6"),
+    });
+    if shields > 1 {
+        m["extraDivineShieldCharges"] = serde_json::json!(shields - 1);
+    }
+    Some(m)
 }
 
-/// The minion's mapped effective health: base HEALTH + attached-enchantment
-/// health contribution − DAMAGE, floored at 0 (same formula as
-/// [`minion_value`]). Deliberately shares the formula so "dead" here means
-/// exactly "would be mapped as 0 health for the simulator".
-fn mapped_health(entity: &Entity, state: &GameState) -> i32 {
-    let ench = enchant_contribution(state, entity.id());
-    (entity.get_tag(GameTag::Health).unwrap_or(0) + ench.health
-        - entity.get_tag(GameTag::Damage).unwrap_or(0))
-    .max(0)
+/// The minion's health as the simulator would get it: HEALTH − DAMAGE,
+/// floored at 0 (same formula as [`minion_value`]), so "dead" here means
+/// exactly "would be sent with 0 health".
+fn mapped_health(entity: &Entity, _state: &GameState) -> i32 {
+    (entity.get_tag(GameTag::Health).unwrap_or(0) - entity.get_tag(GameTag::Damage).unwrap_or(0)).max(0)
 }
 
 /// Is this entity a board minion of the given player's controller id
@@ -445,8 +537,7 @@ fn board_info(
     let board: Vec<serde_json::Value> = minions
         .iter()
         .filter_map(|(_, e)| {
-            let ench = enchant_contribution(state, e.id());
-            minion_value(e, ench).map(|mut m| {
+            minion_value(e).map(|mut m| {
                 let payload = enchantments_payload(state, e.id());
                 if !payload.is_empty() {
                     m["enchantments"] = serde_json::Value::Array(payload);
@@ -456,11 +547,37 @@ fn board_info(
         })
         .collect();
 
+    let src = player_sources(state, player, controller, friendly);
+    // Your hero entity is kept up to date. The opponent's tracked hero can be
+    // stale (its tier reads 0); their hero copy in play for this fight isn't.
+    let hero = if friendly {
+        state.entities().get(hero_entity_id)
+    } else {
+        state
+            .entities()
+            .find(|e| {
+                e.get_tag(GameTag::CardId) == Some(CARDTYPE_HERO)
+                    && e.zone() == Some(ZONE_PLAY)
+                    && e.controller() == Some(controller)
+            })
+            .max_by_key(|e| e.id())
+            .or_else(|| state.entities().get(hero_entity_id))
+    };
+    // Tier (PLAYER_TECH_LEVEL): for the opponent this fight's transfer first,
+    // then the hero; the tracked value is the last resort.
+    let from_hero = hero.and_then(|h| h.get_tag(GameTag::PlayerTechLevel));
+    let from_src = src.counters.and_then(|c| c.get_tag(GameTag::PlayerTechLevel));
+    let tier = if friendly { from_hero.or(from_src) } else { from_src.or(from_hero) }
+        .filter(|t| (1..=7).contains(t))
+        .unwrap_or(player.tavern_tier);
+    let hp_left = hero.and_then(hero_hp).unwrap_or_else(|| player.effective_health());
+    let enchants = src.player_entity.map(|p| player_enchantments(state, p, friendly)).unwrap_or_default();
+
     Ok(serde_json::json!({
         "player": {
             "cardId": hero_card_id,
-            "hpLeft": player.effective_health(),
-            "tavernTier": player.tavern_tier,
+            "hpLeft": hp_left,
+            "tavernTier": tier,
             "heroPowers": [],
             "questEntities": [],
             "friendly": friendly,
@@ -469,22 +586,36 @@ fn board_info(
         "board": board,
     }))
     .map(|mut value| {
-        if std::env::var("BGT_SIM_NO_HP").is_err() {
-            let powers = hero_powers_payload(state, controller);
-            if let Some(first) = powers.first() {
-                value["player"]["heroPowerId"] = first["cardId"].clone();
-                value["player"]["heroPowerEntityId"] = first["entityId"].clone();
-                value["player"]["heroPowerUsed"] = first["used"].clone();
-                value["player"]["heroPowerInfo"] = first["info"].clone();
-                value["player"]["heroPowerInfo2"] = first["info2"].clone();
-                value["player"]["heroPowers"] = serde_json::Value::Array(powers);
-            }
+        if !enchants.is_empty() {
+            value["player"]["enchantments"] = serde_json::Value::Array(
+                enchants
+                    .iter()
+                    .map(|e| {
+                        serde_json::json!({
+                            "cardId": e.card_id().unwrap_or(""),
+                            "originEntityId": unknown_tag(e, "313", "CREATOR").unwrap_or(0),
+                            "tagScriptDataNum1": e.get_tag(GameTag::ScriptDataNum1).unwrap_or(0),
+                            "tagScriptDataNum2": e.get_tag(GameTag::ScriptDataNum2).unwrap_or(0),
+                            "timing": 0,
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        let powers = hero_powers_payload(state, controller);
+        if let Some(first) = powers.first() {
+            value["player"]["heroPowerId"] = first["cardId"].clone();
+            value["player"]["heroPowerEntityId"] = first["entityId"].clone();
+            value["player"]["heroPowerUsed"] = first["used"].clone();
+            value["player"]["heroPowerInfo"] = first["info"].clone();
+            value["player"]["heroPowerInfo2"] = first["info2"].clone();
+            value["player"]["heroPowers"] = serde_json::Value::Array(powers);
         }
         let trinkets = trinkets_payload(state, controller);
         if !trinkets.is_empty() {
             value["player"]["trinkets"] = serde_json::Value::Array(trinkets);
         }
-        if let Some(global) = global_info(state, player.entity_id) {
+        if let Some(global) = global_info(&src, &enchants) {
             value["player"]["globalInfo"] = global;
         }
         value
@@ -513,18 +644,94 @@ pub fn build_battle_input(
     // The opponent side by their own controller; in combat, when that
     // finds nothing (a dead player's ghost fights with a different hero and
     // controller), every minion in play that isn't yours is theirs.
-    let opponent_board = match board_info(state, opponent, false) {
+    let mut opponent_board = match board_info(state, opponent, false) {
         Ok(b) if b["board"].as_array().is_some_and(|m| !m.is_empty()) => b,
         other => match combat_opponent_fallback(state, player, opponent) {
             Some(b) => b,
             None => other?,
         },
     };
+    // The opponent's secrets aren't known until they trigger (and so aren't
+    // simulated); count them so the odds can say they may be off. Yours are
+    // known and go in.
+    if let Some(ctrl) = board_controller(state, &opponent_board) {
+        let hidden = secrets_of(state, ctrl).filter(|e| e.card_id().is_none_or(str::is_empty)).count();
+        if hidden > 0 {
+            opponent_board["hiddenSecrets"] = serde_json::json!(hidden);
+        }
+    }
+    let mut player_board = player_board;
+    if let Some(ctrl) = controller_id(state, player) {
+        let mine: Vec<serde_json::Value> = secrets_of(state, ctrl).filter_map(secret_value).collect();
+        if !mine.is_empty() {
+            player_board["secrets"] = serde_json::Value::Array(mine);
+        }
+    }
     Ok(serde_json::json!({
         "playerBoard": player_board,
         "opponentBoard": opponent_board,
-        "gameState": { "currentTurn": state.bg_turn() },
+        "gameState": game_state_payload(state),
     }))
+}
+
+/// The controller of a board's minions.
+fn board_controller(state: &GameState, board: &serde_json::Value) -> Option<i32> {
+    board["board"][0]["entityId"]
+        .as_i64()
+        .and_then(|id| state.entities().get(id as i32))
+        .and_then(Entity::controller)
+}
+
+/// A player's secrets: entities in the secret zone, minus the game's own
+/// bookkeeping entity kept there (the deity tracker).
+fn secrets_of(state: &GameState, controller: i32) -> impl Iterator<Item = &Entity> {
+    state.entities().find(move |e| {
+        e.zone() == Some(ZONE_SECRET)
+            && e.controller() == Some(controller)
+            && !e.card_id().is_some_and(|c| c.starts_with("BG_OldGod"))
+    })
+}
+
+/// A known secret in the simulator's shape.
+fn secret_value(e: &Entity) -> Option<serde_json::Value> {
+    let card_id = e.card_id().filter(|c| !c.is_empty())?;
+    Some(serde_json::json!({
+        "entityId": e.id(),
+        "cardId": card_id,
+        "scriptDataNum1": e.get_tag(GameTag::ScriptDataNum1).unwrap_or(0),
+        "scriptDataNum2": e.get_tag(GameTag::ScriptDataNum2).unwrap_or(0),
+    }))
+}
+
+/// The opponent's secrets that are known by now (revealed during the
+/// fight), for re-running a fight's starting snapshot with them.
+pub fn opponent_revealed_secrets(state: &GameState, input: &serde_json::Value) -> Vec<serde_json::Value> {
+    let Some(ctrl) = board_controller(state, &input["opponentBoard"]) else { return Vec::new() };
+    secrets_of(state, ctrl).filter_map(secret_value).collect()
+}
+
+/// The lobby around the fight: turn, the tribes in the lobby (random
+/// summons pick from these; without them every tribe is possible) and the
+/// anomaly. The anomaly goes as its dbf id; the sidecar turns it into the
+/// card id the simulator takes.
+fn game_state_payload(state: &GameState) -> serde_json::Value {
+    let mut gs = serde_json::json!({ "currentTurn": state.bg_turn() });
+    let live = crate::services::minion_pool::live();
+    if let Some(tribes) = live.known_tribes() {
+        let ids: Vec<i32> = tribes.iter().map(|t| t.race_id()).collect();
+        if !ids.is_empty() {
+            gs["validTribes"] = serde_json::json!(ids);
+        }
+    }
+    if let Some(anomaly) = state
+        .entities()
+        .get(1)
+        .and_then(|g| unknown_tag(g, "2897", "BACON_GLOBAL_ANOMALY_DBID"))
+        .filter(|d| *d > 0)
+    {
+        gs["anomalyDbfId"] = serde_json::json!(anomaly);
+    }
+    gs
 }
 
 /// The opponent's board during combat without knowing their controller:
@@ -554,8 +761,7 @@ fn combat_opponent_fallback(state: &GameState, local: &BgPlayer, opponent: &BgPl
     let board: Vec<serde_json::Value> = minions
         .iter()
         .filter_map(|(_, e)| {
-            let ench = enchant_contribution(state, e.id());
-            minion_value(e, ench).map(|mut m| {
+            minion_value(e).map(|mut m| {
                 let payload = enchantments_payload(state, e.id());
                 if !payload.is_empty() {
                     m["enchantments"] = serde_json::Value::Array(payload);
@@ -626,6 +832,10 @@ pub fn sim_input_summary(input: &serde_json::Value) -> String {
 #[must_use]
 pub fn is_dispatch_ready(input: &serde_json::Value) -> bool {
     for board in ["playerBoard", "opponentBoard"] {
+        // More than 7 minions can't be a real board (two boards mixed up).
+        if input[board]["board"].as_array().is_some_and(|m| m.len() > 7) {
+            return false;
+        }
         let has_viable = input[board]["board"].as_array().is_some_and(|minions| {
             minions.iter().any(|m| {
                 m["attack"].as_i64().unwrap_or(0) > 0 && m["health"].as_i64().unwrap_or(0) > 0
@@ -1175,6 +1385,60 @@ mod tests {
     }
 
     #[test]
+    fn opponent_counters_come_from_the_fight_transfer() {
+        let mut state = fixture();
+        // Stale value on the opponent's own entity…
+        state.entities_mut().get_or_create(3).set_tag(GameTag::Unknown("3088".into()), 2);
+        // …and this fight's transfer enchantment under their controller,
+        // attached to the opponent side's player entity, with a per-game
+        // buff enchantment next to it.
+        let opp_ctrl = state.entities().get(200).and_then(Entity::controller).unwrap_or(3);
+        let t = state.entities_mut().get_or_create(900);
+        t.set_card_id("Bacon_TagTransferPlayerE");
+        t.set_tag(GameTag::CardId, CARDTYPE_ENCHANTMENT);
+        t.set_tag(GameTag::Controller, opp_ctrl);
+        t.set_tag(GameTag::Zone, ZONE_PLAY);
+        t.set_tag(GameTag::Attached, 3);
+        t.set_tag(GameTag::Unknown("3088".into()), 9);
+        t.set_tag(GameTag::PlayerTechLevel, 5);
+        let u = state.entities_mut().get_or_create(901);
+        u.set_card_id("BG25_011pe");
+        u.set_tag(GameTag::CardId, CARDTYPE_ENCHANTMENT);
+        u.set_tag(GameTag::Zone, ZONE_PLAY);
+        u.set_tag(GameTag::Attached, 3);
+        u.set_tag(GameTag::ScriptDataNum1, 8);
+
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        let opp = &input["opponentBoard"]["player"];
+        assert_eq!(opp["globalInfo"]["TavernSpellsCastThisGame"], 9);
+        assert_eq!(opp["globalInfo"]["UndeadAttackBonus"], 8);
+        assert_eq!(opp["tavernTier"], 5);
+    }
+
+    #[test]
+    fn secrets_known_and_hidden() {
+        let mut state = fixture();
+        let mut add = |id: i32, card: Option<&str>, ctrl: i32| {
+            let e = state.entities_mut().get_or_create(id);
+            if let Some(c) = card {
+                e.set_card_id(c);
+            }
+            e.set_tag(GameTag::Zone, ZONE_SECRET);
+            e.set_tag(GameTag::Controller, ctrl);
+        };
+        add(950, Some("BG_OldGod"), 3); // the game's deity tracker: not a secret
+        add(951, None, 3); // opponent's secret, not revealed
+        add(952, Some("BG34_889"), 2); // yours, known
+        let input = build_battle_input(&state, Some(5)).expect("mapper");
+        assert_eq!(input["opponentBoard"]["hiddenSecrets"], 1);
+        assert_eq!(input["playerBoard"]["secrets"][0]["cardId"], "BG34_889");
+        assert!(opponent_revealed_secrets(&state, &input).is_empty());
+        // It triggers: now it's known.
+        state.entities_mut().get_or_create(951).set_card_id("BG34_889");
+        assert_eq!(opponent_revealed_secrets(&state, &input).len(), 1);
+    }
+
+    #[test]
     fn global_info_omitted_when_no_counters() {
         let state = fixture();
         let input = build_battle_input(&state, Some(5)).expect("mapper");
@@ -1221,19 +1485,20 @@ mod tests {
     }
 
     #[test]
-    fn attached_enchantment_stats_merge_into_minion() {
+    fn minion_stats_are_taken_as_they_are() {
         let mut state = fixture();
-        // Real-log shape: stat-carrying enchantment attached to minion 101
-        // whose own tags are still at base stats.
+        // A minion's ATK/HEALTH already include its buffs (HDT and Firestone
+        // read them as is); stats on an attached enchantment must not be
+        // added again, or buffed minions count twice.
         add_enchantment(&mut state, 302, "TB_BaconShop_HP_037te2", 101, 2, 3);
 
         let input = build_battle_input(&state, Some(5)).expect("mapper");
         let board = input["playerBoard"]["board"].as_array().unwrap();
         let ma = &board[1];
         assert_eq!(ma["cardId"], "BG_MINION_B");
-        // 2/3 base + enchant 2/3 = 4/6
-        assert_eq!(ma["attack"], 4);
-        assert_eq!(ma["health"], 6);
+        assert_eq!(ma["attack"], 2);
+        assert_eq!(ma["health"], 3);
+        assert_eq!(ma["enchantments"][0]["cardId"], "TB_BaconShop_HP_037te2");
         // Minions without attached enchants keep their own tags.
         assert_eq!(board[0]["attack"], 4);
         assert_eq!(board[0]["health"], 3);

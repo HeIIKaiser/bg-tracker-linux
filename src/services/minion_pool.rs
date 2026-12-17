@@ -87,6 +87,24 @@ impl Tribe {
         })
     }
 
+    /// The game's race id (what the simulator's `validTribes` takes).
+    pub fn race_id(self) -> i32 {
+        match self {
+            Tribe::Undead => 11,
+            Tribe::Murloc => 14,
+            Tribe::Demon => 15,
+            Tribe::Mech => 17,
+            Tribe::Elemental => 18,
+            Tribe::Beast => 20,
+            Tribe::Pirate => 23,
+            Tribe::Dragon => 24,
+            Tribe::All => 26,
+            Tribe::Quilboar => 43,
+            Tribe::Naga => 92,
+            Tribe::Aberration => 126,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Tribe::Aberration => "Aberration",

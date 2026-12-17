@@ -250,6 +250,8 @@ pub mod opt {
     pub const ODDS_LOOK: &str = "odds_look";
     /// The new odds box folded to one line.
     pub const ODDS_FOLDED: &str = "odds_folded";
+    /// "current" or "legacy" simulator engine.
+    pub const ODDS_ENGINE: &str = "odds_engine";
     pub const AUTO_UPDATE: &str = "auto_update";
     /// Rings around pinned cards in Bob's shop (test feature, off by default).
     pub const HALOS: &str = "halos";

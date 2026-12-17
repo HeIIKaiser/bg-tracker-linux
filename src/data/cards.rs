@@ -246,14 +246,15 @@ impl CardDatabase {
             return Ok(false);
         }
 
-        // Check if cache is fresh (less than 7 days old)
+        // Check if cache is fresh (less than a day old: a patch can add
+        // cards any day)
         if let Ok(metadata) = cache_path.metadata()
             && let Ok(modified) = metadata.modified()
         {
             let age = std::time::SystemTime::now()
                 .duration_since(modified)
                 .unwrap_or_default();
-            if age > std::time::Duration::from_secs(7 * 24 * 60 * 60) {
+            if age > std::time::Duration::from_secs(24 * 60 * 60) {
                 info!(
                     "Cached cards.json is stale ({} days old)",
                     age.as_secs() / 86400
