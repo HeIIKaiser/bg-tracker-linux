@@ -18,6 +18,9 @@ Shop rings (the pinning preview) — thanks to trueneu for the Varden log:
 - **Clear pins** button in the minion list (next to the tribes, shown while
   something is pinned): unpins every minion and tribe in one click.
 
+- **The session recap stays up for as long as you're in Battlegrounds**: in a game
+  and in the Battlegrounds menu (lobby, queue), not only during games.
+
 Layout mode (⇲):
 
 - The "your warband last game" window now shows up in layout mode too (your last

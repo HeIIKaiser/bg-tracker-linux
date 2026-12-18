@@ -68,6 +68,8 @@ pub struct SessionRecap {
     ratings: Label,
     games: GtkBox,
     key: Cell<u64>,
+    /// Last time a game or the Battlegrounds menu was on screen.
+    last_bg: Cell<Option<std::time::Instant>>,
 }
 
 impl SessionRecap {
@@ -153,7 +155,7 @@ impl SessionRecap {
         // Takes the mouse (hovering a game shows its warband); the spot
         // left of the leaderboard has nothing of the game's to click.
 
-        let panel = Rc::new(Self { window, total, ratings, games, key: Cell::new(u64::MAX) });
+        let panel = Rc::new(Self { window, total, ratings, games, key: Cell::new(u64::MAX), last_bg: Cell::new(None) });
         let weak = Rc::downgrade(&panel);
         glib::timeout_add_local(Duration::from_millis(500), move || match weak.upgrade() {
             Some(p) => {
@@ -186,7 +188,15 @@ impl SessionRecap {
         let game = GAME_GEOMETRY.lock().ok().and_then(|g| *g);
         let in_game = crate::services::minion_pool::live().in_game;
         let history = game_history::all();
-        let show = on && in_game && !MENU_VISIBLE.load(Ordering::Relaxed);
+        // Up for as long as you're in Battlegrounds: in a game and in its
+        // menu (lobby, queue), with a short grace for the screens in between
+        // (the end of a game, loading into the next).
+        let in_bg = in_game || MENU_VISIBLE.load(Ordering::Relaxed);
+        if in_bg {
+            self.last_bg.set(Some(std::time::Instant::now()));
+        }
+        let recently = self.last_bg.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(15));
+        let show = on && (in_bg || recently);
         let Some(game) = game.filter(|_| show) else {
             if self.window.is_visible() {
                 self.window.set_visible(false);

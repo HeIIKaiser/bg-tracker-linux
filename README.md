@@ -12,7 +12,8 @@ Shop rings fixes: the tavern spell now counts in Bob's row (rings were half a ca
 off; use Settings → Reset rings once if you moved them to compensate), rings work on
 the first turn, and Varden Dawngrasp's copied minion is placed correctly. A **Clear
 pins** button in the minion list unpins everything at once. In layout mode the "your
-warband last game" window shows up too, so it can be moved and resized.
+warband last game" window shows up too, so it can be moved and resized. The session
+recap now stays up in the Battlegrounds menu as well, not only during games.
 
 ![Clear pins in the minion list](docs/images/clear-pins.png)
 
