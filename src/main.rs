@@ -929,6 +929,18 @@ fn main() -> glib::ExitCode {
         // Opponent board popup and list window for hover-to-view boards
         let opponent_popup = Rc::new(OpponentBoardPopup::new(Arc::clone(&card_art)));
         let opponent_list = Rc::new(OpponentListWindow::new());
+        // Layout mode shows the board popup with a sample board so it can
+        // be moved and resized (issue #13).
+        {
+            let popup = Rc::downgrade(&opponent_popup);
+            glib::timeout_add_local(Duration::from_millis(300), move || match popup.upgrade() {
+                Some(p) => {
+                    p.sync_layout_sample();
+                    glib::ControlFlow::Continue
+                }
+                None => glib::ControlFlow::Break,
+            });
+        }
 
         // Wire up hover callback: when hovering over an opponent in the
         // list, show the popup with the last-seen board snapshot from the
@@ -1347,7 +1359,8 @@ async fn run_log_watcher(
 
     // Initialize card database for CardID -> DBF ID lookups
     let mut card_db = CardDatabase::new();
-    match card_db.load().await {
+    // The overlays wait for this: don't let the daily refresh hold them up.
+    match card_db.load_quickly(Duration::from_secs(3)).await {
         Ok(()) => info!(
             "Card database loaded: {} cards ({} BG heroes)",
             card_db.len(),

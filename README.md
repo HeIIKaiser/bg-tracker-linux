@@ -8,12 +8,20 @@ comp guides, lingering-buff counters, session MMR tracking and combat odds.
 
 ## What's new in v0.11.1
 
-Fixes. **Last-seen boards are kept again** for every opponent you've fought, odds or
-not (issues #8, #11), and late in a game a fight still playing on screen no longer
-counts as a second fight (turn numbers doubled, the odds box could vanish). Details
-in the [patch notes](CHANGELOG.md).
+- **Triples per tier** in the last-seen board's tier timeline (issue #10).
+- **Move and resize the last-seen board** in layout mode (⇲): drag it, mouse wheel
+  for size (issue #13).
+- **Faster start**: the overlays no longer wait for the leaderboard or the card
+  list downloads (issue #12).
+- **Fixes**: last-seen boards are kept for every opponent you've fought, odds or
+  not (issues #8, #11), and late in a game a fight still playing on screen no
+  longer counts as a second fight.
 
-![Last-seen board](docs/images/last-board.png)
+Details in the [patch notes](CHANGELOG.md).
+
+![Triples per tier in the timeline](docs/images/board-triples.png)
+
+![The last-seen board in layout mode, made bigger](docs/images/board-layout.png)
 
 ## What's new in v0.11.0
 
@@ -368,6 +376,7 @@ tracker, e.g. `BGT_MINIONS=0 ~/Applications/BG_Tracker_MMR-x86_64.AppImage`.
 | --- | --- |
 | `~/bglnx-tracker/layout.json` | Panel positions and sizes, overall size, minion list on/off |
 | `~/bglnx-tracker/session.json` | Today's games and ratings |
+| `~/bglnx-tracker/cache/` | Leaderboards from the last run (used at start until the new download is done) |
 | `~/bglnx-tracker/logs/tracker.log` | Log of this run (`tracker.log.1` is the previous run) |
 | `~/bglnx-tracker/mmr-debug/` | OCR crops (fallback mode only) |
 | `~/.cache/battlegrounds-tracker/` | Card images |

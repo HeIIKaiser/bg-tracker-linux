@@ -325,6 +325,40 @@ impl ArtTile {
     }
 }
 
+/// A made-up board for layout mode: seven minions from the current pool.
+fn sample_snapshot() -> Option<BoardSnapshot> {
+    let pool = crate::services::minion_pool::pool()?;
+    // One minion from each tier, 1 to 7.
+    let minions: Vec<MinionSnapshot> = (1..=7)
+        .filter_map(|tier| pool.cards.iter().find(|c| !c.is_spell && c.tier == tier))
+        .enumerate()
+        .map(|(i, c)| MinionSnapshot {
+            card_id: c.card_id.clone(),
+            attack: i64::from(c.attack) * 3,
+            health: i64::from(c.health) * 3,
+            golden: i == 2,
+            taunt: i == 0,
+            divine_shield: i == 1,
+            poisonous: false,
+            venomous: false,
+            windfury: false,
+            reborn: i == 4,
+            cleave: false,
+            stealth: false,
+            board_position: i,
+        })
+        .collect();
+    (!minions.is_empty()).then(|| BoardSnapshot {
+        game_id: "sample".into(),
+        player_number: 0,
+        hero_card_id: "TB_BaconShop_HERO_01".into(),
+        hp_left: 30,
+        turn: 8,
+        minions,
+        captured_at: chrono::Utc::now(),
+    })
+}
+
 /// Short stat text the way the game shows it ("1.1k").
 fn stat_text(v: i64) -> String {
     if v >= 10_000 {
@@ -628,6 +662,8 @@ pub struct OpponentBoardPopup {
     name_db_started: Cell<bool>,
     /// Game window geometry for top-center positioning.
     game_geometry: Cell<Option<GameGeometry>>,
+    /// Up in layout mode with a sample board, to be moved and resized.
+    layout_sample: Cell<bool>,
 }
 
 impl OpponentBoardPopup {
@@ -726,7 +762,7 @@ impl OpponentBoardPopup {
         let timeline_data: Rc<RefCell<Timeline>> = Rc::default();
         let timeline = DrawingArea::new();
         timeline.set_content_width(GRID_MIN_WIDTH);
-        timeline.set_content_height(66);
+        timeline.set_content_height(80);
         timeline.add_css_class("opp-timeline");
         timeline.set_visible(false);
         {
@@ -777,6 +813,7 @@ impl OpponentBoardPopup {
             card_art,
             name_db_started: Cell::new(false),
             game_geometry: Cell::new(None),
+            layout_sample: Cell::new(false),
         }
     }
 
@@ -962,6 +999,7 @@ impl OpponentBoardPopup {
         *self.timeline_data.borrow_mut() = Timeline {
             max_tier: live.max_tier.clamp(6, 7),
             steps: player.map(crate::services::tier_history::steps).unwrap_or_default(),
+            triples_at: player.map(crate::services::tier_history::triples_by_tier).unwrap_or_default(),
             current: tile.as_ref().and_then(|t| t.tier),
             // Memory knows triples only for portraits hovered once; the log
             // has them for everyone.
@@ -977,10 +1015,38 @@ impl OpponentBoardPopup {
         self.timeline.queue_draw();
     }
 
-    /// Hides the popup.
+    /// Hides the popup (not while it's up for layout mode).
     pub fn hide(&self) {
+        if self.layout_sample.get() {
+            return;
+        }
         debug!("Hiding opponent board popup");
         self.window.set_visible(false);
+    }
+
+    /// Layout mode: show a board (the last one shown, else a sample) so the
+    /// popup can be dragged and resized with the mouse wheel like the other
+    /// panels (issue #13); put it away when layout mode ends.
+    pub fn sync_layout_sample(&self) {
+        let editing = crate::ui::layer::edit_mode()
+            && crate::ui::user_layout::on(crate::ui::user_layout::opt::BOARD_POPUP, true);
+        if editing == self.layout_sample.get() {
+            return;
+        }
+        if !editing {
+            self.layout_sample.set(false);
+            self.window.set_visible(false);
+            return;
+        }
+        if let Some(b) = crate::ui::zoom::bin_of(&self.window) {
+            b.set_zoom(crate::ui::user_layout::zoom("battlegrounds-tracker-popup"));
+        }
+        let snapshot = self.shown_snapshot.borrow().clone().or_else(sample_snapshot);
+        match snapshot {
+            Some(s) => self.show("Last-seen board", None, Some(&s), None, 0, 0),
+            None => self.show("Last-seen board", None, None, None, 0, 0),
+        }
+        self.layout_sample.set(true);
     }
 
     /// Set the game window geometry for top-center positioning.
@@ -1021,8 +1087,10 @@ impl OpponentBoardPopup {
     /// Position the popup at the top-center of the game window.
     fn position_at_top_center(&self) {
         // Popup width: the grid-driven content box plus its padding and
-        // border (mirrors the `.opponent-board-popup` CSS).
-        let popup_width: i32 = GRID_MIN_WIDTH + 24 + 2;
+        // border (mirrors the `.opponent-board-popup` CSS), at the size the
+        // user picked for it.
+        let zoom = crate::ui::zoom::bin_of(&self.window).map_or(1.0, |b| b.zoom());
+        let popup_width: i32 = (f64::from(GRID_MIN_WIDTH + 24 + 2) * zoom).round() as i32;
         let margin_from_top: i32 = 15;
 
         let Some(display) = gdk4::Display::default() else {
@@ -1121,6 +1189,8 @@ struct Timeline {
     /// Their tier now, from the game's memory.
     current: Option<i32>,
     triples: Option<i32>,
+    /// (tier, triples made at it).
+    triples_at: Vec<(i32, i32)>,
     tribe: Option<(crate::services::minion_pool::Tribe, i32)>,
 }
 
@@ -1184,7 +1254,12 @@ fn draw_timeline(cr: &cairo::Context, t: &Timeline, w: f64, h: f64) {
             None => "—".to_string(),
         };
         let col = if lit { (1.0, 1.0, 1.0) } else { (0.45, 0.42, 0.5) };
-        label(cr, &text, x + sw / 2.0, h - 9.0, lit, col);
+        label(cr, &text, x + sw / 2.0, h - 23.0, lit, col);
+        // Triples made at this tier, under its turn (issue #10).
+        if let Some((_, n)) = t.triples_at.iter().find(|(tr, _)| *tr == tier).filter(|(_, n)| *n > 0) {
+            let text = if *n == 1 { "1 triple".to_string() } else { format!("{n} triples") };
+            label(cr, &text, x + sw / 2.0, h - 7.0, true, (1.0, 0.85, 0.47));
+        }
     }
     // Triples and main tribe.
     let rx = w - right_w + 16.0;

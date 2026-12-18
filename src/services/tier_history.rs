@@ -9,11 +9,41 @@ use std::sync::Mutex;
 type Steps = HashMap<i32, Vec<(i32, i32)>>;
 static HISTORY: Mutex<Option<Steps>> = Mutex::new(None);
 
+/// Player id -> (triples counted so far, triples made at each tier).
+type Triples = HashMap<i32, (i32, std::collections::BTreeMap<i32, i32>)>;
+static TRIPLES: Mutex<Option<Triples>> = Mutex::new(None);
+
 /// Forgets everything (a new game).
 pub fn reset() {
     if let Ok(mut h) = HISTORY.lock() {
         *h = None;
     }
+    if let Ok(mut t) = TRIPLES.lock() {
+        *t = None;
+    }
+}
+
+/// Player `player` has made `total` triples this game and is at `tier`:
+/// new ones count for that tier.
+pub fn observe_triples(player: i32, total: i32, tier: i32) {
+    if !(1..=8).contains(&player) || total <= 0 {
+        return;
+    }
+    let Ok(mut t) = TRIPLES.lock() else { return };
+    let (seen, by_tier) = t.get_or_insert_with(HashMap::new).entry(player).or_default();
+    if total > *seen {
+        *by_tier.entry(tier.clamp(1, 7)).or_default() += total - *seen;
+        *seen = total;
+    }
+}
+
+/// (tier, triples made at it) for a player, lowest tier first.
+pub fn triples_by_tier(player: i32) -> Vec<(i32, i32)> {
+    TRIPLES
+        .lock()
+        .ok()
+        .and_then(|t| t.as_ref().and_then(|m| m.get(&player).map(|(_, b)| b.iter().map(|(k, v)| (*k, *v)).collect())))
+        .unwrap_or_default()
 }
 
 /// Player `player` is at `tier` on turn `turn`.
@@ -48,8 +78,12 @@ pub fn line(player: i32) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The history is global: one test at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
     #[test]
     fn records_first_turn_of_each_tier() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         reset();
         observe(3, 1, 1);
         observe(3, 2, 2);
@@ -65,5 +99,20 @@ mod tests {
         assert_eq!(line(6), None);
         reset();
         assert_eq!(line(3), None);
+    }
+
+    #[test]
+    fn triples_count_for_the_tier_they_were_made_at() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset();
+        observe_triples(4, 1, 2);
+        observe_triples(4, 1, 3); // same triple seen again
+        observe_triples(4, 3, 4); // two more at tier 4
+        observe_triples(4, 2, 5); // a lower count is never taken back
+        observe_triples(2, 0, 3);
+        assert_eq!(triples_by_tier(4), vec![(2, 1), (4, 2)]);
+        assert!(triples_by_tier(2).is_empty());
+        reset();
+        assert!(triples_by_tier(4).is_empty());
     }
 }

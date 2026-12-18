@@ -59,6 +59,9 @@ fn main() -> glib::ExitCode {
             for (tier, turn) in [(2, 2), (3, 4), (4, 6), (5, 9)] {
                 battlegrounds_tracker::services::tier_history::observe(3, tier, turn);
             }
+            for (total, tier) in [(1, 3), (2, 4), (3, 4)] {
+                battlegrounds_tracker::services::tier_history::observe_triples(3, total, tier);
+            }
             *battlegrounds_tracker::services::mmr::PLAYER_RATINGS.lock().unwrap() = vec![battlegrounds_tracker::services::mmr::PlayerRating {
                 player_id: 3, name: "Bobsbuddy".into(), rating: Some(9404), rank: Some(245), region: Some("EU".into()),
             }];
@@ -76,7 +79,14 @@ fn main() -> glib::ExitCode {
             } else {
                 battlegrounds_tracker::ui::user_layout::set_choice("board_look", "new");
             }
-            p.show("Heistbaron Togwaggle", Some(3), Some(&snap), None, 0, 0);
+            if let Ok(z) = std::env::var("DEMO_LAYOUT") {
+                // Layout mode with the popup made bigger (issue #13).
+                battlegrounds_tracker::ui::user_layout::set_zoom("battlegrounds-tracker-popup", z.parse().unwrap_or(1.3));
+                battlegrounds_tracker::ui::layer::set_edit_mode(true);
+                p.sync_layout_sample();
+            } else {
+                p.show("Heistbaron Togwaggle", Some(3), Some(&snap), None, 0, 0);
+            }
         });
         std::mem::forget((popup, hold));
     });

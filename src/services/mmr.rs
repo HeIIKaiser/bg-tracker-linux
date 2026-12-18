@@ -874,6 +874,68 @@ fn rate_players(lb: &Leaderboard, names: &[(i32, String)], places: &[(i32, i32)]
         .collect()
 }
 
+/// Keeps the leaderboards current on a thread of their own and hands each
+/// new one over: first the copy saved by the last run (ratings show at
+/// once), then a fresh download, again every few minutes. The Duos board
+/// only once a Duos game shows up.
+fn start_leaderboard_downloads(regions: Vec<String>) -> std::sync::mpsc::Receiver<(&'static str, Leaderboard)> {
+    use crate::services::leaderboard::{DUOS, REFRESH_INTERVAL, SOLO};
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("leaderboard".into())
+        .spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() else {
+                warn!("MMR: no runtime for leaderboard downloads");
+                return;
+            };
+            let Ok(http) = reqwest::Client::builder().user_agent("bglnx-tracker-mmr").build() else { return };
+            // When each board was last tried, and whether that worked.
+            let mut tried: HashMap<&'static str, (Instant, bool)> = HashMap::new();
+            for board in [SOLO, DUOS] {
+                if let Some(lb) = Leaderboard::load_cached(&regions, board) {
+                    info!("MMR: {} leaderboard from the last run, {} players", board, lb.len());
+                    if tx.send((board, lb)).is_err() {
+                        return;
+                    }
+                }
+            }
+            loop {
+                for board in [SOLO, DUOS] {
+                    if board == DUOS && !crate::services::minion_pool::live().duos {
+                        continue;
+                    }
+                    let due = match tried.get(board) {
+                        None => true,
+                        Some((at, true)) => at.elapsed() > REFRESH_INTERVAL,
+                        Some((at, false)) => at.elapsed() > Duration::from_secs(120),
+                    };
+                    if !due {
+                        continue;
+                    }
+                    let started = Instant::now();
+                    let ok = match rt.block_on(Leaderboard::fetch_board(&http, &regions, board)) {
+                        Ok(new) => {
+                            info!("MMR: {} leaderboard downloaded in {:.1}s", board, started.elapsed().as_secs_f32());
+                            new.save_cache(board);
+                            if tx.send((board, new)).is_err() {
+                                return;
+                            }
+                            true
+                        }
+                        Err(e) => {
+                            warn!("MMR: {} leaderboard download failed: {:#}", board, e);
+                            false
+                        }
+                    };
+                    tried.insert(board, (Instant::now(), ok));
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        })
+        .ok();
+    rx
+}
+
 pub fn start(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Option<usize>>) {
     std::thread::Builder::new()
         .name("mmr".into())
@@ -886,11 +948,9 @@ pub fn start(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sende
 }
 
 fn run(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Option<usize>>) -> anyhow::Result<()> {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let http = reqwest::Client::builder().user_agent("bglnx-tracker-mmr").build()?;
     let regions = regions_from_env();
+    let lb_rx = start_leaderboard_downloads(regions);
     let mut lb = Leaderboard::default();
-    let mut last_fetch_try: Option<Instant> = None;
 
     info!("MMR: fork build v{}", env!("CARGO_PKG_VERSION"));
     match tesseract_bin() {
@@ -914,38 +974,23 @@ fn run(tx: async_channel::Sender<MmrEvent>, hover_tx: async_channel::Sender<Opti
 
     let mut last_mem_key = (u64::MAX, usize::MAX);
     let mut lb_duo = Leaderboard::default();
-    let mut last_duo_fetch_try: Option<Instant> = None;
     loop {
-        // Refresh the leaderboard when stale (retry failures every 2 min).
-        if lb.is_stale() && last_fetch_try.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
-            last_fetch_try = Some(Instant::now());
-            match rt.block_on(Leaderboard::fetch(&http, &regions)) {
-                Ok(new) => {
-                    info!("MMR: leaderboard loaded, {} players at 8000+", new.len());
-                    lb = new;
-                    names.clear();
-                    record_own_rating(&lb);
-                }
-                Err(e) => warn!("MMR: leaderboard download failed: {:#}", e),
+        // New leaderboards from the download thread (it never holds this
+        // loop up: the overlays depend on it finding the game window).
+        while let Ok((board, new)) = lb_rx.try_recv() {
+            if board == crate::services::leaderboard::DUOS {
+                info!("MMR: Duos leaderboard ready, {} players", new.len());
+                lb_duo = new;
+                last_mem_key = (u64::MAX, usize::MAX);
+            } else {
+                info!("MMR: leaderboard ready, {} players at 8000+", new.len());
+                lb = new;
+                names.clear();
+                record_own_rating(&lb);
+                last_mem_key = (u64::MAX, usize::MAX);
             }
         }
-
-        // Duos has its own leaderboard: load it once a Duos game shows up.
         let duos = crate::services::minion_pool::live().duos;
-        if duos
-            && lb_duo.is_stale()
-            && last_duo_fetch_try.is_none_or(|t| t.elapsed() > Duration::from_secs(120))
-        {
-            last_duo_fetch_try = Some(Instant::now());
-            match rt.block_on(Leaderboard::fetch_board(&http, &regions, crate::services::leaderboard::DUOS)) {
-                Ok(new) => {
-                    info!("MMR: Duos leaderboard loaded, {} players", new.len());
-                    lb_duo = new;
-                    last_mem_key = (u64::MAX, usize::MAX);
-                }
-                Err(e) => warn!("MMR: Duos leaderboard download failed: {:#}", e),
-            }
-        }
 
         // Your name arrives from the log after the leaderboard may have
         // loaded; record your rating as soon as both are known.

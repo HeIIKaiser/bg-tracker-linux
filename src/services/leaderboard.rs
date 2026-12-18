@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 /// Leaderboard API endpoint (public, no auth).
@@ -30,9 +30,13 @@ pub const REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// Safety cap on pages per region (25 rows per page).
 const MAX_PAGES: u32 = 200;
+/// Pages of one region downloaded at the same time.
+const PAGES_AT_ONCE: u32 = 8;
+/// A saved copy older than this isn't used at start.
+const CACHE_MAX_AGE: Duration = Duration::from_secs(2 * 24 * 3600);
 
 /// One player on the leaderboard.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaderboardEntry {
     /// Display name as Blizzard lists it (BattleTag without the #number).
     pub name: String,
@@ -170,6 +174,38 @@ impl Leaderboard {
             .cloned()
     }
 
+    /// The saved copy of `board` from an earlier run, if it's recent enough
+    /// to show ratings while the fresh one downloads. Counts as stale.
+    pub fn load_cached(regions: &[String], board: &str) -> Option<Self> {
+        let raw = std::fs::read(cache_file(board)?).ok()?;
+        let saved: Saved = serde_json::from_slice(&raw).ok()?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        if now.saturating_sub(saved.saved_at) > CACHE_MAX_AGE.as_secs() || saved.entries.is_empty() {
+            return None;
+        }
+        let mut lb = Self::from_entries(regions, saved.entries);
+        lb.fetched_at = None;
+        Some(lb)
+    }
+
+    /// Saves this board for the next start (best effort).
+    pub fn save_cache(&self, board: &str) {
+        let Some(path) = cache_file(board) else { return };
+        let saved_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let saved = Saved { saved_at, entries: self.entries.clone() };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("tmp");
+        if let Ok(json) = serde_json::to_vec(&saved)
+            && std::fs::write(&tmp, json).is_ok()
+        {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+
     /// Downloads all requested regions. Regions that fail are skipped with
     /// a warning; errors only when nothing could be loaded.
     pub async fn fetch(client: &reqwest::Client, regions: &[String]) -> anyhow::Result<Self> {
@@ -178,14 +214,26 @@ impl Leaderboard {
 
     /// Downloads one leaderboard (`SOLO` or `DUOS`).
     pub async fn fetch_board(client: &reqwest::Client, regions: &[String], board: &str) -> anyhow::Result<Self> {
+        // All regions at once.
+        let tasks: Vec<_> = regions
+            .iter()
+            .map(|region| {
+                let (client, region, board) = (client.clone(), region.clone(), board.to_string());
+                tokio::spawn(async move {
+                    let rows = fetch_region(&client, &region, &board).await;
+                    (region, rows)
+                })
+            })
+            .collect();
         let mut all = Vec::new();
-        for region in regions {
-            match fetch_region(client, region, board).await {
-                Ok(rows) => {
+        for task in tasks {
+            match task.await {
+                Ok((region, Ok(rows))) => {
                     info!("Leaderboard {} {}: {} players", board, region, rows.len());
                     all.extend(rows);
                 }
-                Err(e) => warn!("Leaderboard {} fetch failed: {:#}", region, e),
+                Ok((region, Err(e))) => warn!("Leaderboard {} fetch failed: {:#}", region, e),
+                Err(e) => warn!("Leaderboard download task failed: {e}"),
             }
         }
         if all.is_empty() {
@@ -195,38 +243,66 @@ impl Leaderboard {
     }
 }
 
+/// The saved copy on disk: when it was downloaded, and the players.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    saved_at: u64,
+    entries: Vec<LeaderboardEntry>,
+}
+
+fn cache_file(board: &str) -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(std::path::PathBuf::from(home).join("bglnx-tracker").join("cache").join(format!("leaderboard-{board}.json")))
+}
+
+async fn fetch_page(client: &reqwest::Client, region: &str, board: &str, page: u32) -> anyhow::Result<ApiLeaderboard> {
+    let resp: ApiResponse = client
+        .get(API_URL)
+        .query(&[("region", region), ("leaderboardId", board), ("page", &page.to_string())])
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(resp.leaderboard)
+}
+
+fn entries_of(rows: Vec<ApiRow>, region: &str) -> impl Iterator<Item = LeaderboardEntry> + '_ {
+    rows.into_iter().map(move |r| LeaderboardEntry {
+        name: r.accountid,
+        rating: r.rating,
+        rank: r.rank,
+        region: region.to_string(),
+    })
+}
+
+/// One region: the first page says how many there are, the rest come
+/// [`PAGES_AT_ONCE`] at a time.
 async fn fetch_region(client: &reqwest::Client, region: &str, board: &str) -> anyhow::Result<Vec<LeaderboardEntry>> {
-    let mut out = Vec::new();
-    let mut page = 1;
-    let mut total_pages = 1;
-    while page <= total_pages && page <= MAX_PAGES {
-        let resp: ApiResponse = client
-            .get(API_URL)
-            .query(&[
-                ("region", region),
-                ("leaderboardId", board),
-                ("page", &page.to_string()),
-            ])
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        if let Some(p) = resp.leaderboard.pagination {
-            total_pages = p.total_pages;
+    let first = fetch_page(client, region, board, 1).await?;
+    let total_pages = first.pagination.as_ref().map_or(1, |p| p.total_pages).min(MAX_PAGES);
+    let mut out: Vec<LeaderboardEntry> = entries_of(first.rows, region).collect();
+    let mut page = 2;
+    while page <= total_pages {
+        let last = (page + PAGES_AT_ONCE - 1).min(total_pages);
+        let batch: Vec<_> = (page..=last)
+            .map(|p| {
+                let (client, region, board) = (client.clone(), region.to_string(), board.to_string());
+                tokio::spawn(async move { fetch_page(&client, &region, &board, p).await })
+            })
+            .collect();
+        let mut ended = false;
+        for task in batch {
+            let rows = task.await??.rows;
+            ended |= rows.is_empty();
+            out.extend(entries_of(rows, region));
         }
-        if resp.leaderboard.rows.is_empty() {
+        debug!("Leaderboard {} pages {}-{}/{}", region, page, last, total_pages);
+        if ended {
             break;
         }
-        out.extend(resp.leaderboard.rows.into_iter().map(|r| LeaderboardEntry {
-            name: r.accountid,
-            rating: r.rating,
-            rank: r.rank,
-            region: region.to_string(),
-        }));
-        debug!("Leaderboard {} page {}/{}", region, page, total_pages);
-        page += 1;
+        page = last + 1;
     }
     Ok(out)
 }
@@ -394,5 +470,27 @@ mod tests {
         let lb = Leaderboard::fetch(&client, &regions).await.unwrap();
         assert!(lb.len() > 10);
         assert!(lb.entries.iter().all(|e| e.rating >= 8000));
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    /// Downloads the real boards and times it; saves and reloads the copy.
+    #[test]
+    #[ignore]
+    fn debug_live_download() {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let http = reqwest::Client::builder().user_agent("bglnx-tracker-mmr").build().unwrap();
+        let regions: Vec<String> = ALL_REGIONS.iter().map(|r| r.to_string()).collect();
+        let t = Instant::now();
+        let lb = rt.block_on(Leaderboard::fetch(&http, &regions)).unwrap();
+        println!("{} players in {:.1}s", lb.len(), t.elapsed().as_secs_f32());
+        lb.save_cache(SOLO);
+        let t = Instant::now();
+        let back = Leaderboard::load_cached(&regions, SOLO).expect("cached copy");
+        println!("reloaded {} in {:.2}s, stale={}", back.len(), t.elapsed().as_secs_f32(), back.is_stale());
+        assert_eq!(back.len(), lb.len());
     }
 }

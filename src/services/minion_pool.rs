@@ -793,6 +793,9 @@ pub fn observe_state(state: &GameState) {
     if live.in_game {
         for p in state.players() {
             crate::services::tier_history::observe(p.player_number, p.tavern_tier, live.turn);
+            if let Some((_, n)) = live.triples.iter().find(|(pid, _)| *pid == p.player_number) {
+                crate::services::tier_history::observe_triples(p.player_number, *n, p.tavern_tier);
+            }
         }
     }
     let changed = live.in_game != t.live.in_game

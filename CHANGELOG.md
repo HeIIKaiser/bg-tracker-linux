@@ -4,6 +4,19 @@ The tracker updates itself; these are the changes in each version.
 
 ## v0.11.1 (2026-12-18)
 
+- **Triples per tier** (issue #10). The tier timeline on the last-seen board shows
+  how many triples a player made at each tier, under the turn they reached it.
+- **The last-seen board can be moved and resized** (issue #13). In layout mode (⇲)
+  it shows with the last board you looked at (or a sample): drag it, and use the
+  mouse wheel to make it bigger or smaller, like the other panels.
+- **Faster start** (issue #12). The overlays no longer wait for the leaderboard
+  download or the daily card list download:
+  - the leaderboard downloads in the background, several pages at a time, and
+    the copy from the last run (up to 2 days old) is used until it's done;
+  - the regular refresh every 5 minutes no longer pauses the overlays either;
+  - with an older card list on disk the start waits at most 3 seconds for the new
+    one, then goes on and finishes the download in the background. A failed
+    download also falls back to the saved list now.
 - **Last-seen boards are kept again** (issues #8, #11). Since v0.11.0 a fight with no
   odds (your own side empty, Duos, half a board) also lost the opponent's board, so
   hovering them showed nothing. Their board is now kept whenever it can be read,

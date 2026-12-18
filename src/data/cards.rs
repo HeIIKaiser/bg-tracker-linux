@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 /// URL for HearthstoneJSON cards data.
 const CARDS_JSON_URL: &str = "https://api.hearthstonejson.com/v1/latest/enUS/cards.json";
@@ -146,6 +146,45 @@ impl CardDatabase {
 
         // Download and cache
         self.download_and_cache().await
+    }
+
+    /// Like [`Self::load`], but a start doesn't wait long for the daily
+    /// download: with an older saved list on disk it waits up to `wait`,
+    /// then goes on with the saved list and finishes the download in the
+    /// background (used from the next start). Also falls back to the saved
+    /// list when the download fails.
+    pub async fn load_quickly(&mut self, wait: std::time::Duration) -> Result<(), CardDatabaseError> {
+        if self.load_from_cache()? {
+            return Ok(());
+        }
+        let has_saved = self.data_dir.join("cards.json").exists();
+        if !has_saved {
+            return self.download_and_cache().await;
+        }
+        match tokio::time::timeout(wait, self.download_and_cache()).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => {
+                warn!("Card list download failed ({e}); using the saved one");
+                self.read_cache_any_age()
+            }
+            Err(_) => {
+                info!("Card list download still running; starting with the saved one");
+                let dir = self.data_dir.clone();
+                tokio::spawn(async move {
+                    let mut fresh = CardDatabase::with_data_dir(dir);
+                    if let Err(e) = fresh.download_and_cache().await {
+                        warn!("Background card list download failed: {e}");
+                    }
+                });
+                self.read_cache_any_age()
+            }
+        }
+    }
+
+    fn read_cache_any_age(&mut self) -> Result<(), CardDatabaseError> {
+        let content = std::fs::read_to_string(self.data_dir.join("cards.json"))
+            .map_err(|e| CardDatabaseError::IoError(e.to_string()))?;
+        self.parse_cards_json(&content)
     }
 
     /// Load card database synchronously from cache only.
@@ -384,6 +423,22 @@ impl std::error::Error for CardDatabaseError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An old saved list is used right away when the download takes longer
+    /// than the start may wait (issue #12).
+    #[test]
+    fn old_saved_list_is_used_without_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cards.json");
+        std::fs::write(&path, r#"[{"id":"TB_BaconShop_HERO_01","dbfId":56550,"name":"Millhouse","type":"HERO"}]"#).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 24 * 3600);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut db = CardDatabase::with_data_dir(dir.path().to_path_buf());
+        rt.block_on(db.load_quickly(std::time::Duration::ZERO)).unwrap();
+        assert_eq!(db.card_id_to_dbf_id("TB_BaconShop_HERO_01"), Some(56550));
+    }
 
     #[test]
     fn test_card_info_is_bg_hero() {
