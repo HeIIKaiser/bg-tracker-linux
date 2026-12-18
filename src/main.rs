@@ -2607,6 +2607,48 @@ mod tests {
         });
     }
 
+    /// Prints Bob's shop row (as the rings see it) at each line number in
+    /// DEBUG_AT (comma-separated) of DEBUG_LOG.
+    #[test]
+    #[ignore]
+    fn debug_shop_row() {
+        use std::io::BufRead;
+        let path = std::env::var("DEBUG_LOG").expect("DEBUG_LOG");
+        let mut at: Vec<usize> = std::env::var("DEBUG_AT").expect("DEBUG_AT").split(',').filter_map(|v| v.parse().ok()).collect();
+        at.sort();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut db = CardDatabase::new();
+        rt.block_on(db.load_quickly(Duration::from_secs(30))).unwrap();
+        battlegrounds_tracker::services::minion_pool::init(&db);
+        let mut controller = GameController::new(false);
+        let mut parser = LogParser::new();
+        let mut next = 0;
+        for (i, line) in std::io::BufReader::new(std::fs::File::open(path).unwrap()).lines().map_while(Result::ok).enumerate() {
+            if let Some(ev) = parser.parse_line(&line) {
+                controller.process_event::<fn(&str) -> Option<String>>(ev, None);
+            }
+            if next < at.len() && i + 1 == at[next] {
+                next += 1;
+                battlegrounds_tracker::services::minion_pool::observe_state_now(controller.state());
+                let live = battlegrounds_tracker::services::minion_pool::live();
+                let row: Vec<String> = live.shop_slots.iter().map(|s| format!("{}:{}{}", s.pos, s.card_id, if s.spell { "(spell)" } else { "" })).collect();
+                println!("line {} phase {:?} bg={} in_game={}: {}", i + 1, controller.state().phase(), controller.state().is_battlegrounds(), live.in_game, row.join("  "));
+                let st = controller.state();
+                let bob: Vec<_> = st.entities().iter().filter(|e| e.card_id().is_some_and(|c| c.starts_with("TB_BaconShopBob"))).map(|e| (e.id(), e.controller())).collect();
+                let c9: Vec<_> = st.entities().iter().filter(|e| e.controller() == Some(9) && e.zone() == Some(1)).map(|e| (e.id(), e.card_id().map(str::to_string), e.get_tag(GameTag::CardId), e.get_tag(GameTag::ZonePosition))).collect();
+                println!("  bob {bob:?} local {:?}\n  ctrl9 play {c9:?}", st.local_player().map(|p| p.entity_id));
+                if let Some(e) = st.entities().get(42) {
+                    println!("  e42 card {:?} ctrl {:?} zone {:?}", e.card_id(), e.controller(), e.zone());
+                }
+                let me = st.local_player().and_then(|p| st.entities().get(p.entity_id)).and_then(|e| e.get_tag(GameTag::PlayerId));
+                println!("  my_pid {me:?}");
+                if next == at.len() {
+                    break;
+                }
+            }
+        }
+    }
+
     /// Runs DEBUG_LOG through the real log loop the way the app sees it:
     /// lines before DEBUG_LIVE_FROM (1-based line number, default: start)
     /// are the startup catch-up of the last game in them, the rest arrive
@@ -2639,6 +2681,12 @@ mod tests {
         let boards = Arc::new(battlegrounds_tracker::services::opponent_board::OpponentBoards::new(None));
         let (ui_tx, ui_rx) = async_channel::unbounded();
         let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut db = CardDatabase::new();
+        if std::env::var("DEBUG_CARDS").is_ok() {
+            rt.block_on(db.load_quickly(Duration::from_secs(30))).unwrap();
+            battlegrounds_tracker::services::minion_pool::init(&db);
+        }
+        let db = Arc::new(db);
         rt.block_on(async {
             let (line_tx, line_rx) = tokio::sync::mpsc::channel(1000);
             let feeder = tokio::spawn(async move {
@@ -2649,6 +2697,8 @@ mod tests {
                 for l in &lines[live_from..] {
                     line_tx.send(l.clone()).await.unwrap();
                 }
+                // Let the log go quiet so the minion list catches up.
+                tokio::time::sleep(Duration::from_millis(1200)).await;
             });
             let drain = tokio::spawn(async move { while ui_rx.recv().await.is_ok() {} });
             run_log_loop(
@@ -2658,7 +2708,7 @@ mod tests {
                 Arc::clone(&boards),
                 GameController::new(true),
                 LogParser::new(),
-                Arc::new(CardDatabase::new()),
+                Arc::clone(&db),
                 Arc::new(HSReplayClient::new()),
             )
             .await
@@ -2666,6 +2716,9 @@ mod tests {
             feeder.await.unwrap();
             drain.abort();
         });
+        for slot in battlegrounds_tracker::services::minion_pool::live().shop_slots {
+            println!("shop slot {} {} spell={}", slot.pos, slot.card_id, slot.spell);
+        }
         for n in 1..=8 {
             match boards.current_snapshot(n) {
                 Some(s) => println!("player {n}: turn {} {} minions (game {})", s.turn, s.minions.len(), s.game_id),

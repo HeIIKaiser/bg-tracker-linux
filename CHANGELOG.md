@@ -2,6 +2,20 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.11.5 (2026-12-18)
+
+Shop rings (the pinning preview) — thanks to trueneu for the Varden log:
+
+- **Tavern spells count in the shop row.** The log calls them `BATTLEGROUND_SPELL`,
+  which the tracker didn't know, so the spell Bob offers was left out and every ring
+  sat half a card off. If you moved the rings to make up for that, use **Settings →
+  Reset rings** once after updating.
+- **Rings on the first turn.** The animations' copy of the log starts each game a
+  second time a moment later; that wiped what the tracker knew about Bob, so there
+  were no rings until the second shop. The game now starts once.
+- Varden Dawngrasp's frozen copy is a minion like any other in Bob's row, so with
+  the two fixes above its ring (and the ones next to it) land where they should.
+
 ## v0.11.4 (2026-12-18)
 
 - **Fixed: triples showed under tier 1 for everyone.** The log keeps an opponent at

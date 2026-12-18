@@ -716,12 +716,14 @@ pub fn observe_state(state: &GameState) {
         let in_shop = phase != BgPhase::Combat && phase != BgPhase::GameOver && e.zone() == Some(1) && theirs;
         // Every minion and spell Bob offers, known to the pool or not, so
         // positions on screen add up.
-        if in_shop && matches!(e.get_tag(GameTag::CardId), Some(4) | Some(5)) {
+        // Tavern spells are BATTLEGROUND_SPELL (42) in the log; plain SPELL
+        // (5) too, just in case.
+        if in_shop && matches!(e.get_tag(GameTag::CardId), Some(4) | Some(5) | Some(42)) {
             shop_slots.push(ShopSlot {
                 pos: e.get_tag(GameTag::ZonePosition).unwrap_or(99),
                 card_id: id.to_string(),
                 dbf_id: pool.by_card_id(id).or_else(|| pool.other_by_card_id(id)).map(|c| c.dbf_id),
-                spell: e.get_tag(GameTag::CardId) == Some(5),
+                spell: matches!(e.get_tag(GameTag::CardId), Some(5) | Some(42)),
             });
         }
         // Pool minions anywhere prove their tribe. Bob only offers pool

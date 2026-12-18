@@ -6,6 +6,14 @@ comp guides, lingering-buff counters, session MMR tracking and combat odds.
 
 ![Minion list with the card on hover](docs/images/minion-list.png)
 
+## What's new in v0.11.5
+
+Shop rings fixes: the tavern spell now counts in Bob's row (rings were half a card
+off; use Settings → Reset rings once if you moved them to compensate), rings work on
+the first turn, and Varden Dawngrasp's copied minion is placed correctly.
+
+![Shop rings](docs/images/halos.png)
+
 ## What's new in v0.11.4
 
 Fix: triples per tier no longer all land on tier 1.

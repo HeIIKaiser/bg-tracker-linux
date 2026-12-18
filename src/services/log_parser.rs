@@ -519,8 +519,14 @@ impl LogParser {
             return Some(LogEvent::Block(BlockEvent::End));
         }
 
-        // CREATE_GAME
+        // CREATE_GAME: from the game's own stream only. The animations'
+        // copy arrives a moment later, after the new game's entities were
+        // created, and starting the game over there wiped them (Bob, your
+        // player id): no shop rings on the first turn, among other things.
         if CREATE_GAME_RE.is_match(content) {
+            if power_task_list {
+                return None;
+            }
             return Some(LogEvent::Lifecycle(LifecycleEvent::CreateGame {
                 game_entity_id: 1,
             }));
@@ -583,6 +589,7 @@ impl LogParser {
             "ENCHANTMENT" => 6,
             "WEAPON" => 7,
             "HERO_POWER" => 10,
+            "BATTLEGROUND_SPELL" => 42,
             "BATTLEGROUND_TRINKET" => 44,
             // Zone values
             "PLAY" => 1,
@@ -750,13 +757,22 @@ mod tests {
     #[test]
     fn test_parse_create_game() {
         let mut parser = LogParser::new();
-        let line = "D 12:34:56.7890123 PowerTaskList.DebugPrintPower() - CREATE_GAME";
+        let line = "D 12:34:56.7890123 GameState.DebugPrintPower() - CREATE_GAME";
 
         let event = parser.parse_line(line);
         assert!(matches!(
             event,
             Some(LogEvent::Lifecycle(LifecycleEvent::CreateGame { .. }))
         ));
+        // The animations' copy doesn't start the game a second time.
+        let line = "D 12:34:56.7990123 PowerTaskList.DebugPrintPower() - CREATE_GAME";
+        assert!(parser.parse_line(line).is_none());
+    }
+
+    /// Tavern spells are their own card type in the log.
+    #[test]
+    fn test_tavern_spell_card_type() {
+        assert_eq!(LogParser::parse_value("BATTLEGROUND_SPELL"), 42);
     }
 
     #[test]
