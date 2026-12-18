@@ -10,9 +10,11 @@ comp guides, lingering-buff counters, session MMR tracking and combat odds.
 
 Shop rings fixes: the tavern spell now counts in Bob's row (rings were half a card
 off; use Settings → Reset rings once if you moved them to compensate), rings work on
-the first turn, and Varden Dawngrasp's copied minion is placed correctly.
+the first turn, and Varden Dawngrasp's copied minion is placed correctly. A **Clear
+pins** button in the minion list unpins everything at once. In layout mode the "your
+warband last game" window shows up too, so it can be moved and resized.
 
-![Shop rings](docs/images/halos.png)
+![Clear pins in the minion list](docs/images/clear-pins.png)
 
 ## What's new in v0.11.4
 

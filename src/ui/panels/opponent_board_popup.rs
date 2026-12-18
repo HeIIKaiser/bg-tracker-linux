@@ -326,7 +326,7 @@ impl ArtTile {
 }
 
 /// A made-up board for layout mode: seven minions from the current pool.
-fn sample_snapshot() -> Option<BoardSnapshot> {
+pub fn sample_snapshot() -> Option<BoardSnapshot> {
     let pool = crate::services::minion_pool::pool()?;
     // One minion from each tier, 1 to 7.
     let minions: Vec<MinionSnapshot> = (1..=7)
@@ -1034,6 +1034,12 @@ impl OpponentBoardPopup {
         let editing = crate::ui::layer::edit_mode()
             && crate::ui::user_layout::on(crate::ui::user_layout::opt::BOARD_POPUP, true);
         if editing == self.layout_sample.get() {
+            // Something hid it while layout mode is still on: bring it back.
+            if editing && !self.window.is_visible() {
+                info!("Layout mode: showing the last-seen board again");
+                self.layout_sample.set(false);
+                self.sync_layout_sample();
+            }
             return;
         }
         if !editing {
@@ -1050,6 +1056,14 @@ impl OpponentBoardPopup {
             None => self.show("Last-seen board", None, None, None, 0, 0),
         }
         self.layout_sample.set(true);
+        info!(
+            "Layout mode: last-seen board up (visible {}, game geometry {:?}, size {}x{}, zoom {:.2})",
+            self.window.is_visible(),
+            self.game_geometry.get(),
+            self.window.width(),
+            self.window.height(),
+            crate::ui::zoom::bin_of(&self.window).map_or(1.0, |b| b.zoom())
+        );
     }
 
     /// Set the game window geometry for top-center positioning.

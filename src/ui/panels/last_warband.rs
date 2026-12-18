@@ -118,9 +118,24 @@ impl LastWarband {
                 };
                 (format!("t{kind:?}"), g, stats, format!("Your warband last game|{note}"))
             })
+        } else if on && crate::ui::layer::edit_mode() {
+            // Layout mode: put it up so it can be moved and resized.
+            game_history::last().map(|g| (String::from("layout"), g, None, String::from("Your warband last game|Layout mode: drag to move, mouse wheel to resize")))
         } else {
             None
         };
+        // Layout mode before any game was recorded: a sample board.
+        if what.is_none() && hovered.is_none() && on && crate::ui::layer::edit_mode() {
+            let key = Some(String::from("layout-sample"));
+            if SHOWN.with(|s| *s.borrow() == key) {
+                return;
+            }
+            if let Some(sample) = crate::ui::panels::opponent_board_popup::sample_snapshot() {
+                SHOWN.with(|s| *s.borrow_mut() = key);
+                self.popup.show_warband("Your warband last game", "Layout mode: drag to move, mouse wheel to resize", &sample);
+            }
+            return;
+        }
         // The title and minion names fill in once the card names load.
         let key = what.as_ref().map(|(k, g, _, t)| format!("{k}{}{t}", g.ended));
         let same = SHOWN.with(|s| *s.borrow() == key);

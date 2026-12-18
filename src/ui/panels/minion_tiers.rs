@@ -357,7 +357,12 @@ impl MinionTiersPanel {
     /// Rebuilds the button bar if something on it changed.
     fn build_header(self: &Rc<Self>, live: &Live) -> bool {
         let max_tier = live.max_tier.max(6);
-        let key = format!("{:?}|{:?}|{}|{}", self.view.get(), live.tribes, live.tier, max_tier);
+        let pins = if crate::ui::user_layout::on(crate::ui::user_layout::opt::HALOS, false) {
+            crate::ui::user_layout::pinned_cards().len() + crate::ui::user_layout::pinned_tribes().len()
+        } else {
+            0
+        };
+        let key = format!("{:?}|{:?}|{}|{}|{pins}", self.view.get(), live.tribes, live.tier, max_tier);
         if *self.header_key.borrow() == key {
             return false;
         }
@@ -403,6 +408,26 @@ impl MinionTiersPanel {
             q.add_css_class("bgt-mt-unknown");
             q.set_tooltip_text(Some("Tribes not seen in the tavern yet"));
             row.append(&q);
+        }
+        // Unpin everything (cards and tribes) in one click.
+        if pins > 0 {
+            let spacer = Label::new(None);
+            spacer.set_hexpand(true);
+            row.append(&spacer);
+            let b = Label::new(Some(&format!("Clear pins ({pins})")));
+            b.add_css_class("bgt-mt-btn");
+            b.add_css_class("bgt-mt-clear-pins");
+            b.set_tooltip_text(Some("Unpin every minion and tribe"));
+            let click = GestureClick::new();
+            let weak = Rc::downgrade(self);
+            click.connect_released(move |_, _, _, _| {
+                crate::ui::user_layout::clear_pins();
+                if let Some(p) = weak.upgrade() {
+                    p.open(p.view.get());
+                }
+            });
+            b.add_controller(click);
+            row.append(&b);
         }
         self.header.append(&row);
 
@@ -694,6 +719,7 @@ impl MinionTiersPanel {
             let click = GestureClick::new();
             click.set_button(3);
             let hh = h.clone();
+            let weak_pins = Rc::downgrade(self);
             click.connect_released(move |_, _, _, _| {
                 use crate::ui::user_layout as ul;
                 if !ul::on(ul::opt::HALOS, false) {
@@ -704,6 +730,9 @@ impl MinionTiersPanel {
                     hh.add_css_class("pinned");
                 } else {
                     hh.remove_css_class("pinned");
+                }
+                if let Some(p) = weak_pins.upgrade() {
+                    p.build_header(&minion_pool::live());
                 }
             });
             h.add_controller(click);
@@ -732,6 +761,7 @@ impl MinionTiersPanel {
             click.set_button(3);
             let dbf = c.dbf_id;
             let r = row.clone();
+            let weak_pins = Rc::downgrade(self);
             click.connect_released(move |_, _, _, _| {
                 use crate::ui::user_layout as ul;
                 if !ul::on(ul::opt::HALOS, false) {
@@ -742,6 +772,9 @@ impl MinionTiersPanel {
                     r.add_css_class("pinned");
                 } else {
                     r.remove_css_class("pinned");
+                }
+                if let Some(p) = weak_pins.upgrade() {
+                    p.build_header(&minion_pool::live());
                 }
             });
             row.add_controller(click);
@@ -964,6 +997,7 @@ window.bgt-mt-card-window { background-color: rgb(20, 16, 28); }
 .bgt-mt-tier.current { color: #ffd978; border-bottom: 2px solid #ffd978; }
 .bgt-mt-kw { padding: 1px 3px; font-size: 8pt; }
 .bgt-mt-unknown { font-size: 9pt; color: #6f6680; padding: 1px 4px; }
+.bgt-mt-clear-pins { color: #ffd978; }
 .bgt-mt-scroll { border-top: 1px solid #4a3d5e; background-color: rgb(28, 23, 38); }
 .bgt-mt-scroll scrollbar { background-color: rgb(20, 16, 28); border: none; }
 .bgt-mt-scroll scrollbar slider { background-color: #6b5a86; min-width: 5px; border-radius: 0; border: none; }

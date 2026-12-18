@@ -15,6 +15,16 @@ Shop rings (the pinning preview) — thanks to trueneu for the Varden log:
   were no rings until the second shop. The game now starts once.
 - Varden Dawngrasp's frozen copy is a minion like any other in Bob's row, so with
   the two fixes above its ring (and the ones next to it) land where they should.
+- **Clear pins** button in the minion list (next to the tribes, shown while
+  something is pinned): unpins every minion and tribe in one click.
+
+Layout mode (⇲):
+
+- The "your warband last game" window now shows up in layout mode too (your last
+  game, or a sample before your first), so it can be moved and resized any time.
+- The last-seen board comes back if something hid it while layout mode is on
+  (issue #13), and the tracker log notes where it was put, to help track down
+  setups where it doesn't appear.
 
 ## v0.11.4 (2026-12-18)
 

@@ -46,6 +46,13 @@ fn main() -> glib::ExitCode {
             let guides = serde_json::from_str(&text).unwrap();
             vm.write().unwrap().set_guides(guides);
         }
+        if std::env::var("DEMO_PINS").is_ok() {
+            use battlegrounds_tracker::ui::user_layout as ul;
+            ul::set_on(ul::opt::HALOS, true);
+            let ids: Vec<i32> = pool.cards.iter().filter(|c| c.tier == 3 && !c.is_spell).take(2).map(|c| c.dbf_id).collect();
+            ul::set_pinned_cards(&ids);
+            ul::toggle_pin_tribe("Beast");
+        }
         let panel = battlegrounds_tracker::ui::panels::minion_tiers::MinionTiersPanel::new(vm);
         let view = std::env::var("DEMO_VIEW").unwrap_or_default();
         let p = panel.clone();
