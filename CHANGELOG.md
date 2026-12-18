@@ -2,6 +2,16 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.11.2 (2026-12-18)
+
+- **Fixed: no menu, no odds and empty last-seen boards for a whole session** (issue
+  #11, and the cause behind #8). If the tracker started after Hearthstone but before
+  its first game — which is exactly what the restart after an auto-update does —
+  it never finished its start-up and treated the whole session as if it were
+  reading an old game: the game never "started", so the menu (top right) and the
+  odds box stayed hidden, and boards were read too early (empty). Restarting the
+  tracker by hand during a game hid the problem.
+
 ## v0.11.1 (2026-12-18)
 
 - **Triples per tier** (issue #10). The tier timeline on the last-seen board shows

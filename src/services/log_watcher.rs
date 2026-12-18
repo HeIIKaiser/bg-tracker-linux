@@ -712,17 +712,25 @@ Verbose=True
             debug!("Watching directory: {:?}", parent);
         }
 
-        // Perform mid-game catchup: find the latest game and replay events
+        // Perform mid-game catchup: find the latest game and replay events.
+        // Every way out of here says the catch-up is over: without that the
+        // app stays in catch-up mode for good (no game start, no menu, no
+        // odds, half-read boards). It happened whenever the tracker started
+        // after Hearthstone but before its first game, when the session's
+        // Power.log doesn't exist yet (e.g. the restart after an update).
         let mut file_pos = if path.exists() {
             match Self::perform_catchup(path, tx).await {
                 Ok(pos) => pos,
                 Err(e) => {
                     warn!("Catchup failed, starting from end of file: {}", e);
+                    let _ = tx.send(Self::CATCHUP_COMPLETE_MARKER.to_string()).await;
                     let metadata = tokio::fs::metadata(path).await?;
                     metadata.len()
                 }
             }
         } else {
+            info!("No log yet: nothing to catch up on");
+            let _ = tx.send(Self::CATCHUP_COMPLETE_MARKER.to_string()).await;
             0
         };
 
@@ -1156,6 +1164,22 @@ mod tests {
     fn test_find_newest_log_folder_nonexistent_directory() {
         let result = LogWatcher::find_newest_log_folder(Path::new("/nonexistent/path"));
         assert!(result.is_none());
+    }
+
+    /// Started before the session's Power.log exists (Hearthstone open, no
+    /// game yet): the catch-up still ends, then the new log is read live.
+    #[tokio::test]
+    async fn test_missing_log_still_ends_catchup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Power.log");
+        let watcher = LogWatcher::new(&path);
+        let mut rx = watcher.watch().await.unwrap();
+        let first = tokio::time::timeout(tokio::time::Duration::from_secs(2), rx.recv()).await;
+        assert_eq!(first.ok().flatten().as_deref(), Some(LogWatcher::CATCHUP_COMPLETE_MARKER));
+
+        std::fs::write(&path, "D 17:28:06.8 GameState.DebugPrintPower() - CREATE_GAME\n").unwrap();
+        let next = tokio::time::timeout(tokio::time::Duration::from_secs(3), rx.recv()).await;
+        assert!(next.ok().flatten().is_some_and(|l| l.contains("CREATE_GAME")));
     }
 
     #[tokio::test]

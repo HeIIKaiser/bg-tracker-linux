@@ -6,6 +6,14 @@ comp guides, lingering-buff counters, session MMR tracking and combat odds.
 
 ![Minion list with the card on hover](docs/images/minion-list.png)
 
+## What's new in v0.11.2
+
+Fixes a start-up bug: when the tracker started after Hearthstone but before its first
+game (as it does after an auto-update), the menu, the odds box and the last-seen
+boards stayed missing for the whole session (issues #8, #11).
+
+![The odds box and last-seen board, back after an update](docs/images/odds-box.png)
+
 ## What's new in v0.11.1
 
 - **Triples per tier** in the last-seen board's tier timeline (issue #10).
