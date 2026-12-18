@@ -29,6 +29,9 @@ pub fn observe_triples(player: i32, total: i32, tier: i32) {
     if !(1..=8).contains(&player) || total <= 0 {
         return;
     }
+    // Tiers only go up: the highest one seen wins over a stale reading (the
+    // log keeps tier 1 for an opponent until you fight them).
+    let tier = steps(player).last().map_or(tier, |&(t, _)| t.max(tier));
     let Ok(mut t) = TRIPLES.lock() else { return };
     let (seen, by_tier) = t.get_or_insert_with(HashMap::new).entry(player).or_default();
     if total > *seen {
@@ -112,6 +115,13 @@ mod tests {
         observe_triples(2, 0, 3);
         assert_eq!(triples_by_tier(4), vec![(2, 1), (4, 2)]);
         assert!(triples_by_tier(2).is_empty());
+
+        // A stale tier 1 from the log doesn't put a triple on tier 1 when
+        // the player is known to be at tier 4.
+        observe(6, 2, 2);
+        observe(6, 4, 5);
+        observe_triples(6, 1, 1);
+        assert_eq!(triples_by_tier(6), vec![(4, 1)]);
         reset();
         assert!(triples_by_tier(4).is_empty());
     }

@@ -2,6 +2,13 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.11.4 (2026-12-18)
+
+- **Fixed: triples showed under tier 1 for everyone.** The log keeps an opponent at
+  tier 1 until you fight them, and that stale tier was used. Triples now count for
+  the tier the game shows on their portrait (tiers only go up, so the highest one
+  seen wins).
+
 ## v0.11.3 (2026-12-18)
 
 - **The last-seen board pops up for opponents you haven't fought yet**, with their

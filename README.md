@@ -6,6 +6,12 @@ comp guides, lingering-buff counters, session MMR tracking and combat odds.
 
 ![Minion list with the card on hover](docs/images/minion-list.png)
 
+## What's new in v0.11.4
+
+Fix: triples per tier no longer all land on tier 1.
+
+![Triples per tier in the timeline](docs/images/board-triples.png)
+
 ## What's new in v0.11.3
 
 Hovering an opponent you haven't fought yet shows the last-seen board popup too: their

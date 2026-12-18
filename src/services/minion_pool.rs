@@ -795,15 +795,18 @@ pub fn observe_state(state: &GameState) {
             crate::services::tier_history::observe(p.player_number, p.tavern_tier, live.turn);
         }
         // Triples: the log has everyone's count, even opponents not fought
-        // yet; their tier comes from the game's portraits then.
+        // yet.
         let tiles = crate::services::hs_memory::view().tiles;
         for &(pid, n) in &live.triples {
-            let tier = state
-                .players()
+            // The game's portrait tier first: the log's is stale for anyone
+            // you haven't fought lately.
+            let tier = tiles
                 .iter()
-                .find(|p| p.player_number == pid && p.tavern_tier > 0)
-                .map(|p| p.tavern_tier)
-                .or_else(|| tiles.iter().find(|t| t.player_id == pid).and_then(|t| t.tier));
+                .find(|t| t.player_id == pid)
+                .and_then(|t| t.tier)
+                .or_else(|| {
+                    state.players().iter().find(|p| p.player_number == pid && p.tavern_tier > 0).map(|p| p.tavern_tier)
+                });
             if let Some(tier) = tier {
                 crate::services::tier_history::observe_triples(pid, n, tier);
             }
