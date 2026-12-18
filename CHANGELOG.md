@@ -2,8 +2,23 @@
 
 The tracker updates itself; these are the changes in each version.
 
-## v0.11.1 (2026-12-17)
+## v0.11.1 (2026-12-18)
 
+- **Last-seen boards are kept again** (issues #8, #11). Since v0.11.0 a fight with no
+  odds (your own side empty, Duos, half a board) also lost the opponent's board, so
+  hovering them showed nothing. Their board is now kept whenever it can be read,
+  odds or not.
+- **One fight per turn, also late in a game.** Later in a game the game decides a
+  fight before the previous one has finished playing on screen, and the tracker
+  counted the replay as a second fight: turn numbers doubled, the odds box was asked
+  for a fight that was already over and could vanish mid-fight. Phases now follow
+  the game itself; the animations only decide when the odds box flips back.
+- **A game ends once.** The final fight still playing on screen no longer restarts
+  "combat" after the result, which ended the game a second time.
+- **Losing the final shows 2nd**, not 1st (the leaderboard updates after the result).
+- **Starting the tracker between games** (including the restart after an update) no
+  longer treats the last finished game as still running.
+- In Duos the odds box says odds aren't available yet instead of disappearing.
 - **The odds history file no longer grows forever.** `~/bglnx-tracker/odds-history.jsonl`
   keeps the last 1000 fights (about 100 KB), trimmed at the start of each game, with
   the percentages rounded to one decimal.

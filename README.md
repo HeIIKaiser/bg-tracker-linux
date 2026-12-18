@@ -6,6 +6,15 @@ comp guides, lingering-buff counters, session MMR tracking and combat odds.
 
 ![Minion list with the card on hover](docs/images/minion-list.png)
 
+## What's new in v0.11.1
+
+Fixes. **Last-seen boards are kept again** for every opponent you've fought, odds or
+not (issues #8, #11), and late in a game a fight still playing on screen no longer
+counts as a second fight (turn numbers doubled, the odds box could vanish). Details
+in the [patch notes](CHANGELOG.md).
+
+![Last-seen board](docs/images/last-board.png)
+
 ## What's new in v0.11.0
 
 **Combat odds overhaul.** The latest Firestone simulator with this season's cards, a

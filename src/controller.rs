@@ -672,7 +672,20 @@ impl GameController {
             changes.push(StateChange::WatchedCombatEnded);
         }
 
-        if value == 2 && self.state.phase() != BgPhase::Combat {
+        // The phase follows the game's own stream. The animations' copy
+        // falls behind late in a game (fight N+1 computed while fight N
+        // still plays), and its flips used to start a second "combat" per
+        // turn: turn numbers doubled and the odds and board memory were
+        // asked for a fight that was already over.
+        if power_task_list {
+            return changes;
+        }
+
+        // Once the game is over nothing starts a fight again: the
+        // animations' copy of the log (PowerTaskList) plays the last fights
+        // up to a minute after the result, and its flips used to restart
+        // "combat" and end the game a second time.
+        if value == 2 && self.state.phase() != BgPhase::Combat && self.state.phase() != BgPhase::GameOver {
             // Entering combat phase
             self.state.set_phase(BgPhase::Combat);
             info!("Phase: Combat (Turn {})", self.state.bg_turn());
@@ -721,7 +734,7 @@ impl GameController {
                 self.state.bg_turn()
             );
             changes.push(StateChange::RecruitStarted);
-        } else if value == 1 && self.state.phase() == BgPhase::GameOver {
+        } else if value == 1 && self.state.phase() == BgPhase::GameOver && !power_task_list {
             // Recovery from false positive game end detection
             warn!("Recovering from GameOver state - game is still active!");
             self.state.set_phase(BgPhase::Recruit);
@@ -1016,9 +1029,12 @@ impl GameController {
             return vec![];
         }
 
-        // Skip during catchup mode
+        // Catch-up (the tracker started after this game): no game-end
+        // event, but the game is over — a finished game must not look like
+        // one still running once the catch-up is done.
         if self.is_catchup {
-            debug!("Skipping PlayState game end during catchup");
+            debug!("PlayState game end during catchup: game over, no event");
+            self.state.set_phase(BgPhase::GameOver);
             return vec![];
         }
 
@@ -1031,7 +1047,9 @@ impl GameController {
         // Get the local player's placement
         let placement = self.state.local_player().map(|p| {
             if p.leaderboard_place > 0 {
-                p.leaderboard_place
+                // The leaderboard catches up after the result: a loss with
+                // you still on top is the final, so 2nd.
+                if value == 5 { p.leaderboard_place.max(2) } else { p.leaderboard_place }
             } else if value == 4 {
                 1 // WON = 1st place
             } else {
@@ -1524,6 +1542,61 @@ mod tests {
         // Late duplicate: no second close.
         let changes = controller.process_event::<fn(&str) -> Option<String>>(bvs(1, true), None);
         assert!(changes.is_empty());
+    }
+
+    /// Late in a game the game's stream runs a whole fight ahead of the
+    /// animations (GS 2, GS 1, then PTL 2, PTL 1): still one fight, one turn.
+    #[test]
+    fn test_lagging_animation_stream_is_one_fight() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::Recruit);
+        controller.state_mut().set_bg_turn(9);
+        controller.state_mut().set_next_opponent_id(5);
+        let bvs = |value, ptl| {
+            LogEvent::Entity(EntityEvent::BoardVisualStateTag { value, power_task_list: ptl })
+        };
+        let mut starts = 0;
+        let mut watched_ends = 0;
+        for (value, ptl) in [(2, false), (1, false), (2, true), (1, true)] {
+            for c in controller.process_event::<fn(&str) -> Option<String>>(bvs(value, ptl), None) {
+                match c {
+                    StateChange::CombatStarted { .. } => starts += 1,
+                    StateChange::WatchedCombatEnded => watched_ends += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(starts, 1);
+        assert_eq!(watched_ends, 1, "the odds panel still closes when the fight has played out");
+        assert_eq!(controller.state().bg_turn(), 10);
+        assert_eq!(controller.state().phase(), BgPhase::Recruit);
+    }
+
+    /// After the result the animations' copy of the log still plays the last
+    /// fight: its flips must not start combat again (that ended the game a
+    /// second time). The game's own stream can still undo a false end.
+    #[test]
+    fn test_animation_flips_after_game_over_start_nothing() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::GameOver);
+        controller.state_mut().set_next_opponent_id(5);
+        let bvs = |value, ptl| {
+            LogEvent::Entity(EntityEvent::BoardVisualStateTag {
+                value,
+                power_task_list: ptl,
+            })
+        };
+        for (value, ptl) in [(2, true), (1, true), (2, true)] {
+            let changes = controller.process_event::<fn(&str) -> Option<String>>(bvs(value, ptl), None);
+            assert!(
+                !changes.iter().any(|c| matches!(c, StateChange::CombatStarted { .. } | StateChange::GameStarted)),
+                "got {changes:?}"
+            );
+            assert_eq!(controller.state().phase(), BgPhase::GameOver);
+        }
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(bvs(1, false), None);
+        assert!(changes.iter().any(|c| matches!(c, StateChange::GameStarted)));
+        assert_eq!(controller.state().phase(), BgPhase::Recruit);
     }
 
     /// During catch-up each CombatStarted is still emitted (main.rs captures
@@ -2195,8 +2268,33 @@ mod tests {
             None,
         );
 
-        // State updated but no event emitted
+        // State updated but no event emitted: the game is over, so a
+        // tracker started after it doesn't treat it as still running.
         assert!(changes.is_empty());
+        assert_eq!(controller.state().phase(), BgPhase::GameOver);
+    }
+
+    /// Losing the final: the leaderboard still has you on top when the
+    /// result arrives, but a loss is 2nd at best.
+    #[test]
+    fn test_playstate_lost_on_top_is_second() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::Combat);
+        controller.state_mut().set_bg_turn(14);
+        controller.state_mut().add_player(BgPlayer {
+            entity_id: 2,
+            player_number: 1,
+            is_local: true,
+            name: "LocalPlayer".to_string(),
+            leaderboard_place: 1,
+            ..Default::default()
+        });
+        controller.state_mut().set_local_player_id(2);
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::TagChange { entity_id: 2, tag: GameTag::PlayState, value: 5 }),
+            None,
+        );
+        assert!(changes.iter().any(|c| matches!(c, StateChange::GameEnded { placement: Some(2), .. })));
     }
 
     #[test]

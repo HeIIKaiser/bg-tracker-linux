@@ -80,7 +80,7 @@ async fn run_simulation_task(
     // The simulator input doesn't carry teammates' boards yet.
     if battlegrounds_tracker::services::minion_pool::live().duos {
         let _ = ui_tx.send_blocking(UiCommand::Odds(OddsCommand::SetupFailed {
-            message: "Combat odds aren't available in Duos yet".to_string(),
+            message: DUOS_NO_ODDS.to_string(),
         }));
         return;
     }
@@ -477,7 +477,11 @@ fn service_pending_combat_sim(
     let Some(p) = wiring.pending.take() else {
         return;
     };
-    match attempt_pending_combat_sim(&p, state) {
+    let attempt = attempt_pending_combat_sim(&p, state);
+    if !matches!(attempt, CombatSimAttempt::Dispatch(..)) {
+        remember_opponent_board(wiring, state, &p);
+    }
+    match attempt {
         CombatSimAttempt::Dispatch(battle_input, opponent_name) => {
             info!(
                 "Dispatching combat simulation vs {} (turn {}, retry {})",
@@ -501,15 +505,8 @@ fn service_pending_combat_sim(
             wiring.fight_input = Some((battle_input.clone(), opponent_name.clone(), 0));
             // Same reuse point as the combat-start path: whatever the
             // simulator finally dispatched also feeds the opponent memory.
-            if let Some(game_id) = wiring.game_id.as_deref() {
-                record_opponent_board(
-                    &wiring.boards,
-                    &battle_input,
-                    game_id,
-                    p.opponent_id,
-                    p.turn,
-                );
-            }
+            let game_id = wiring.game_id.as_deref().unwrap_or("unknown");
+            record_opponent_board(&wiring.boards, &battle_input, game_id, p.opponent_id, p.turn);
         }
         CombatSimAttempt::RetryIn(delay) => {
             wiring.pending = Some(PendingCombatSim {
@@ -519,11 +516,40 @@ fn service_pending_combat_sim(
             });
         }
         CombatSimAttempt::GiveUp => {
-            let _ = ui_tx.send_blocking(UiCommand::Odds(OddsCommand::TransientFailed {
-                opponent_name: String::new(),
-            }));
+            // Duos boards (a teammate fighting first) never make a full
+            // input yet: say why there are no odds instead of hiding them.
+            let msg = if battlegrounds_tracker::services::minion_pool::live().duos {
+                OddsCommand::SetupFailed { message: DUOS_NO_ODDS.to_string() }
+            } else {
+                OddsCommand::TransientFailed { opponent_name: String::new() }
+            };
+            let _ = ui_tx.send_blocking(UiCommand::Odds(msg));
         }
     }
+}
+
+const DUOS_NO_ODDS: &str = "Combat odds aren't available in Duos yet";
+
+/// Keep the opponent's board for the "last seen" popup even when this fight
+/// gets no odds (your own side empty, Duos, half a board on your side): the
+/// popup only needs their side. Taken on the first attempt (the fight is
+/// set up then); a later attempt only fills in when the first had nothing,
+/// since by then the fight may already be logged (survivors only).
+fn remember_opponent_board(wiring: &CombatSimWiring, state: &GameState, p: &PendingCombatSim) {
+    if p.failed_retries > 0
+        && wiring.boards.current_snapshot(p.opponent_id).is_some_and(|s| s.turn == p.turn)
+    {
+        return;
+    }
+    let Ok(input) = build_battle_input(state, Some(p.opponent_id)) else {
+        return;
+    };
+    // More than 7 can't be one board (two mixed up): keep the last good one.
+    if input["opponentBoard"]["board"].as_array().is_none_or(|b| b.len() > 7) {
+        return;
+    }
+    let game_id = wiring.game_id.as_deref().unwrap_or("unknown");
+    record_opponent_board(&wiring.boards, &input, game_id, p.opponent_id, p.turn);
 }
 
 fn main() -> glib::ExitCode {
@@ -1310,11 +1336,11 @@ async fn run_log_watcher(
 
     // Create components
     let watcher = LogWatcher::new(&log_path);
-    let mut parser = LogParser::new();
+    let parser = LogParser::new();
 
     // Use GameController instead of raw GameState
     // Start in catchup mode - switched to real-time when CATCHUP_COMPLETE_MARKER received
-    let mut controller = GameController::new(true);
+    let controller = GameController::new(true);
 
     // Keep the simulator's card list current (in the background).
     tokio::spawn(battlegrounds_tracker::services::simulator::refresh_sim_cards());
@@ -1340,8 +1366,24 @@ async fn run_log_watcher(
     let hsreplay_client = Arc::new(HSReplayClient::new());
 
     // Start watching
-    let mut rx = watcher.watch().await?;
+    let rx = watcher.watch().await?;
+    run_log_loop(rx, tx, hs_running, opponent_boards, controller, parser, card_db, hsreplay_client).await
+}
 
+/// The log loop proper: every line the watcher hands over (a catch-up of the
+/// running game first, then the live tail). Split from [`run_log_watcher`]
+/// so tests can drive it with a recorded Power.log.
+#[allow(clippy::too_many_arguments)]
+async fn run_log_loop(
+    mut rx: tokio::sync::mpsc::Receiver<String>,
+    tx: async_channel::Sender<UiMessage>,
+    hs_running: Arc<std::sync::atomic::AtomicBool>,
+    opponent_boards: Arc<OpponentBoards>,
+    mut controller: GameController,
+    mut parser: LogParser,
+    card_db: Arc<CardDatabase>,
+    hsreplay_client: Arc<HSReplayClient>,
+) -> Result<()> {
     // Persistent simulator sidecar (lazy-spawned on first combat).
     use std::sync::Arc;
     let simulator: Arc<tokio::sync::Mutex<SimulatorService>> =
@@ -2112,6 +2154,49 @@ mod tests {
         assert!(matches!(outcome, CombatSimAttempt::GiveUp), "got {outcome:?}");
     }
 
+    /// No odds for a fight (here: your own side has nothing that can
+    /// attack) must not cost the opponent's last-seen board (issue #8).
+    #[test]
+    fn opponent_board_is_kept_when_the_fight_gets_no_odds() {
+        let mut state = player_id_arrives(state_before_player_id());
+        if let Some(m) = state.entities_mut().get_mut(30) {
+            m.set_tag(GameTag::Atk, 0);
+            m.set_tag(GameTag::Health, 0);
+        }
+        let (mut wiring, boards) = in_memory_wiring();
+        let (tx, _rx) = async_channel::unbounded();
+
+        wiring.pending = Some(pending_sim());
+        service_pending_combat_sim(&mut wiring, &state, &tx);
+        assert!(wiring.pending.is_some(), "still waiting for odds");
+        let first = boards.current_snapshot(5).expect("board kept on the first attempt");
+        assert_eq!(first.minions.len(), 1);
+        assert_eq!(first.minions[0].attack, 3);
+
+        // Later attempts (the fight may be logged by then) don't replace it.
+        if let Some(m) = state.entities_mut().get_mut(31) {
+            m.set_tag(GameTag::Atk, 9);
+        }
+        wiring.pending = Some(PendingCombatSim { failed_retries: 2, ..pending_sim() });
+        service_pending_combat_sim(&mut wiring, &state, &tx);
+        assert!(wiring.pending.is_none(), "gave up on the odds");
+        assert_eq!(boards.current_snapshot(5).unwrap().minions[0].attack, 3);
+    }
+
+    /// Without a game id the board is still kept (the id only groups the
+    /// saved history).
+    #[test]
+    fn opponent_board_is_kept_without_a_game_id() {
+        let state = player_id_arrives(state_before_player_id());
+        let (mut wiring, boards) = in_memory_wiring();
+        wiring.game_id = None;
+        let (tx, _rx) = async_channel::unbounded();
+        wiring.pending = Some(pending_sim());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async { service_pending_combat_sim(&mut wiring, &state, &tx) });
+        assert!(boards.current_snapshot(5).is_some());
+    }
+
     #[test]
     fn dispatch_ready_input_produces_a_useful_summary_line() {
         let state = player_id_arrives(state_before_player_id());
@@ -2495,6 +2580,73 @@ mod tests {
             }
             println!("opponent board sizes at dispatch: {}", sizes.join(" "));
         });
+    }
+
+    /// Runs DEBUG_LOG through the real log loop the way the app sees it:
+    /// lines before DEBUG_LIVE_FROM (1-based line number, default: start)
+    /// are the startup catch-up of the last game in them, the rest arrive
+    /// live; stops at DEBUG_STOP (line number) and prints the last-seen
+    /// board kept for every player.
+    #[test]
+    #[ignore]
+    fn debug_real_loop_boards() {
+        use std::io::BufRead;
+        unsafe { std::env::set_var("BG_SIM_NODE_PATH", "/nonexistent") };
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(std::env::var("DEBUG_FILTER").unwrap_or("warn".into()))
+            .with_test_writer()
+            .try_init();
+        let path = std::env::var("DEBUG_LOG").expect("DEBUG_LOG");
+        let live_from: usize = std::env::var("DEBUG_LIVE_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let stop: usize = std::env::var("DEBUG_STOP").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+        let lines: Vec<String> = std::io::BufReader::new(std::fs::File::open(path).unwrap())
+            .lines()
+            .map_while(Result::ok)
+            .take(stop)
+            .collect();
+        let live_from = live_from.saturating_sub(1).min(lines.len());
+        // The watcher's catch-up: from the last CREATE_GAME before the live part.
+        let catchup_start = lines[..live_from]
+            .iter()
+            .rposition(|l| l.contains("CREATE_GAME"))
+            .map(|i| lines[..=i].iter().rposition(|l| l.contains("GameState") && l.contains("CREATE_GAME")).unwrap_or(i))
+            .unwrap_or(live_from);
+        let boards = Arc::new(battlegrounds_tracker::services::opponent_board::OpponentBoards::new(None));
+        let (ui_tx, ui_rx) = async_channel::unbounded();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let (line_tx, line_rx) = tokio::sync::mpsc::channel(1000);
+            let feeder = tokio::spawn(async move {
+                for l in &lines[catchup_start..live_from] {
+                    line_tx.send(l.clone()).await.unwrap();
+                }
+                line_tx.send(LogWatcher::CATCHUP_COMPLETE_MARKER.to_string()).await.unwrap();
+                for l in &lines[live_from..] {
+                    line_tx.send(l.clone()).await.unwrap();
+                }
+            });
+            let drain = tokio::spawn(async move { while ui_rx.recv().await.is_ok() {} });
+            run_log_loop(
+                line_rx,
+                ui_tx,
+                Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                Arc::clone(&boards),
+                GameController::new(true),
+                LogParser::new(),
+                Arc::new(CardDatabase::new()),
+                Arc::new(HSReplayClient::new()),
+            )
+            .await
+            .unwrap();
+            feeder.await.unwrap();
+            drain.abort();
+        });
+        for n in 1..=8 {
+            match boards.current_snapshot(n) {
+                Some(s) => println!("player {n}: turn {} {} minions (game {})", s.turn, s.minions.len(), s.game_id),
+                None => println!("player {n}: none"),
+            }
+        }
     }
 
     /// When the UI hears about each game end in DEBUG_LOG (log line number
