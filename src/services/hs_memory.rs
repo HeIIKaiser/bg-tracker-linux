@@ -1278,6 +1278,9 @@ fn run() {
                             for t in &tiles {
                                 if let Some(tier) = t.tier {
                                     crate::services::tier_history::observe(t.player_id, tier, turn);
+                                    if let Some(n) = t.triples {
+                                        crate::services::tier_history::observe_triples(t.player_id, n, tier);
+                                    }
                                 }
                             }
                             if !tiles.is_empty() && view().tiles != tiles {

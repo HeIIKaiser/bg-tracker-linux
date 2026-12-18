@@ -6,6 +6,13 @@ comp guides, lingering-buff counters, session MMR tracking and combat odds.
 
 ![Minion list with the card on hover](docs/images/minion-list.png)
 
+## What's new in v0.11.3
+
+Hovering an opponent you haven't fought yet shows the last-seen board popup too: their
+tier timeline, triples per tier and main tribe, with "Not fought yet" for the board.
+
+![An opponent not fought yet](docs/images/board-not-fought.png)
+
 ## What's new in v0.11.2
 
 Fixes a start-up bug: when the tracker started after Hearthstone but before its first

@@ -84,6 +84,8 @@ fn main() -> glib::ExitCode {
                 battlegrounds_tracker::ui::user_layout::set_zoom("battlegrounds-tracker-popup", z.parse().unwrap_or(1.3));
                 battlegrounds_tracker::ui::layer::set_edit_mode(true);
                 p.sync_layout_sample();
+            } else if std::env::var("DEMO_UNSEEN").is_ok() {
+                p.show("SunManBG", Some(3), None, None, 0, 0);
             } else {
                 p.show("Heistbaron Togwaggle", Some(3), Some(&snap), None, 0, 0);
             }

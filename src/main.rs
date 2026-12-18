@@ -1019,24 +1019,36 @@ fn main() -> glib::ExitCode {
             let rx = battlegrounds_tracker::services::hs_memory::hover_receiver();
             glib::spawn_future_local(async move {
                 while let Ok(player) = rx.recv().await {
-                    let opp = player.and_then(|id| list.opponent_by_player(id));
-                    match opp {
-                        Some(opp) => {
-                            let snapshot = boards.current_snapshot(opp.player_number);
-                            let hero = snapshot.as_ref().map(|s| {
-                                let history = boards.history(&s.game_id, opp.player_number);
-                                resolve_hero_display(s, &history)
-                            });
-                            let name = battlegrounds_tracker::services::hs_memory::view()
-                                .names
-                                .iter()
-                                .find(|(id, _)| *id == opp.player_number)
-                                .map(|(_, n)| n.split('#').next().unwrap_or(n).to_string())
-                                .unwrap_or(opp.display_name.clone());
-                            popup.show(&name, Some(opp.player_number), snapshot.as_ref(), hero.as_ref(), 0, 0);
-                        }
-                        None => popup.hide(),
+                    let Some(id) = player else {
+                        popup.hide();
+                        continue;
+                    };
+                    // The game knows every player; the log only learns about
+                    // an opponent once you've fought them, so an opponent not
+                    // fought yet still gets the popup (tiers and triples from
+                    // the game, "Not fought yet" for the board).
+                    let view = battlegrounds_tracker::services::hs_memory::view();
+                    let mem_name = view
+                        .names
+                        .iter()
+                        .find(|(pid, _)| *pid == id)
+                        .map(|(_, n)| n.split('#').next().unwrap_or(n).to_string());
+                    let opp = list.opponent_by_player(id);
+                    let Some(name) = mem_name.or_else(|| opp.as_ref().map(|o| o.display_name.clone())) else {
+                        popup.hide();
+                        continue;
+                    };
+                    // Your own portrait: nothing to show.
+                    if opp.is_none() && battlegrounds_tracker::services::session::own_name().as_deref() == Some(name.as_str()) {
+                        popup.hide();
+                        continue;
                     }
+                    let snapshot = boards.current_snapshot(id);
+                    let hero = snapshot.as_ref().map(|s| {
+                        let history = boards.history(&s.game_id, id);
+                        resolve_hero_display(s, &history)
+                    });
+                    popup.show(&name, Some(id), snapshot.as_ref(), hero.as_ref(), 0, 0);
                 }
             });
         }

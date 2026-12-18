@@ -2,6 +2,14 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.11.3 (2026-12-18)
+
+- **The last-seen board pops up for opponents you haven't fought yet**, with their
+  tier timeline, triples per tier and main tribe, and "Not fought yet" where the
+  board goes. Before, hovering them showed nothing: the log only learns about an
+  opponent once you fight them, the game itself knows them all from the start.
+- Triples per tier now count for every opponent, fought or not.
+
 ## v0.11.2 (2026-12-18)
 
 - **Fixed: no menu, no odds and empty last-seen boards for a whole session** (issue

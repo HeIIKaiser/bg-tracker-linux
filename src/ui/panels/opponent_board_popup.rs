@@ -775,7 +775,7 @@ impl OpponentBoardPopup {
         board_box.add_css_class("board-grid");
 
         // Placeholder for when no snapshot was ever seen for this player
-        let no_board_label = Label::new(Some("No board seen yet"));
+        let no_board_label = Label::new(Some("Not fought yet"));
         no_board_label.add_css_class("no-screenshot");
         no_board_label.set_visible(false);
 
@@ -827,7 +827,7 @@ impl OpponentBoardPopup {
     /// * `player_name` - The opponent's display name from the opponent
     ///   list (prefers the real hero; the ghost badge covers elimination).
     /// * `snapshot` - The last-seen board snapshot for that player. `None`
-    ///   renders the "No board seen yet" placeholder; `Some` always shows
+    ///   renders the "Not fought yet" placeholder; `Some` always shows
     ///   with the staleness label — the stale-fallback promise (mid-combat
     ///   the current board may not exist yet and the previous board still
     ///   shows, clearly labeled).
@@ -870,10 +870,13 @@ impl OpponentBoardPopup {
                 self.hp_label.set_visible(false);
                 self.ghost_label.set_visible(false);
                 self.no_board_label.set_visible(true);
-                warn!("No board snapshot available for opponent {player_name}");
+                // No board, no hero to show yet.
+                self.hero_orb.as_widget().set_visible(false);
+                debug!("Not fought yet: {player_name}");
             }
             Some(snapshot) => {
                 *self.shown_snapshot.borrow_mut() = Some(snapshot.clone());
+                self.hero_orb.as_widget().set_visible(true);
                 let spec = build_board_spec(snapshot, hero);
                 self.staleness_label.set_text(&spec.staleness);
                 self.staleness_label.set_visible(true);
@@ -1002,7 +1005,7 @@ impl OpponentBoardPopup {
             triples_at: player.map(crate::services::tier_history::triples_by_tier).unwrap_or_default(),
             current: tile.as_ref().and_then(|t| t.tier),
             // Memory knows triples only for portraits hovered once; the log
-            // has them for everyone.
+            // has them for everyone (fought or not).
             triples: tile
                 .as_ref()
                 .and_then(|t| t.triples)
