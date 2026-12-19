@@ -6,6 +6,13 @@ comp guides, lingering-buff counters, session MMR tracking and combat odds.
 
 ![Minion list with the card on hover](docs/images/minion-list.png)
 
+## What's new in v0.11.6
+
+Tier 7 is always in the minion list, also in games where the tavern stops at 6 (cards,
+heroes and anomalies bring tier 7 minions into many of them).
+
+![Tier 7 in the minion list](docs/images/tier7.png)
+
 ## What's new in v0.11.5
 
 Shop rings fixes: the tavern spell now counts in Bob's row (rings were half a card

@@ -2,6 +2,13 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.11.6 (2026-12-19)
+
+- **Tier 7 is always in the minion list.** It used to show only in games where the
+  tavern itself goes up to 7, but cards, heroes and anomalies bring tier 7 minions
+  into many other games. The 7 button (with its minions and tavern spells) is now
+  always there; its tooltip says when this game's tavern stops at 6.
+
 ## v0.11.5 (2026-12-18)
 
 Shop rings (the pinning preview) — thanks to trueneu for the Varden log:

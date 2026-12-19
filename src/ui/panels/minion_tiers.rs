@@ -356,7 +356,7 @@ impl MinionTiersPanel {
 
     /// Rebuilds the button bar if something on it changed.
     fn build_header(self: &Rc<Self>, live: &Live) -> bool {
-        let max_tier = live.max_tier.max(6);
+        let max_tier = shown_max_tier(live);
         let pins = if crate::ui::user_layout::on(crate::ui::user_layout::opt::HALOS, false) {
             crate::ui::user_layout::pinned_cards().len() + crate::ui::user_layout::pinned_tribes().len()
         } else {
@@ -376,7 +376,12 @@ impl MinionTiersPanel {
         title.add_css_class("bgt-mt-title");
         row.append(&title);
         for t in 1..=max_tier {
-            let b = self.button(&t.to_string(), &format!("Tavern tier {t} minions"), View::Tier(t), current);
+            let tip = if t > live.max_tier.max(6) {
+                format!("Tavern tier {t} minions (the tavern stops at 6 this game, but cards, heroes and anomalies can still bring them)")
+            } else {
+                format!("Tavern tier {t} minions")
+            };
+            let b = self.button(&t.to_string(), &tip, View::Tier(t), current);
             b.add_css_class("bgt-mt-tier");
             if t == live.tier {
                 b.add_css_class("current");
@@ -486,7 +491,7 @@ impl MinionTiersPanel {
         self.info.set_visible(true);
         self.info.set_text("Hover a minion to see its text.");
         let lobby = live.known_tribes();
-        let max_tier = live.max_tier.max(6);
+        let max_tier = shown_max_tier(live);
         let minions = || {
             pool.cards
                 .iter()
@@ -975,6 +980,15 @@ pub fn request_view(spec: &str) {
 /// `BGT_MINIONS=0` turns the panel off.
 fn forced_off() -> bool {
     std::env::var("BGT_MINIONS").is_ok_and(|v| v == "0") || crate::ui::user_layout::minions_hidden()
+}
+
+
+/// Tiers the list offers: always up to the highest tier in the card pool
+/// (7), even when this game's tavern stops at 6, since cards, heroes and
+/// anomalies bring tier 7 minions into many games.
+fn shown_max_tier(live: &Live) -> i32 {
+    let pool_max = minion_pool::pool().map_or(7, |p| p.max_tier());
+    live.max_tier.max(pool_max).max(6)
 }
 
 fn clear(b: &GtkBox) {
