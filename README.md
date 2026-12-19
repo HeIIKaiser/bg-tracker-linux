@@ -9,7 +9,9 @@ comp guides, lingering-buff counters, session MMR tracking and combat odds.
 ## What's new in v0.11.6
 
 Tier 7 is always in the minion list, also in games where the tavern stops at 6 (cards,
-heroes and anomalies bring tier 7 minions into many of them).
+heroes and anomalies bring tier 7 minions into many of them). In solos, the odds box's
+damage and lethal numbers now follow the game's damage cap (5, 10, 15, then none with
+four players left).
 
 ![Tier 7 in the minion list](docs/images/tier7.png)
 

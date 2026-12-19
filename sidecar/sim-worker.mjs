@@ -21,6 +21,14 @@ const { simulateBattle, assignCards } = require('@firestone-hs/simulate-bgs-batt
 const { CardsData } = require('@firestone-hs/simulate-bgs-battle/dist/cards/cards-data.js');
 const { AllCardsService } = require('@firestone-hs/reference-data');
 
+// Combat damage cap: the simulator works it out from the turn and players
+// alive; the tracker reads the game's own current cap instead and sends it
+// as gameState.damageCap (0 = no cap any more), which this override applies.
+const damageCapModule = require('@firestone-hs/simulate-bgs-battle/dist/simulation/damage-cap.js');
+let currentDamageCap = null;
+damageCapModule.applyCombatDamageCap = (damage) =>
+    currentDamageCap > 0 ? Math.min(damage, currentDamageCap) : damage;
+
 const cards = new AllCardsService();
 cards.initializeCardsDbFromCards(JSON.parse(readFileSync(workerData.cardsFile, 'utf8')));
 assignCards(cards);
@@ -41,9 +49,15 @@ const raw = (r) => ({
 });
 
 function run(jobId, shard, input, sims) {
+    const cap = input.gameState?.damageCap;
+    currentDamageCap = Number.isFinite(cap) ? cap : null;
     const battleInput = {
         ...input,
-        options: { ...input.options, numberOfSimulations: sims },
+        options: {
+            ...input.options,
+            numberOfSimulations: sims,
+            ...(currentDamageCap != null ? { applyDamageCap: true } : {}),
+        },
     };
     // The tracker sends the anomaly as a dbf id; the simulator wants card ids.
     const dbf = battleInput.gameState?.anomalyDbfId;

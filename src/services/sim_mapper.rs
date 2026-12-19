@@ -731,7 +731,25 @@ fn game_state_payload(state: &GameState) -> serde_json::Value {
     {
         gs["anomalyDbfId"] = serde_json::json!(anomaly);
     }
+    if let Some(cap) = damage_cap(state, live.duos) {
+        gs["damageCap"] = serde_json::json!(cap);
+    }
     gs
+}
+
+/// The game's own combat damage cap right now, solos only: 5, then 10, then
+/// 15, and 0 (no cap) once it's switched off with four players left. None
+/// when the game hasn't said (or in Duos), and the damage stays uncapped.
+fn damage_cap(state: &GameState, duos: bool) -> Option<i32> {
+    if duos {
+        return None;
+    }
+    let game = state.entities().get(1)?;
+    let tag = |name: &str| game.get_tag(GameTag::Unknown(name.into()));
+    if tag("BACON_COMBAT_DAMAGE_CAP_ENABLED") == Some(0) {
+        return Some(0);
+    }
+    tag("BACON_COMBAT_DAMAGE_CAP").filter(|c| *c > 0)
 }
 
 /// The opponent's board during combat without knowing their controller:
@@ -852,6 +870,22 @@ pub fn is_dispatch_ready(input: &serde_json::Value) -> bool {
 mod tests {
     use super::*;
     use crate::core::game_state::BgPhase;
+
+    /// The game's own damage cap goes to the simulator: 5/10/15, then none
+    /// with four players left; nothing when the game hasn't said, or in Duos.
+    #[test]
+    fn damage_cap_follows_the_game() {
+        let mut state = fixture();
+        assert_eq!(damage_cap(&state, false), None);
+        let game = state.entities_mut().get_or_create(1);
+        game.set_tag(GameTag::Unknown("BACON_COMBAT_DAMAGE_CAP_ENABLED".into()), 1);
+        game.set_tag(GameTag::Unknown("BACON_COMBAT_DAMAGE_CAP".into()), 10);
+        assert_eq!(damage_cap(&state, false), Some(10));
+        assert_eq!(damage_cap(&state, true), None);
+        let game = state.entities_mut().get_or_create(1);
+        game.set_tag(GameTag::Unknown("BACON_COMBAT_DAMAGE_CAP_ENABLED".into()), 0);
+        assert_eq!(damage_cap(&state, false), Some(0));
+    }
 
     /// Fixture helper: a GameState with two players, hero entities, and
     /// boards.

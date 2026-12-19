@@ -8,6 +8,10 @@ The tracker updates itself; these are the changes in each version.
   tavern itself goes up to 7, but cards, heroes and anomalies bring tier 7 minions
   into many other games. The 7 button (with its minions and tavern spells) is now
   always there; its tooltip says when this game's tavern stops at 6.
+- **The odds box's damage numbers follow the damage cap** (solos). Damage dealt and
+  taken, and the lethal chances, now use the cap the game itself has in place:
+  5 for the first turns, then 10, then 15, and no cap once four players are left.
+  Before, they showed the full board damage (e.g. 41 where the game deals 15).
 
 ## v0.11.5 (2026-12-18)
 
