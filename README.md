@@ -479,6 +479,9 @@ More notes for developers are in [FORK.md](FORK.md) and [docs/](docs/).
 
 - **steffektif**: the original [Battlegrounds Tracker for Linux](https://codeberg.org/steffektif/battlegrounds-tracker-linux)
   (MIT), which this fork builds on.
+- **[trueneu](https://github.com/trueneu)**: the last-opponent marker (#15) and the
+  free refresh counter fix (#14), plus bug reports, logs and testing that shaped many
+  of the fixes since v0.9.
 - **Firestone / Zero-to-Heroes**: the battle simulator behind the combat odds
   ([@firestone-hs/simulate-bgs-battle](https://www.npmjs.com/package/@firestone-hs/simulate-bgs-battle), MIT),
   the open-source memory reader this one follows
