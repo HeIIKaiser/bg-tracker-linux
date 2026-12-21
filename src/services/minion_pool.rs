@@ -516,6 +516,8 @@ pub struct Live {
     pub duos: bool,
     /// (player id, leaderboard place 1-8) for everyone in the game.
     pub places: Vec<(i32, i32)>,
+    /// Stable player number of the opponent in the last completed combat.
+    pub last_opponent: Option<i32>,
     /// Battlegrounds turn (round), 0 before the first.
     pub turn: i32,
     /// (player id, triples this game) from the log's PLAYER_TRIPLES on each
@@ -780,6 +782,7 @@ pub fn observe_state(state: &GameState) {
             p.sort();
             p
         },
+        last_opponent: state.last_opponent_id(),
         turn: state.bg_turn(),
         thief,
         triples: triples.into_iter().collect(),
@@ -820,6 +823,7 @@ pub fn observe_state(state: &GameState) {
         || live.tier != t.live.tier
         || live.max_tier != t.live.max_tier
         || live.places != t.live.places
+        || live.last_opponent != t.live.last_opponent
         || live.turn != t.live.turn
         || live.thief != t.live.thief
         || live.triples != t.live.triples

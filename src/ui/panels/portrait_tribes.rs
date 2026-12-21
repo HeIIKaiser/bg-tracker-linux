@@ -31,6 +31,9 @@ const BADGE_X: f64 = 362.0;
 /// Badge size (logical px at UI size 1).
 const BADGE_W: i32 = 40;
 const BADGE_H: i32 = 64;
+/// The swords' painted bounds match the 22 by 27 tier shield.
+const SWORDS_WIDTH: i32 = 24;
+const SWORDS_HEIGHT: i32 = 28;
 /// Lobby tribes row.
 const LOBBY_ANCHOR: GameAnchor = GameAnchor::TopLeft { x: 6.0, y: 96.0 };
 const LOBBY_STEP: i32 = 46;
@@ -42,6 +45,37 @@ struct Badge {
     tribe: Option<(Tribe, i32)>,
 }
 
+/// Draw a small pair of crossed swords beside the tier shield.
+fn draw_swords(cr: &gtk4::cairo::Context, x: f64, y: f64) {
+    let _ = cr.save();
+    cr.translate(x, y);
+    cr.scale(1.12, 1.15);
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    for flip in [-1.0, 1.0] {
+        let _ = cr.save();
+        cr.scale(flip, 1.0);
+        cr.set_source_rgb(0.08, 0.06, 0.08);
+        cr.set_line_width(5.0);
+        cr.move_to(-7.0, -9.0);
+        cr.line_to(7.0, 8.0);
+        let _ = cr.stroke();
+        cr.set_source_rgb(0.87, 0.88, 0.91);
+        cr.set_line_width(2.5);
+        cr.move_to(-7.0, -9.0);
+        cr.line_to(4.5, 5.0);
+        let _ = cr.stroke();
+        cr.set_source_rgb(0.85, 0.62, 0.23);
+        cr.set_line_width(2.5);
+        cr.move_to(2.0, 6.0);
+        cr.line_to(7.0, 2.0);
+        cr.move_to(4.5, 5.0);
+        cr.line_to(7.0, 8.0);
+        let _ = cr.stroke();
+        let _ = cr.restore();
+    }
+    let _ = cr.restore();
+}
+
 struct Slot {
     window: Window,
     area: DrawingArea,
@@ -50,6 +84,7 @@ struct Slot {
 
 pub struct PortraitTribes {
     slots: Vec<Slot>,
+    swords: Window,
     lobby: Window,
     lobby_area: DrawingArea,
     lobby_tribes: Rc<RefCell<Vec<Tribe>>>,
@@ -87,13 +122,12 @@ impl PortraitTribes {
             area.set_content_height(BADGE_H);
             let data: Rc<RefCell<Badge>> = Rc::default();
             let d = Rc::clone(&data);
-            area.set_draw_func(move |_, cr, w, _h| {
+            area.set_draw_func(move |_, cr, _w, _h| {
                 cr.set_source_rgb(12.0 / 255.0, 10.0 / 255.0, 16.0 / 255.0);
                 let _ = cr.paint();
                 let b = d.borrow();
-                let w = f64::from(w);
                 if let Some(tier) = b.tier {
-                    tribe_icons::draw_tier(cr, tier, w / 2.0 - 11.0, 3.0, 22.0, 27.0);
+                    tribe_icons::draw_tier(cr, tier, 9.0, 3.0, 22.0, 27.0);
                 }
                 if let Some((tribe, count)) = b.tribe {
                     tribe_icons::draw_icon(cr, style(), tribe, 13.0, 47.0, 11.0);
@@ -111,6 +145,14 @@ impl PortraitTribes {
             crate::ui::layer::set_click_through(&window, true);
             slots.push(Slot { window, area, data });
         }
+
+        let swords = overlay_window("Battlegrounds Last Opponent", "battlegrounds-tracker-last-opponent");
+        let swords_area = DrawingArea::new();
+        swords_area.set_content_width(SWORDS_WIDTH);
+        swords_area.set_content_height(SWORDS_HEIGHT);
+        swords_area.set_draw_func(|_, cr, w, h| draw_swords(cr, f64::from(w) / 2.0, f64::from(h) / 2.0));
+        swords.set_child(Some(&swords_area));
+        crate::ui::layer::set_click_through(&swords, true);
 
         let lobby = overlay_window("Battlegrounds Lobby Tribes", "battlegrounds-tracker-lobby-tribes");
         let lobby_area = DrawingArea::new();
@@ -137,6 +179,7 @@ impl PortraitTribes {
 
         let panel = Rc::new(Self {
             slots,
+            swords,
             lobby,
             lobby_area,
             lobby_tribes,
@@ -164,6 +207,7 @@ impl PortraitTribes {
                 s.window.set_visible(false);
             }
         }
+        self.swords.set_visible(false);
         if self.lobby.is_visible() {
             self.lobby.set_visible(false);
         }
@@ -175,6 +219,7 @@ impl PortraitTribes {
         let game = GAME_GEOMETRY.lock().ok().and_then(|g| *g);
         let show = live.in_game && !MENU_VISIBLE.load(Ordering::Relaxed);
         let badges_on = style != TribeIcons::Off && user_layout::on(user_layout::opt::PORTRAIT_TRIBES, true);
+        let last_on = user_layout::on(user_layout::opt::LAST_OPPONENT, true);
         let lobby_on = user_layout::on(user_layout::opt::LOBBY_TRIBES, true);
         let Some(game) = game.filter(|_| show) else {
             self.hide_all();
@@ -187,6 +232,14 @@ impl PortraitTribes {
         let badges: Vec<Option<Badge>> = (1..=8)
             .map(|place| if live.duos || !badges_on { None } else { badge_for(&view.tiles, place) })
             .collect();
+        let swords_place = if !live.duos && (last_on || crate::ui::layer::edit_mode()) {
+            (1..=8).find(|&place| {
+                let player = player_at_place(&view.tiles, &live.places, place);
+                player.is_some() && player == live.last_opponent
+            }).or_else(|| crate::ui::layer::edit_mode().then_some(2))
+        } else {
+            None
+        };
 
         let mut h = std::collections::hash_map::DefaultHasher::new();
         use std::hash::{Hash, Hasher};
@@ -195,6 +248,7 @@ impl PortraitTribes {
         for b in &badges {
             b.as_ref().map(|b| (b.tier, b.tribe.map(|(t, n)| (format!("{t:?}"), n)))).hash(&mut h);
         }
+        swords_place.hash(&mut h);
         self.art_rev.get().hash(&mut h);
         // Right of the name/rating tags when they show, so the rank stays
         // readable.
@@ -219,6 +273,14 @@ impl PortraitTribes {
             game_anchor::refit(&slot.window);
         }
 
+        if let Some(place) = swords_place {
+            let top = PORTRAIT_Y0 + f64::from(place - 1) * PORTRAIT_PITCH;
+            game_anchor::place(&self.swords, &game, GameAnchor::TopLeft { x: badge_x + 1.0, y: top + 2.0 + f64::from(BADGE_H) });
+            game_anchor::refit(&self.swords);
+        } else {
+            self.swords.set_visible(false);
+        }
+
         if lobby.is_empty() {
             self.lobby.set_visible(false);
         } else {
@@ -229,6 +291,11 @@ impl PortraitTribes {
             game_anchor::refit(&self.lobby);
         }
     }
+}
+
+fn player_at_place(tiles: &[TileInfo], places: &[(i32, i32)], place: i32) -> Option<i32> {
+    tiles.iter().find(|t| t.place == place).map(|t| t.player_id)
+        .or_else(|| places.iter().find(|(id, p)| *p == place && !tiles.iter().any(|t| t.player_id == *id)).map(|(id, _)| *id))
 }
 
 /// What the portrait at `place` shows; None when there's nothing to show.
@@ -244,6 +311,17 @@ fn badge_for(tiles: &[TileInfo], place: i32) -> Option<Badge> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opponent_place_uses_current_memory_and_falls_back_to_log() {
+        let tiles = vec![TileInfo { player_id: 3, place: 2, tier: None, tribe: None, triples: None }];
+        let places = vec![(3, 1), (4, 2), (5, 3)];
+        assert_eq!(player_at_place(&tiles, &places, 2), Some(3));
+        assert_eq!(player_at_place(&tiles, &places, 1), None);
+        assert_eq!(player_at_place(&tiles, &places, 3), Some(5));
+        assert_eq!(player_at_place(&[], &places, 1), Some(3));
+        assert_eq!(player_at_place(&[], &places, 8), None);
+    }
 
     #[test]
     fn badge_for_place() {

@@ -21,6 +21,33 @@ const FIXTURE: &str = concat!(
     "/tests/fixtures/power_log_battle_slice.log"
 );
 
+#[test]
+fn last_opponent_follows_completed_combats_during_live_play_and_catchup() {
+    for catchup in [false, true] {
+        let file = std::fs::File::open(FIXTURE).expect("fixture file must exist");
+        let mut parser = LogParser::new();
+        let mut controller = GameController::new(catchup);
+        let noop: fn(&str) -> Option<String> = |_| None;
+        let mut pending = None;
+        let mut completed = 0;
+        for line in BufReader::new(file).lines() {
+            let Some(event) = parser.parse_line(&line.unwrap()) else { continue };
+            for change in controller.process_event(event, Some(&noop)) {
+                match change {
+                    StateChange::CombatStarted { next_opponent_id, .. } => pending = next_opponent_id,
+                    StateChange::RecruitStarted if pending.is_some() => {
+                        assert_eq!(controller.state().last_opponent_id(), pending);
+                        pending = None;
+                        completed += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(completed >= 2, "fixture must include completed fights in catchup={catchup}");
+    }
+}
+
 /// One replay-through outcome per combat snapshot.
 #[derive(Debug)]
 struct CombatSnapshot {

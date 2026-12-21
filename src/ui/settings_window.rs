@@ -236,6 +236,11 @@ fn portraits_page() -> GtkBox {
         Some("Tier shield and the tribe their board leans on, with the count (the Tribes button on the bar)."),
         &onoff(ul::on(opt::PORTRAIT_TRIBES, true), |on| ul::set_on(opt::PORTRAIT_TRIBES, on)),
     ));
+    p.append(&row(
+        "Last opponent",
+        Some("Show crossed swords next to the opponent from your previous fight."),
+        &onoff(ul::on(opt::LAST_OPPONENT, true), |on| ul::set_on(opt::LAST_OPPONENT, on)),
+    ));
     section(&p, "Lobby");
     p.append(&row(
         "Lobby tribes row",
