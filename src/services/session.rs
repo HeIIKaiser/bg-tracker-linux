@@ -128,7 +128,20 @@ pub fn counters_for(state: &GameState) -> Vec<Counter> {
             kind: CounterKind::Buff,
         });
     }
-    let fr = read(&ents, &FREE_REFRESH);
+    // The refresh button carries the total available from all sources. Old
+    // buttons remain in the entity history, so only inspect the local active one.
+    let refresh_button = state.entities().iter()
+        .filter(|e| e.card_id() == Some("TB_BaconShop_8p_Reroll_Button")
+            && e.controller() == Some(me.player_number)
+            && e.zone() == Some(1))
+        .max_by_key(|e| e.id());
+    let fr = refresh_button
+        .and_then(|e| {
+            e.get_tag(GameTag::Unknown(FREE_REFRESH.id.into())).or_else(|| {
+                FREE_REFRESH.names.iter().find_map(|name| e.get_tag(GameTag::Unknown((*name).into())))
+            })
+        })
+        .unwrap_or_else(|| read(&ents, &FREE_REFRESH));
     if fr != 0 {
         out.push(Counter { label: "Free refreshes", value: fr.to_string(), kind: CounterKind::Buff });
     }
@@ -497,6 +510,21 @@ mod tests {
                 "Battlecries 9",
             ]
         );
+    }
+
+    #[test]
+    fn free_refresh_button_is_local_active_and_authoritative() {
+        let mut st = state_with(&[("BACON_FREE_REFRESH_COUNT", 9)], &[]);
+        for (id, controller, zone, count) in [(30, 1, 4, 8), (31, 2, 1, 7), (32, 1, 1, 0)] {
+            let e = st.entities_mut().get_or_create(id);
+            e.set_card_id("TB_BaconShop_8p_Reroll_Button");
+            e.set_tag(GameTag::Controller, controller);
+            e.set_tag(GameTag::Zone, zone);
+            e.set_tag(GameTag::from_name("BACON_FREE_REFRESH_COUNT"), count);
+        }
+        assert!(!shown(&st).iter().any(|c| c.starts_with("Free refreshes")));
+        st.entities_mut().get_or_create(32).set_tag(GameTag::from_name("BACON_FREE_REFRESH_COUNT"), 4);
+        assert!(shown(&st).contains(&"Free refreshes 4".to_string()));
     }
 
     #[test]
