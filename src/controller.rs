@@ -687,6 +687,7 @@ impl GameController {
         // "combat" and end the game a second time.
         if value == 2 && self.state.phase() != BgPhase::Combat && self.state.phase() != BgPhase::GameOver {
             // Entering combat phase
+            self.state.start_opponent_combat();
             self.state.set_phase(BgPhase::Combat);
             info!("Phase: Combat (Turn {})", self.state.bg_turn());
 
@@ -719,6 +720,7 @@ impl GameController {
             }
         } else if value == 1 && self.state.phase() == BgPhase::Combat {
             // Combat ended, returning to recruit = increment turn
+            self.state.finish_opponent_combat();
             let bg_turn = self.state.increment_bg_turn();
             self.state.set_phase(BgPhase::Recruit);
             info!("Phase: Recruit (Turn {})", bg_turn);

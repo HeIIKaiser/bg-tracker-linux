@@ -123,6 +123,9 @@ or Firestone.
   the same things the game's tooltip shows on hover, always visible. The lobby's
   tribes sit in a row at the top-left. Icons are card art, letters or symbols, your
   pick (in ⚙ settings). Needs memory reading.
+- **Last opponent:** crossed swords next to the portrait of the opponent you
+  fought most recently.
+  Move and resize the swords in layout mode, or switch them off in Portraits & lobby settings.
 - **Last seen board on hover.** Hover an opponent's portrait and their board from the
   last time you saw it pops up, drawn like the game's board: art, attack/health,
   tavern tier, golden frame, taunt, divine shield, reborn, venom, windfury. Above the

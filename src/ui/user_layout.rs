@@ -234,6 +234,7 @@ pub fn set_counter_hidden(name: &str, hidden: bool) {
 pub mod opt {
     /// Tier and main tribe next to the portraits.
     pub const PORTRAIT_TRIBES: &str = "portrait_tribes";
+    pub const LAST_OPPONENT: &str = "last_opponent";
     /// The lobby's tribes in a row at the top-left.
     pub const LOBBY_TRIBES: &str = "lobby_tribes";
     pub const COUNTERS: &str = "counters";
