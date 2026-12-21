@@ -2,7 +2,17 @@
 
 The tracker updates itself; these are the changes in each version.
 
-## v0.11.6 (2026-12-19)
+## v0.11.6 (2026-12-21)
+
+From trueneu — thanks for the first contributions!
+
+- **Last opponent marker** (#15): small crossed swords next to the portrait of the
+  opponent you fought last (handy with Tess). Switch it off in ⚙ Settings →
+  Portraits & lobby; move and resize it in layout mode.
+- **Free refresh counter fixed** (#14): it now shows every free refresh, including
+  the ones from the 1-cost tavern spell (Leaf Through the Pages), which were missed.
+
+Also in this version:
 
 - **Tier 7 is always in the minion list.** It used to show only in games where the
   tavern itself goes up to 7, but cards, heroes and anomalies bring tier 7 minions
