@@ -138,6 +138,9 @@ pub struct GameState {
     account_lo: Option<u64>,
     /// Next opponent's player ID (for screenshot capture at combat start).
     next_opponent_id: Option<i32>,
+    /// Opponent of the current fight and the most recently completed fight.
+    combat_opponent_id: Option<i32>,
+    last_opponent_id: Option<i32>,
     /// Highest entity id when the current combat started. The opponent's
     /// fight board is created as new entities after that; anything older
     /// controlled by "them" is Bob's shop still on the table.
@@ -266,6 +269,21 @@ impl GameState {
     #[must_use]
     pub fn next_opponent_id(&self) -> Option<i32> {
         self.next_opponent_id
+    }
+
+    /// Player number of the opponent in the last completed combat.
+    pub fn last_opponent_id(&self) -> Option<i32> {
+        self.last_opponent_id
+    }
+
+    /// Freeze the matchup before the next-opponent tag changes.
+    pub fn start_opponent_combat(&mut self) {
+        self.combat_opponent_id = self.next_opponent_id;
+    }
+
+    /// Record the completed matchup, including an unknown opponent.
+    pub fn finish_opponent_combat(&mut self) {
+        self.last_opponent_id = self.combat_opponent_id.take();
     }
 
     /// Sets the next opponent's player ID.
@@ -540,6 +558,8 @@ impl GameState {
         self.game_entity_id = None;
         self.players.clear();
         self.next_opponent_id = None;
+        self.combat_opponent_id = None;
+        self.last_opponent_id = None;
         // Note: We preserve account_hi/account_lo across game resets since they're tied to the Blizzard account
     }
 
@@ -631,6 +651,23 @@ mod tests {
         assert_eq!(state.turn(), 0);
         assert_eq!(state.bg_turn(), 0);
         assert_eq!(state.next_opponent_id(), None);
+    }
+
+    #[test]
+    fn last_opponent_survives_next_matchup_changes_and_resets_with_game() {
+        let mut state = GameState::new();
+        state.set_next_opponent_id(5);
+        state.start_opponent_combat();
+        state.clear_next_opponent_id();
+        state.set_next_opponent_id(3);
+        state.finish_opponent_combat();
+        assert_eq!(state.last_opponent_id(), Some(5));
+        state.start_opponent_combat();
+        assert_eq!(state.last_opponent_id(), Some(5));
+        state.finish_opponent_combat();
+        assert_eq!(state.last_opponent_id(), Some(3));
+        state.reset();
+        assert_eq!(state.last_opponent_id(), None);
     }
 
     #[test]
