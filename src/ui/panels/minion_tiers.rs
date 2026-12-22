@@ -358,7 +358,7 @@ impl MinionTiersPanel {
     fn build_header(self: &Rc<Self>, live: &Live) -> bool {
         let max_tier = shown_max_tier(live);
         let pins = if crate::ui::user_layout::on(crate::ui::user_layout::opt::HALOS, false) {
-            crate::ui::user_layout::pinned_cards().len() + crate::ui::user_layout::pinned_tribes().len()
+            crate::ui::user_layout::pin_count()
         } else {
             0
         };
@@ -422,7 +422,7 @@ impl MinionTiersPanel {
             let b = Label::new(Some(&format!("Clear pins ({pins})")));
             b.add_css_class("bgt-mt-btn");
             b.add_css_class("bgt-mt-clear-pins");
-            b.set_tooltip_text(Some("Unpin every minion and tribe"));
+            b.set_tooltip_text(Some("Clear all card, tribe, tier and keyword pins"));
             let click = GestureClick::new();
             let weak = Rc::downgrade(self);
             click.connect_released(move |_, _, _, _| {
@@ -448,9 +448,20 @@ impl MinionTiersPanel {
     }
 
     fn button(self: &Rc<Self>, text: &str, tip: &str, v: View, current: Option<View>) -> Label {
+        use crate::ui::user_layout as ul;
         let b = Label::new(Some(text));
         b.add_css_class("bgt-mt-btn");
+        let pinnable = matches!(v, View::Tier(_) | View::Tribe(_) | View::Keyword(_));
         b.set_tooltip_text(Some(tip));
+        let is_pinned = match v {
+            View::Tier(t) => ul::pinned_tiers().contains(&t),
+            View::Tribe(t) => ul::pinned_tribes().iter().any(|name| name == t.name()),
+            View::Keyword(k) => ul::pinned_keywords().iter().any(|name| name == k.name()),
+            _ => false,
+        };
+        if is_pinned {
+            b.add_css_class("pinned");
+        }
         if current == Some(v) || matches!((current, v), (Some(View::Comp(_)), View::Comps)) {
             b.add_css_class("active");
         }
@@ -462,6 +473,24 @@ impl MinionTiersPanel {
             }
         });
         b.add_controller(click);
+        if pinnable {
+            let click = GestureClick::new();
+            click.set_button(3);
+            let weak = Rc::downgrade(self);
+            click.connect_released(move |_, _, _, _| {
+                if !ul::on(ul::opt::HALOS, false) { return; }
+                match v {
+                    View::Tier(t) => ul::toggle_pin_tier(t),
+                    View::Tribe(t) => ul::toggle_pin_tribe(t.name()),
+                    View::Keyword(k) => ul::toggle_pin_keyword(k.name()),
+                    _ => return,
+                }
+                if let Some(p) = weak.upgrade() {
+                    p.open(p.view.get());
+                }
+            });
+            b.add_controller(click);
+        }
         b
     }
 
@@ -1008,6 +1037,7 @@ window.bgt-mt-card-window { background-color: rgb(20, 16, 28); }
               padding: 1px 5px; min-width: 14px; }
 .bgt-mt-btn:hover { background-color: rgb(72, 60, 96); color: #ffffff; }
 .bgt-mt-btn.active { background-color: #8a6d3b; color: #ffffff; }
+.bgt-mt-btn.pinned { box-shadow: inset 0 0 0 1px #ffd54a; }
 .bgt-mt-tier.current { color: #ffd978; border-bottom: 2px solid #ffd978; }
 .bgt-mt-kw { padding: 1px 3px; font-size: 8pt; }
 .bgt-mt-unknown { font-size: 9pt; color: #6f6680; padding: 1px 4px; }
