@@ -65,6 +65,7 @@ pub fn art(name: &str) -> (&'static str, &'static str) {
         "Elementals" => ("BG25_041", "E"),
         "Pirates" => ("BGS_048", "P"),
         "Volumizer" => ("BG34_173", "V"),
+        "Ancestral Automaton" => ("BG_TTN_401", "A"),
         "Gold next turn" => ("BG26_147", "G"),
         "Free refreshes" => ("BGS_116", "R"),
         "Fodders next refresh" => ("BG35_150", "F"),

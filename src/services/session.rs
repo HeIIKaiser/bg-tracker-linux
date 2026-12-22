@@ -120,6 +120,19 @@ pub fn counters_for(state: &GameState) -> Vec<Counter> {
     out.extend(stat_pair("Elementals", 0, read(&ents, &ELEM_ATK), read(&ents, &ELEM_HP)));
     out.extend(stat_pair("Pirates", 0, read(&ents, &PIRATE_ATK), read(&ents, &PIRATE_HP)));
     out.extend(stat_pair("Volumizer", 0, read(&ents, &VOLUMIZER_ATK), read(&ents, &VOLUMIZER_HP)));
+    // The player enchantment counts all summoned Automatons, including the
+    // one whose bonus is being displayed.
+    if let Some(count) = state.entities().iter()
+        .filter(|e| e.card_id() == Some("BG_TTN_401pe")
+            && e.get_tag(GameTag::Attached) == Some(me.entity_id)
+            && e.zone() == Some(1))
+        .filter_map(|e| e.get_tag(GameTag::ScriptDataNum1))
+        .max()
+        .filter(|count| *count > 0)
+    {
+        let others = count - 1;
+        out.push(Counter { label: "Ancestral Automaton", value: format!("+{}/+{}", others * 3, others * 2), kind: CounterKind::Buff });
+    }
     let gold = read(&ents, &GOLD_NEXT) - read(&ents, &GOLD_OVERDRAWN);
     if gold != 0 {
         out.push(Counter {
@@ -183,6 +196,7 @@ pub const ALL_COUNTERS: &[(&str, CounterKind)] = &[
     ("Elementals", CounterKind::Buff),
     ("Pirates", CounterKind::Buff),
     ("Volumizer", CounterKind::Buff),
+    ("Ancestral Automaton", CounterKind::Buff),
     ("Gold next turn", CounterKind::Buff),
     ("Free refreshes", CounterKind::Buff),
     ("Fodders next refresh", CounterKind::Buff),
@@ -457,6 +471,7 @@ pub fn session() -> Session {
 mod tests {
     use super::*;
     use crate::core::game_state::BgPlayer;
+    static GOLD_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn state_with(tags: &[(&str, i32)], hero_tags: &[(&str, i32)]) -> GameState {
         let mut state = GameState::new();
@@ -529,6 +544,7 @@ mod tests {
 
     #[test]
     fn gold_spent_this_turn_and_game() {
+        let _guard = GOLD_TEST_LOCK.lock().unwrap();
         // New turn: used reset to 0 with 6 spent so far.
         let st = state_with(&[("NUM_RESOURCES_SPENT_THIS_GAME", 6), ("RESOURCES_USED", 0)], &[]);
         assert_eq!(shown(&st), vec!["Gold spent this turn 0", "Gold spent this game 6"]);
@@ -542,7 +558,8 @@ mod tests {
 
     #[test]
     fn every_counter_is_listed_once() {
-        let st = state_with(
+        let _guard = GOLD_TEST_LOCK.lock().unwrap();
+        let mut st = state_with(
             &[
                 ("BACON_BLOODGEMBUFFATKVALUE", 1),
                 ("TAVERN_SPELL_ATTACK_INCREASE", 1),
@@ -563,6 +580,11 @@ mod tests {
             ],
             &[],
         );
+        let enchant = st.entities_mut().get_or_create(42);
+        enchant.set_card_id("BG_TTN_401pe");
+        enchant.set_tag(GameTag::Attached, 2);
+        enchant.set_tag(GameTag::Zone, 1);
+        enchant.set_tag(GameTag::ScriptDataNum1, 2);
         let mut got: Vec<&str> = counters_for(&st).iter().map(|c| c.label).collect();
         let mut all: Vec<&str> = ALL_COUNTERS.iter().map(|(n, _)| *n).collect();
         got.sort();

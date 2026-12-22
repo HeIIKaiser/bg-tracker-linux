@@ -166,6 +166,7 @@ fn counter_desc(name: &str) -> &'static str {
         "Volumizer" => "Volumizer's buff so far.",
         "Gold next turn" => "Extra gold you get at the start of next turn.",
         "Free refreshes" => "Free Refreshes you have left.",
+        "Ancestral Automaton" => "Bonus stats for a regular Ancestral Automaton from other Automatons.",
         "Fodders next refresh" => "Fodders in the next Refresh.",
         "Gold spent this turn" => "For Lovesick Balladist's buff.",
         "Gold spent this game" => "For Thorim and the 45-gold Timewarp hero.",
