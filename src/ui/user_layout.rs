@@ -406,8 +406,32 @@ pub fn toggle_pin_tribe(name: &str) {
     toggle_in("pin_tribes", name);
 }
 
+/// Pinned minion keywords, by their stable display name.
+pub fn pinned_keywords() -> Vec<String> {
+    id_list("pin_keywords")
+}
+
+pub fn toggle_pin_keyword(name: &str) {
+    toggle_in("pin_keywords", name);
+}
+
+/// Pinned tavern tiers.
+pub fn pinned_tiers() -> Vec<i32> {
+    id_list("pin_tiers").iter().filter_map(|s| s.parse().ok()).collect()
+}
+
+pub fn toggle_pin_tier(tier: i32) {
+    toggle_in("pin_tiers", &tier.to_string());
+}
+
+pub fn pin_count() -> usize {
+    pinned_cards().len() + pinned_tribes().len() + pinned_keywords().len() + pinned_tiers().len()
+}
+
 /// Unpins everything.
 pub fn clear_pins() {
     set_choice("pins", "");
     set_choice("pin_tribes", "");
+    set_choice("pin_keywords", "");
+    set_choice("pin_tiers", "");
 }

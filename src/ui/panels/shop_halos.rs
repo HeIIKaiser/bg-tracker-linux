@@ -59,19 +59,23 @@ pub fn slot_offsets(slots: &[ShopSlot]) -> Vec<f64> {
 }
 
 /// Whether a shop card is pinned (itself, or one of its tribes).
-fn pinned(slot: &ShopSlot, cards: &[i32], tribes: &[String]) -> bool {
+fn pinned(slot: &ShopSlot, cards: &[i32], tribes: &[String], tiers: &[i32], keywords: &[String]) -> bool {
     let Some(dbf) = slot.dbf_id else { return false };
     if cards.contains(&dbf) {
         return true;
     }
-    if tribes.is_empty() {
+    if tribes.is_empty() && tiers.is_empty() && keywords.is_empty() {
         return false;
     }
     minion_pool::pool()
-        .and_then(|p| p.by_dbf(dbf).cloned())
-        .is_some_and(|c| {
-            c.tribes.iter().any(|t| *t == crate::services::minion_pool::Tribe::All || tribes.iter().any(|n| n == t.name()))
-        })
+        .and_then(|p| p.by_dbf(dbf))
+        .is_some_and(|c| matches_group(c, tribes, tiers, keywords))
+}
+
+fn matches_group(c: &minion_pool::PoolCard, tribes: &[String], tiers: &[i32], keywords: &[String]) -> bool {
+    tiers.contains(&c.tier)
+        || c.keywords.iter().any(|k| keywords.iter().any(|n| n == k.name()))
+        || (!tribes.is_empty() && c.tribes.iter().any(|t| *t == minion_pool::Tribe::All || tribes.iter().any(|n| n == t.name())))
 }
 
 pub struct ShopHalos {
@@ -162,6 +166,8 @@ impl ShopHalos {
         };
         let cards = ul::pinned_cards();
         let tribes = ul::pinned_tribes();
+        let tiers = ul::pinned_tiers();
+        let keywords = ul::pinned_keywords();
         let edit = crate::ui::layer::edit_mode();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         use std::hash::{Hash, Hasher};
@@ -209,7 +215,7 @@ impl ShopHalos {
         let mut used = 0;
         for (slot, dx) in live.shop_slots.iter().zip(offsets) {
             // Layout mode rings every card, to check the positions.
-            if !(edit || pinned(slot, &cards, &tribes)) || used >= self.rings.len() {
+            if !(edit || pinned(slot, &cards, &tribes, &tiers, &keywords)) || used >= self.rings.len() {
                 continue;
             }
             let (w, area) = &self.rings[used];
@@ -255,5 +261,23 @@ mod tests {
         for (x, m) in xs.iter().zip(measured) {
             assert!((960.0 + x - m).abs() < 4.0, "{} vs {m}", 960.0 + x);
         }
+    }
+
+    #[test]
+    fn group_pins_match_independently() {
+        use minion_pool::{Keyword, PoolCard, Tribe};
+        let mut card = PoolCard {
+            card_id: "test".into(), dbf_id: 1, name: "Test".into(), tier: 3,
+            tribes: vec![Tribe::Beast], keywords: vec![Keyword::Battlecry],
+            attack: 1, health: 1, text: String::new(), is_spell: false,
+            duos_only: false, golden_id: None,
+        };
+        assert!(matches_group(&card, &[], &[3], &[]));
+        assert!(matches_group(&card, &[], &[], &["Battlecry".into()]));
+        assert!(matches_group(&card, &["Beast".into()], &[], &[]));
+        assert!(!matches_group(&card, &["Mech".into()], &[2], &["Deathrattle".into()]));
+        card.tribes = vec![Tribe::All];
+        assert!(matches_group(&card, &["Mech".into()], &[], &[]));
+        assert!(!matches_group(&card, &[], &[], &[]));
     }
 }
