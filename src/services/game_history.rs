@@ -1,5 +1,6 @@
-//! Your last games: hero, place and final warband, kept in
-//! `~/bglnx-tracker/history.json` (the latest 20). The final warband is
+//! Your last games: hero, place, final warband and what happened in them
+//! (damage per fight, tiers), kept in `~/bglnx-tracker/history.json` (the
+//! latest 200). The final warband is
 //! your board in the last fight of the game, as the combat simulator saw
 //! it. Used for Timewarped Thief / Master Thief ("a minion from your
 //! warband last game").
@@ -11,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 /// How many games are kept.
-const KEEP: usize = 20;
+pub const KEEP: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PastMinion {
@@ -35,6 +36,15 @@ pub struct PastGame {
     /// Rating change, once the menu shows the new rating.
     #[serde(default)]
     pub rating_change: Option<i64>,
+    /// Your rating after the game, when the menu showed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<u32>,
+    /// Damage per fight, tiers, triples, lobby.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap: Option<crate::services::game_recap::GameRecap>,
+    /// Read from an old log rather than recorded live.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub imported: bool,
 }
 
 /// Your board in the latest fight of the game being played.
@@ -98,23 +108,47 @@ pub fn new_game() {
 
 /// The game ended: store it (with the board from its last fight).
 pub fn finish(place: Option<i32>, hero_card_id: Option<&str>, duos: bool) {
-    let Some((hero, turn, board)) = CURRENT.lock().ok().and_then(|mut c| c.take()) else { return };
+    let mut tracker = crate::services::game_recap::take_live();
+    if let Some(t) = tracker.as_mut()
+        && let Some(tribes) = crate::services::minion_pool::live().known_tribes()
+    {
+        t.set_tribes(tribes.iter().map(|t| t.name().to_string()).collect());
+    }
+    let current = CURRENT.lock().ok().and_then(|mut c| c.take());
+    let (hero, turn, board) = match (current, tracker.as_ref()) {
+        (Some(c), _) => c,
+        (None, Some(t)) if !t.last_board().1.is_empty() => {
+            let (turn, board) = t.last_board();
+            (t.hero().unwrap_or_default().to_string(), turn, board)
+        }
+        _ => return,
+    };
     let game = PastGame {
         ended: chrono::Local::now().to_rfc3339(),
         hero_card_id: hero_card_id.map(str::to_string).unwrap_or(hero),
-        place,
+        place: place.or_else(|| tracker.as_ref().and_then(|t| t.place())),
         turn,
         duos,
         board,
         rating_change: None,
+        rating: None,
+        recap: tracker.map(|t| t.into_recap()),
+        imported: false,
     };
     REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     info!("History: game stored ({} minions, place {:?})", game.board.len(), place);
+    store(vec![game]);
+}
+
+/// Adds games (any order) and saves; keeps the newest [`KEEP`].
+pub fn store(games: Vec<PastGame>) {
     let json = with_history(|h| {
-        h.insert(0, game);
+        h.extend(games);
+        h.sort_by(|a, b| b.ended.cmp(&a.ended));
         h.truncate(KEEP);
         serde_json::to_string_pretty(h)
     });
+    REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let (Some(p), Ok(j)) = (path(), json)
         && let Err(e) = std::fs::write(&p, j)
     {
@@ -125,6 +159,11 @@ pub fn finish(place: Option<i32>, hero_card_id: Option<&str>, duos: bool) {
 /// The menu showed a new rating after a game: note the change on the
 /// newest game that has none yet (if it ended in the last half hour).
 pub fn set_rating_change(change: i64) {
+    set_rating_change_to(change, None);
+}
+
+/// Like [`set_rating_change`], also noting the rating it came to.
+pub fn set_rating_change_to(change: i64, rating: Option<u32>) {
     let json = with_history(|h| {
         let g = h.first_mut()?;
         let recent = chrono::DateTime::parse_from_rfc3339(&g.ended)
@@ -133,6 +172,7 @@ pub fn set_rating_change(change: i64) {
             return None;
         }
         g.rating_change = Some(change);
+        g.rating = rating.or(g.rating);
         serde_json::to_string_pretty(h).ok()
     });
     if let (Some(p), Some(j)) = (path(), json) {

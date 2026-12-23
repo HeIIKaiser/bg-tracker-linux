@@ -481,7 +481,7 @@ pub fn record_menu_rating(rating: u32) {
         if prev_menu != Some(rating) {
             if let Some(prev) = prev_menu {
                 s.last_change = Some(rating as i64 - prev as i64);
-                crate::services::game_history::set_rating_change(rating as i64 - prev as i64);
+                crate::services::game_history::set_rating_change_to(rating as i64 - prev as i64, Some(rating));
             }
             s.current = Some(r);
         }

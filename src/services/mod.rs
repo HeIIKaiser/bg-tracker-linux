@@ -6,6 +6,8 @@
 pub mod api;
 pub mod card_art;
 pub mod game_history;
+pub mod game_recap;
+pub mod history_import;
 pub mod game_id;
 pub mod hover_detector;
 pub mod hs_memory;
