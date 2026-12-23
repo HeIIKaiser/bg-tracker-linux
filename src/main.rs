@@ -1121,6 +1121,33 @@ fn main() -> glib::ExitCode {
             look::apply();
         }
         battlegrounds_tracker::services::history_import::start();
+    // Optional search hotkey (off by default): watch the key's state and
+    // open the minion search when it goes down.
+    {
+        let was_down = std::cell::Cell::new(false);
+        glib::timeout_add_local(std::time::Duration::from_millis(70), move || {
+            use battlegrounds_tracker::ui::{look, user_layout as ul};
+            if !ul::on(look::key::SEARCH_HOTKEY, false) {
+                was_down.set(false);
+                return glib::ControlFlow::Continue;
+            }
+            let sym = match ul::choice(look::key::SEARCH_KEY, "F3").as_str() {
+                "F2" => 0xffbf,
+                "F4" => 0xffc1,
+                "F6" => 0xffc3,
+                "F7" => 0xffc4,
+                "F8" => 0xffc5,
+                "F9" => 0xffc6,
+                _ => 0xffc0,
+            };
+            let down = battlegrounds_tracker::ui::layer::key_down(sym);
+            if down && !was_down.get() {
+                look::run("search");
+            }
+            was_down.set(down);
+            glib::ControlFlow::Continue
+        });
+    }
 
         // Create the message handler with all dependencies
         let message_handler = Rc::new(UiMessageHandler::new(

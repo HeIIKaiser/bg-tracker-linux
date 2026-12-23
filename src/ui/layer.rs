@@ -231,6 +231,35 @@ pub fn take_keyboard(window: &gtk4::Window) {
     });
 }
 
+/// Whether the key with X keysym `sym` is held down right now (read from
+/// the keyboard state, so the game still gets the key as usual).
+pub fn key_down(sym: u32) -> bool {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    thread_local! {
+        static CODES: RefCell<std::collections::HashMap<u32, Option<usize>>> = RefCell::new(std::collections::HashMap::new());
+    }
+    let mut down = false;
+    with_x11(|c| {
+        let code = CODES.with(|m| {
+            *m.borrow_mut().entry(sym).or_insert_with(|| {
+                let (min, max) = (c.setup().min_keycode, c.setup().max_keycode);
+                let map = c.get_keyboard_mapping(min, max - min + 1).ok()?.reply().ok()?;
+                let per = usize::from(map.keysyms_per_keycode.max(1));
+                let i = map.keysyms.chunks(per).position(|k| k.contains(&sym))?;
+                Some(usize::from(min) + i)
+            })
+        });
+        let Some(code) = code else { return };
+        if let Ok(cookie) = c.query_keymap()
+            && let Ok(r) = cookie.reply()
+        {
+            down = r.keys[code / 8] & (1 << (code % 8)) != 0;
+        }
+    });
+    down
+}
+
 /// The left mouse button is down (anywhere on screen).
 pub fn left_button_down() -> bool {
     use x11rb::connection::Connection;

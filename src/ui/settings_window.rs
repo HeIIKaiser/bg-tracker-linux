@@ -18,6 +18,14 @@ use crate::ui::user_layout::{self as ul, TribeIcons, opt};
 
 thread_local! {
     static OPEN: RefCell<Option<Window>> = const { RefCell::new(None) };
+    /// Page being built, and every row with its page and words (search).
+    static BUILDING: RefCell<&'static str> = const { RefCell::new("") };
+    static ROWS: RefCell<Vec<(&'static str, gtk4::Widget, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn note_row(w: &impl IsA<gtk4::Widget>, words: &str) {
+    let page = BUILDING.with(|b| *b.borrow());
+    ROWS.with(|r| r.borrow_mut().push((page, w.clone().upcast(), words.to_lowercase())));
 }
 
 /// Opens the settings window (or brings it to the front).
@@ -62,6 +70,8 @@ window.bgt-settings { background-color: #141821; color: #e6e6ea; }
 .bgt-settings .action:hover { background-color: #2a2616; }
 .bgt-settings .support { background-color: #2a2414; border: 1px solid #e0b44c; border-radius: 10px; color: #ffd978; padding: 10px; font-weight: bold; box-shadow: none; }
 .bgt-settings .version { color: #8a93a6; }
+.bgt-settings .search { margin-bottom: 8px; }
+.bgt-settings entry { background-color: #1b2030; color: #e6e6ea; border: 1px solid #2c3446; border-radius: 9px; }
 "#;
 
 // --- Small building blocks ---------------------------------------------------
@@ -117,6 +127,7 @@ fn row(title: &str, desc: Option<&str>, control: &impl IsA<gtk4::Widget>) -> Gtk
     }
     r.append(&text);
     r.append(control);
+    note_row(&r, &format!("{title} {}", desc.unwrap_or("")));
     r
 }
 
@@ -128,7 +139,8 @@ fn section(page: &GtkBox, title: &str) {
 }
 
 /// A page with a title and, optionally, an on/off for the whole feature.
-fn page(title: &str, master: Option<GtkBox>) -> GtkBox {
+fn page(title: &'static str, master: Option<GtkBox>) -> GtkBox {
+    BUILDING.with(|b| *b.borrow_mut() = title);
     let p = GtkBox::new(Orientation::Vertical, 2);
     p.add_css_class("page");
     let head = GtkBox::new(Orientation::Horizontal, 12);
@@ -183,6 +195,223 @@ fn counter_desc(name: &str) -> &'static str {
 
 // --- Pages -------------------------------------------------------------------
 
+fn look_page() -> GtkBox {
+    use crate::ui::look::{self, key};
+    let p = page("Look & layout", None);
+    let desc = Label::new(Some("Every change shows in the game right away."));
+    desc.add_css_class("row-desc");
+    desc.set_xalign(0.0);
+    p.append(&desc);
+    section(&p, "Overlay design");
+    p.append(&row(
+        "Look",
+        Some("Obsidian: the new dark, rounded design. Classic: the look so far."),
+        &seg(&["Classic", "Obsidian"], usize::from(look::obsidian()), |i| look::set_look(i == 1)),
+    ));
+    let accents = ["gold", "blue", "purple", "green"];
+    let now = accents.iter().position(|a| *a == ul::choice(key::ACCENT, "gold")).unwrap_or(0);
+    p.append(&row(
+        "Accent colour",
+        Some("New look only."),
+        &seg(&["Gold", "Blue", "Purple", "Green"], now, move |i| {
+            ul::set_choice(key::ACCENT, accents[i]);
+            look::apply();
+        }),
+    ));
+    p.append(&row(
+        "Panels",
+        Some("New look only. Snapped: turn, menu, lobby tribes, deity, anomaly and session in one column left of the leaderboard. Loose: separate panels as before."),
+        &seg(&["Snapped column", "Loose"], usize::from(ul::choice(key::PANELS, "column") == "loose"), |i| {
+            ul::set_choice(key::PANELS, ["column", "loose"][i]);
+            look::apply();
+        }),
+    ));
+    section(&p, "Tribes and keywords");
+    let style_now = match ul::tribe_icons() {
+        TribeIcons::Letters => 0,
+        TribeIcons::Symbols => 1,
+        _ => 2,
+    };
+    p.append(&row(
+        "Tribes",
+        Some("Text (short names), icons, or the in-game images. In the column, by the portraits and in the minion list."),
+        &seg(&["Text", "Icons", "In-game images"], style_now, |i| {
+            ul::set_tribe_icons([TribeIcons::Letters, TribeIcons::Symbols, TribeIcons::Art][i]);
+        }),
+    ));
+    p.append(&row(
+        "Keywords",
+        Some("The keyword buttons in the minion list, as short text or as icons (hover either for the name)."),
+        &seg(&["Text", "Icons"], usize::from(look::keyword_icons()), |i| ul::set_choice(key::KEYWORDS, ["text", "icons"][i])),
+    ));
+    section(&p, "In the column");
+    p.append(&row(
+        "Lobby tribes",
+        Some("The tribes in this game, and on a second row the ones that aren't."),
+        &seg(&["In and out", "In only"], usize::from(ul::choice(key::TRIBE_ROWS, "split") == "in"), |i| {
+            ul::set_choice(key::TRIBE_ROWS, ["split", "in"][i])
+        }),
+    ));
+    p.append(&row(
+        "Deity",
+        Some("Your deity (C'Thun, N'Zoth or Y'Shaarj) and what it does, in Aberration lobbies."),
+        &onoff(ul::on(key::DEITY, true), |on| ul::set_on(key::DEITY, on)),
+    ));
+    p.append(&row(
+        "Anomaly",
+        Some("The lobby's anomaly and its text, when there is one."),
+        &onoff(ul::on(key::ANOMALY, true), |on| ul::set_on(key::ANOMALY, on)),
+    ));
+    p.append(&row(
+        "Rating graph",
+        Some("Your MMR over this session's games."),
+        &onoff(ul::on(key::MMR_GRAPH, true), |on| ul::set_on(key::MMR_GRAPH, on)),
+    ));
+    section(&p, "Presets");
+    let presets_box = GtkBox::new(Orientation::Vertical, 6);
+    let status = Label::new(None);
+    status.add_css_class("row-desc");
+    status.set_xalign(0.0);
+    status.set_wrap(true);
+    let name = gtk4::Entry::new();
+    name.set_placeholder_text(Some("Preset name"));
+    let fill: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+    {
+        let presets_box = presets_box.clone();
+        let status = status.clone();
+        let fill2 = Rc::clone(&fill);
+        *fill.borrow_mut() = Some(Rc::new(move || {
+            while let Some(c) = presets_box.first_child() {
+                presets_box.remove(&c);
+            }
+            for n in ul::presets() {
+                let line = GtkBox::new(Orientation::Horizontal, 8);
+                let l = Label::new(Some(&n));
+                l.set_xalign(0.0);
+                l.set_hexpand(true);
+                l.add_css_class("row-title");
+                line.append(&l);
+                let n2 = n.clone();
+                let st = status.clone();
+                line.append(&action("Use", move || {
+                    match ul::load_preset(&n2) {
+                        Ok(()) => {
+                            crate::ui::look::apply();
+                            st.set_text(&format!("“{n2}” is on. Reopen this window to see its settings here."));
+                        }
+                        Err(e) => st.set_text(&e),
+                    }
+                }));
+                let n3 = n.clone();
+                let f = Rc::clone(&fill2);
+                line.append(&action("Delete", move || {
+                    ul::delete_preset(&n3);
+                    if let Some(f) = f.borrow().clone() {
+                        f();
+                    }
+                }));
+                presets_box.append(&line);
+            }
+        }));
+    }
+    if let Some(f) = fill.borrow().clone() {
+        f();
+    }
+    let save_row = GtkBox::new(Orientation::Horizontal, 8);
+    name.set_hexpand(true);
+    save_row.append(&name);
+    {
+        let (name, status, fill) = (name.clone(), status.clone(), Rc::clone(&fill));
+        save_row.append(&action("Save as preset", move || {
+            match ul::save_preset(&name.text()) {
+                Ok(()) => {
+                    status.set_text(&format!("Saved “{}”.", name.text()));
+                    name.set_text("");
+                    if let Some(f) = fill.borrow().clone() {
+                        f();
+                    }
+                }
+                Err(e) => status.set_text(&e),
+            }
+        }));
+    }
+    p.append(&row("Save the current settings", Some("Panel places and sizes included."), &GtkBox::new(Orientation::Horizontal, 0)));
+    p.append(&save_row);
+    p.append(&presets_box);
+    let io = GtkBox::new(Orientation::Horizontal, 8);
+    {
+        let status = status.clone();
+        io.append(&action("Export…", move || {
+            let dialog = gtk4::FileDialog::builder().title("Export settings").initial_name("bg-tracker-settings.json").build();
+            let status = status.clone();
+            let parent = OPEN.with(|o| o.borrow().clone());
+            dialog.save(parent.as_ref(), None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Ok(file) = res
+                    && let Some(path) = file.path()
+                {
+                    match std::fs::write(&path, ul::export_json()) {
+                        Ok(()) => status.set_text(&format!("Exported to {}", path.display())),
+                        Err(e) => status.set_text(&format!("Couldn't export: {e}")),
+                    }
+                }
+            });
+        }));
+    }
+    {
+        let status = status.clone();
+        io.append(&action("Import…", move || {
+            let dialog = gtk4::FileDialog::builder().title("Import settings").build();
+            let status = status.clone();
+            let parent = OPEN.with(|o| o.borrow().clone());
+            dialog.open(parent.as_ref(), None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Ok(file) = res
+                    && let Some(path) = file.path()
+                {
+                    let r = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|j| ul::import_json(&j));
+                    match r {
+                        Ok(()) => {
+                            crate::ui::look::apply();
+                            status.set_text("Imported. Reopen this window to see the new settings here.");
+                        }
+                        Err(e) => status.set_text(&format!("Couldn't import: {e}")),
+                    }
+                }
+            });
+        }));
+    }
+    p.append(&row("Export or import", Some("A settings file to keep or share (or one from a friend)."), &io));
+    p.append(&status);
+    p
+}
+
+fn history_page() -> GtkBox {
+    let p = page("Match history", None);
+    let desc = Label::new(Some(
+        "Your last 200 games on this PC: rating over time, and for each game the best turn, damage per fight, tiers, triples and the final board. Also in the ☰ menu.",
+    ));
+    desc.add_css_class("row-desc");
+    desc.set_xalign(0.0);
+    desc.set_wrap(true);
+    p.append(&desc);
+    p.append(&row("Open", None, &action("Match history", crate::ui::panels::history_window::open)));
+    let status = Label::new(None);
+    status.add_css_class("row-desc");
+    status.set_xalign(0.0);
+    let st = status.clone();
+    p.append(&row(
+        "Games from old logs",
+        Some("Hearthstone keeps its logs from earlier sessions; the tracker reads each one once in the background. Read them all again here."),
+        &action("Import again", move || {
+            st.set_text("Reading old logs…");
+            std::thread::spawn(|| {
+                crate::services::history_import::import(true);
+            });
+        }),
+    ));
+    p.append(&status);
+    p
+}
+
 fn general_page() -> GtkBox {
     let p = page("General", None);
     section(&p, "Display");
@@ -202,16 +431,6 @@ fn general_page() -> GtkBox {
         }
     });
     p.append(&row("Restart the tracker", Some("To apply a new size."), &restart));
-    let style_now = match ul::tribe_icons() {
-        TribeIcons::Letters => 1,
-        TribeIcons::Symbols => 2,
-        _ => 0,
-    };
-    let style = seg(&["Card art", "Letters", "Symbols"], style_now, |i| {
-        ul::set_tribe_icons([TribeIcons::Art, TribeIcons::Letters, TribeIcons::Symbols][i]);
-    });
-    p.append(&row("Tribe icons", Some("Next to the portraits and in the lobby row."), &style));
-
     section(&p, "Panels");
     let buttons = GtkBox::new(Orientation::Horizontal, 8);
     buttons.append(&action("Move panels", || crate::ui::layer::set_edit_mode(true)));
@@ -242,6 +461,11 @@ fn portraits_page() -> GtkBox {
         Some("Show crossed swords next to the opponent from your previous fight."),
         &onoff(ul::on(opt::LAST_OPPONENT, true), |on| ul::set_on(opt::LAST_OPPONENT, on)),
     ));
+    p.append(&row(
+        "Trinkets seen",
+        Some("New look: a gold diamond with how many of their trinkets the fights have shown."),
+        &onoff(ul::on(crate::ui::look::key::TRINKET_BADGES, true), |on| ul::set_on(crate::ui::look::key::TRINKET_BADGES, on)),
+    ));
     section(&p, "Lobby");
     p.append(&row(
         "Lobby tribes row",
@@ -265,6 +489,11 @@ fn counters_page() -> GtkBox {
         "Names on pills",
         None,
         &onoff(ul::on(opt::COUNTER_NAMES, false), |on| ul::set_on(opt::COUNTER_NAMES, on)),
+    ));
+    p.append(&row(
+        "Hide counters at zero",
+        Some("New look: a counter only shows once it has something to count."),
+        &onoff(ul::on(crate::ui::look::key::HIDE_ZERO, false), |on| ul::set_on(crate::ui::look::key::HIDE_ZERO, on)),
     ));
     section(&p, "Each counter");
     let hint = Label::new(Some(
@@ -329,6 +558,17 @@ fn boards_page() -> GtkBox {
         Some("New: dark-and-gold with the tier timeline. Classic: the earlier look."),
         &seg(&["New", "Classic"], now, |i| ul::set_choice(opt::BOARD_LOOK, ["new", "classic"][i])),
     ));
+    section(&p, "More");
+    p.append(&row(
+        "Click a portrait to pin its board",
+        Some("The board stays up until you click the portrait again or its ✕. It lets clicks through to the game."),
+        &onoff(ul::on(crate::ui::look::key::BOARD_PIN, true), |on| ul::set_on(crate::ui::look::key::BOARD_PIN, on)),
+    ));
+    p.append(&row(
+        "Dark Gift marks",
+        Some("A purple diamond on minions that carry a Dark Gift; hover it for the gift."),
+        &onoff(ul::on(crate::ui::look::key::GIFT_MARKS, true), |on| ul::set_on(crate::ui::look::key::GIFT_MARKS, on)),
+    ));
     p
 }
 
@@ -342,6 +582,24 @@ fn minions_page() -> GtkBox {
     desc.set_xalign(0.0);
     desc.set_wrap(true);
     p.append(&desc);
+    section(&p, "Search and lists");
+    let keys = ["F2", "F3", "F4", "F6", "F7", "F8", "F9"];
+    let key_now = keys.iter().position(|k| *k == ul::choice(crate::ui::look::key::SEARCH_KEY, "F3")).unwrap_or(1);
+    p.append(&row(
+        "Search hotkey",
+        Some("Click the search field to type. With the hotkey on, pressing that key in the game opens the search too (the game still gets the key)."),
+        &onoff(ul::on(crate::ui::look::key::SEARCH_HOTKEY, false), |on| ul::set_on(crate::ui::look::key::SEARCH_HOTKEY, on)),
+    ));
+    p.append(&row(
+        "Hotkey",
+        None,
+        &seg(&keys, key_now, move |i| ul::set_choice(crate::ui::look::key::SEARCH_KEY, keys[i])),
+    ));
+    p.append(&row(
+        "Timewarped cards in the tier lists",
+        Some("Also list each tier's Timewarped minions and spells (marked with an hourglass) under its regular cards."),
+        &onoff(ul::on(crate::ui::look::key::TIMEWARPED_IN_TIERS, true), |on| ul::set_on(crate::ui::look::key::TIMEWARPED_IN_TIERS, on)),
+    ));
     section(&p, "Pinned cards (test)");
     p.append(&row(
         "Rings around pinned cards in the shop",
@@ -487,15 +745,24 @@ fn build() -> Window {
     stack.set_hexpand(true);
     stack.set_transition_type(gtk4::StackTransitionType::None);
 
+    ROWS.with(|r| r.borrow_mut().clear());
     let pages: Vec<(&str, GtkBox)> = vec![
+        ("Look & layout", look_page()),
         ("General", general_page()),
         ("Portraits & lobby", portraits_page()),
         ("Counters", counters_page()),
         ("Opponents' last boards", boards_page()),
         ("Minion list", minions_page()),
         ("Session & odds", session_page()),
+        ("Match history", history_page()),
         ("App & updates", app_page()),
     ];
+    // Search over every setting: rows that don't match hide, pages
+    // without a match drop out of the list.
+    let search = gtk4::SearchEntry::new();
+    search.set_placeholder_text(Some("Search settings"));
+    search.add_css_class("search");
+    sidebar.append(&search);
     let navs: Rc<RefCell<Vec<NavEntry>>> = Rc::default();
     for (name, content) in pages {
         let scroll = ScrolledWindow::builder().hscrollbar_policy(gtk4::PolicyType::Never).child(&content).build();
@@ -532,6 +799,44 @@ fn build() -> Window {
     }
     if let Some((b, _, _)) = navs.borrow().first() {
         b.add_css_class("selected");
+    }
+    {
+        let nv = Rc::clone(&navs);
+        let st = stack.clone();
+        search.connect_search_changed(move |e| {
+            let q = e.text().to_lowercase();
+            let words: Vec<&str> = q.split_whitespace().collect();
+            let mut hits: Vec<&'static str> = Vec::new();
+            ROWS.with(|rows| {
+                for (page, w, text) in rows.borrow().iter() {
+                    let ok = words.iter().all(|x| text.contains(x));
+                    w.set_visible(ok);
+                    if ok && !hits.contains(page) {
+                        hits.push(page);
+                    }
+                }
+            });
+            let mut first: Option<&'static str> = None;
+            for (b, _, name) in nv.borrow().iter() {
+                let show = words.is_empty() || hits.contains(name);
+                b.set_visible(show);
+                if show && first.is_none() {
+                    first = Some(name);
+                }
+            }
+            if !words.is_empty()
+                && let Some(f) = first
+            {
+                st.set_visible_child_name(f);
+                for (b, _, n) in nv.borrow().iter() {
+                    if *n == f {
+                        b.add_css_class("selected");
+                    } else {
+                        b.remove_css_class("selected");
+                    }
+                }
+            }
+        });
     }
     let spacer = GtkBox::new(Orientation::Vertical, 0);
     spacer.set_vexpand(true);

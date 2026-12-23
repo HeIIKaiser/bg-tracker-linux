@@ -120,6 +120,64 @@ pub fn save() {
     }
 }
 
+/// All settings as JSON (export, presets).
+pub fn export_json() -> String {
+    with(|l| serde_json::to_string_pretty(l)).unwrap_or_default()
+}
+
+/// Replaces all settings with `json` (import, presets) and saves them.
+pub fn import_json(json: &str) -> Result<(), String> {
+    let l: UserLayout = serde_json::from_str(json).map_err(|e| format!("not a settings file ({e})"))?;
+    with(|cur| *cur = l);
+    save();
+    Ok(())
+}
+
+fn presets_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    let dir = PathBuf::from(home).join("bglnx-tracker").join("presets");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// Saved presets by name.
+pub fn presets() -> Vec<String> {
+    let mut v: Vec<String> = presets_dir()
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_string))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Saves the current settings as a preset.
+pub fn save_preset(name: &str) -> Result<(), String> {
+    let clean: String = name.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).collect();
+    let clean = clean.trim();
+    if clean.is_empty() {
+        return Err("Give the preset a name.".into());
+    }
+    let p = presets_dir().ok_or("no home folder")?.join(format!("{clean}.json"));
+    std::fs::write(p, export_json()).map_err(|e| e.to_string())
+}
+
+/// Loads a preset over the current settings.
+pub fn load_preset(name: &str) -> Result<(), String> {
+    let p = presets_dir().ok_or("no home folder")?.join(format!("{name}.json"));
+    let json = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
+    import_json(&json)
+}
+
+/// Deletes a preset.
+pub fn delete_preset(name: &str) {
+    if let Some(d) = presets_dir() {
+        let _ = std::fs::remove_file(d.join(format!("{name}.json")));
+    }
+}
+
 /// A panel's offset in 1080p units.
 pub fn offset(name: &str) -> (f64, f64) {
     with(|l| l.offsets.get(name).copied().unwrap_or((0.0, 0.0)))

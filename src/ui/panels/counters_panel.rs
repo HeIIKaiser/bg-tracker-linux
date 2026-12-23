@@ -255,11 +255,16 @@ impl CountersPanel {
         let names = !pills || user_layout::on(user_layout::opt::COUNTER_NAMES, false);
         // What shows, in order: every counter in layout mode (so any can be
         // switched), else the ones with a value that aren't switched off.
+        // Optionally leave out counters that are still at zero.
+        let hide_zero = crate::ui::look::obsidian() && user_layout::on(crate::ui::look::key::HIDE_ZERO, false);
+        let zero = |name: &str| {
+            values.get(name).is_some_and(|v| v.chars().any(|c| c.is_ascii_digit()) && !v.chars().any(|c| c.is_ascii_digit() && c != '0'))
+        };
         let mut rows: [Vec<&'static str>; 2] = [Vec::new(), Vec::new()];
         let mut own: Vec<&'static str> = Vec::new();
         for &(name, kind) in ALL_COUNTERS {
             let state = user_layout::counter_state(name);
-            let show = if edit { true } else { state == 0 && values.contains_key(name) };
+            let show = if edit { true } else { state == 0 && values.contains_key(name) && !(hide_zero && zero(name)) };
             let Some(t) = self.tiles.get(name) else { continue };
             if !show {
                 t.window.set_visible(false);
