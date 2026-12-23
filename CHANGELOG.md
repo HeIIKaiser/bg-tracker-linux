@@ -7,9 +7,10 @@ The tracker updates itself; these are the changes in each version.
 ### A new look, Obsidian (optional, off for now)
 
 The new look is **hidden in the settings for now** while it gets more testing: the
-tracker keeps its classic look until you switch it on in ⚙ Settings → **Look &
-layout** → Look → **Obsidian**. You can switch back at any time, and almost every
-part of it can be turned on or off on its own. Feedback is very welcome on GitHub.
+tracker keeps its classic look until you switch it on in ⚙ Settings →
+**Look & layout** → Look → **Obsidian**. You can switch back at any time, and almost
+every part of it can be turned on or off on its own. Feedback is very welcome on
+GitHub.
 
 - **One column next to the leaderboard**: the turn, the lobby's tribes (the ones in
   the game, and on a second row the ones that are out), your **deity** in Aberration

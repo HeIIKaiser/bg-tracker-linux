@@ -56,6 +56,10 @@ pub fn to_markup(md: &str) -> String {
         if line.trim_start().starts_with("![") {
             continue;
         }
+        if let Some(h) = line.strip_prefix("### ") {
+            out.push_str(&format!("\n<b><big>{}</big></b>\n", glib::markup_escape_text(h)));
+            continue;
+        }
         let (indent, text) = match line.trim_start().strip_prefix("- ") {
             Some(t) => ("• ", t),
             None => ("", line.trim_start()),
