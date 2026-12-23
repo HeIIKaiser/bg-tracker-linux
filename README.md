@@ -6,6 +6,20 @@ comp guides, lingering-buff counters, session MMR tracking and combat odds.
 
 ![Minion list with the card on hover](docs/images/minion-list.png)
 
+## What's new in v0.12.0
+
+- **Obsidian**, a new look you can switch on in ⚙ Settings → Look & layout (the
+  classic look stays the default): one column next to the leaderboard with the
+  lobby's tribes in and out, your deity, the anomaly and a session rating graph.
+- **Search** in the minion list, and **Trinkets**, **Dark Gifts** and **Timewarped**
+  tabs.
+- **Pin** an opponent's last-seen board with a click; trinkets and Dark Gifts show
+  on it.
+- **Match history** for 200 games with a recap of each, **patch notes** in the app,
+  settings **search**, **presets** and **export / import**.
+- From trueneu (#16–#19): Mission keyword, pinning whole groups, a fodder counter
+  and a fixed Ancestral Automaton counter.
+
 ## What's new in v0.11.6
 
 - **Last opponent marker** and a **fixed free refresh counter**, contributed by
@@ -377,19 +391,29 @@ a turn behind. Shown in solo games; Duos gets only the lobby tribes row for now.
 
 ## Settings
 
-Click **⚙** on the control bar. The settings window has a page per area:
+Click **⚙** on the control bar (or Settings in the ☰ menu with the Obsidian look).
+The settings window has a search field over every setting and a page per area:
 
+- **Look & layout:** Classic or Obsidian, accent colour, snapped column or loose
+  panels, tribe style (text, icons, in-game images), keyword style (text, icons),
+  what the column shows (in/out tribe rows, deity, anomaly, rating graph), and
+  **presets**: save the current settings under a name, or export / import them as a
+  file.
 - **General:** overall size (Auto / 1x / 2x, applies after a restart, with a Restart
-  now button), tribe icon style (card art, letters, symbols), layout mode and reset.
+  now button), layout mode and reset.
 - **Portraits & lobby:** names and ratings, tier and main tribe, lobby tribes row.
 - **Counters:** on/off, look (tiles or pills, names on pills), and every counter
   On / This game / Off ("This game" comes back next game) and **In the block / Own
   place**. Counters in the block move and resize together and close up as they come
   and go; one with its own place is moved and resized on its own in layout mode.
-- **Opponents' last boards:** on/off, look (new or classic).
+- **Opponents' last boards:** on/off, look (new or classic), click-to-pin, Dark Gift
+  marks.
 - **Session & odds:** session panel (new recap or classic), last game's warband for
   Thieves, combat odds on/off and style (new box or classic).
-- **Minion list**, **App & updates** (automatic updates, links).
+- **Minion list:** search hotkey (off by default), Timewarped cards in the tier
+  lists, pinned cards.
+- **Match history:** open it, read old logs again.
+- **App & updates** (automatic updates, links).
 
 Changes apply right away and are saved in `~/bglnx-tracker/layout.json`. The window
 stays above the game while open; click back into the game whenever you like.
@@ -479,8 +503,9 @@ More notes for developers are in [FORK.md](FORK.md) and [docs/](docs/).
 
 - **steffektif**: the original [Battlegrounds Tracker for Linux](https://codeberg.org/steffektif/battlegrounds-tracker-linux)
   (MIT), which this fork builds on.
-- **[trueneu](https://github.com/trueneu)**: the last-opponent marker (#15) and the
-  free refresh counter fix (#14), plus bug reports, logs and testing that shaped many
+- **[trueneu](https://github.com/trueneu)**: the last-opponent marker (#15), the
+  free refresh counter fix (#14), the Mission keyword (#17), pinning whole groups
+  (#16), the fodder counter (#18) and the Ancestral Automaton fix (#19), plus bug reports, logs and testing that shaped many
   of the fixes since v0.9.
 - **Firestone / Zero-to-Heroes**: the battle simulator behind the combat odds
   ([@firestone-hs/simulate-bgs-battle](https://www.npmjs.com/package/@firestone-hs/simulate-bgs-battle), MIT),

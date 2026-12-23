@@ -2,6 +2,47 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.12.0 (2026-12-23)
+
+**A new look, Obsidian**, with more in it. The tracker keeps its classic look until
+you switch: ⚙ Settings → **Look & layout** → Look → Obsidian. You can switch back
+at any time, and every new part can be turned on or off on its own.
+
+- **One column next to the leaderboard** (Obsidian): turn, the update bell and the
+  ☰ menu, the lobby's tribes (in, and on a second row the ones that are out), your
+  **deity** in Aberration lobbies (C'Thun, N'Zoth or Y'Shaarj), the **anomaly**
+  with its text when there is one, and your session with a **rating graph**. Prefer
+  separate panels? Settings → Panels → Loose.
+- **☰ menu**: match history, hero guide, opponents list, reset session, search,
+  layout mode, show or hide panels, settings, updates, GitHub and Ko-fi.
+- **Search in the minion list.** Click the field and type a name, tribe, keyword
+  or `t4`; the list filters as you type. A hotkey (F2–F9) can open it from the
+  game too; it's off by default (Settings → Minion list).
+- **Trinkets, Dark Gifts and Timewarped** tabs in the minion list. The Trinkets tab
+  also shows yours and the ones seen on opponents. Timewarped minions and spells can
+  also show under their tier, marked with an hourglass.
+- **Last-seen boards**: click a portrait to **pin** its board open (click again or
+  ✕ to close; clicks go through to the game). The board shows the trinkets their
+  fights have revealed, and minions that carry a **Dark Gift** get a purple mark
+  (hover it for the gift). Portraits get a small gold badge with the trinket count.
+- **Match history**: your last 200 games with rating over time and, for each game,
+  best turn, damage per fight, tiers, triples and the final board. Games from
+  Hearthstone's older logs are read in once in the background.
+- **Update bell and patch notes** inside the app, with a restart button once an
+  update is ready.
+- **Settings**: a search field over every setting, the new Look & layout page
+  (look, accent colour, panels, tribe style Text / Icons / In-game images, keyword
+  style Text / Icons, column parts), **presets** you can save, and **export /
+  import** of all settings to a file. Option to hide counters while they are at 0.
+
+From trueneu (#16–#19), thanks again:
+
+- **Mission** keyword in the minion list.
+- **Pin whole groups**: right-click a tier, tribe or keyword in the minion list.
+- **Fodders next refresh** counter: the fodder added to each of your next three
+  refreshes.
+- **Ancestral Automaton** counter fixed; it now counts every Automaton summon.
+
 ## v0.11.6 (2026-12-21)
 
 From trueneu — thanks for the first contributions!
