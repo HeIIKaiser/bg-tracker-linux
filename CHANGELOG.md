@@ -67,9 +67,6 @@ From **trueneu** (#16–#19), thanks again for the contributions:
   refreshes.
 - **Ancestral Automaton** counter fixed; it now counts every Automaton summon.
 
-Some ideas for the new look come from **Tantrum's Battlegrounds Toolkit**
-(hsbg.cards).
-
 ## v0.11.6 (2026-12-21)
 
 From trueneu — thanks for the first contributions!
