@@ -400,7 +400,7 @@ impl MinionTiersPanel {
             max_tier,
             self.query.borrow(),
             crate::ui::look::keyword_icons()
-        );
+        ) + &format!("{:?}", crate::ui::look::list_tribes());
         if *self.header_key.borrow() == key {
             return false;
         }
@@ -456,6 +456,15 @@ impl MinionTiersPanel {
         row.append(&title);
         let shown: Vec<Tribe> = if live.tribes.is_empty() { Vec::new() } else { live.tribes.clone() };
         for t in &shown {
+            if let Some(style) = crate::ui::look::list_tribes() {
+                let tribe = *t;
+                let b = self.drawn_button(View::Tribe(tribe), tribe.name(), current, 24, 20, move |cr, w, h, _active| {
+                    crate::ui::tribe_icons::draw_icon(cr, style, tribe, w / 2.0, h / 2.0, 8.5);
+                });
+                b.add_css_class("bgt-mt-tribe");
+                row.append(&b);
+                continue;
+            }
             let b = self.button(t.short(), t.name(), View::Tribe(*t), current);
             b.add_css_class("bgt-mt-tribe");
             b.add_css_class(t.css());
@@ -514,67 +523,45 @@ impl MinionTiersPanel {
 
     /// A keyword button drawn as an icon (setting: keywords as icons).
     fn icon_button(self: &Rc<Self>, k: Keyword, current: Option<View>) -> DrawingArea {
-        use crate::ui::user_layout as ul;
-        let b = DrawingArea::new();
-        b.set_content_width(20);
-        b.set_content_height(18);
-        b.add_css_class("bgt-mt-btn");
-        b.add_css_class("bgt-mt-kw");
-        b.add_css_class("icon");
-        b.set_tooltip_text(Some(k.name()));
-        let active = current == Some(View::Keyword(k));
-        if active {
-            b.add_css_class("active");
-        }
-        if ul::pinned_keywords().iter().any(|n| n == k.name()) {
-            b.add_css_class("pinned");
-        }
-        b.set_draw_func(move |_, cr, w, h| {
+        let b = self.drawn_button(View::Keyword(k), k.name(), current, 20, 18, move |cr, w, h, active| {
             let c = if active { (0.1, 0.07, 0.02) } else { (0.79, 0.80, 0.84) };
-            crate::ui::tribe_icons::draw_keyword(cr, k, f64::from(w) / 2.0, f64::from(h) / 2.0, 6.5, c);
+            crate::ui::tribe_icons::draw_keyword(cr, k, w / 2.0, h / 2.0, 6.5, c);
         });
-        let click = GestureClick::new();
-        let weak = Rc::downgrade(self);
-        click.connect_released(move |_, _, _, _| {
-            if let Some(p) = weak.upgrade() {
-                p.toggle(View::Keyword(k));
-            }
-        });
-        b.add_controller(click);
-        let click = GestureClick::new();
-        click.set_button(3);
-        let weak = Rc::downgrade(self);
-        click.connect_released(move |_, _, _, _| {
-            if !ul::on(ul::opt::HALOS, false) {
-                return;
-            }
-            ul::toggle_pin_keyword(k.name());
-            if let Some(p) = weak.upgrade() {
-                p.open(p.view.get());
-            }
-        });
-        b.add_controller(click);
+        b.add_css_class("bgt-mt-kw");
         b
     }
 
-    fn button(self: &Rc<Self>, text: &str, tip: &str, v: View, current: Option<View>) -> Label {
-        use crate::ui::user_layout as ul;
-        let b = Label::new(Some(text));
+    /// A button drawn with cairo (icons), with the same clicks as a text one.
+    fn drawn_button(
+        self: &Rc<Self>,
+        v: View,
+        tip: &str,
+        current: Option<View>,
+        w: i32,
+        h: i32,
+        draw: impl Fn(&gtk4::cairo::Context, f64, f64, bool) + 'static,
+    ) -> DrawingArea {
+        let b = DrawingArea::new();
+        b.set_content_width(w);
+        b.set_content_height(h);
         b.add_css_class("bgt-mt-btn");
-        let pinnable = matches!(v, View::Tier(_) | View::Tribe(_) | View::Keyword(_));
+        b.add_css_class("icon");
         b.set_tooltip_text(Some(tip));
-        let is_pinned = match v {
-            View::Tier(t) => ul::pinned_tiers().contains(&t),
-            View::Tribe(t) => ul::pinned_tribes().iter().any(|name| name == t.name()),
-            View::Keyword(k) => ul::pinned_keywords().iter().any(|name| name == k.name()),
-            _ => false,
-        };
-        if is_pinned {
-            b.add_css_class("pinned");
-        }
-        if current == Some(v) || matches!((current, v), (Some(View::Comp(_)), View::Comps)) {
+        let active = current == Some(v);
+        if active {
             b.add_css_class("active");
         }
+        if is_pinned(v) {
+            b.add_css_class("pinned");
+        }
+        b.set_draw_func(move |_, cr, w, h| draw(cr, f64::from(w), f64::from(h), active));
+        self.add_clicks(&b, v);
+        b
+    }
+
+    /// Left click opens the view; right click pins it (with rings on).
+    fn add_clicks(self: &Rc<Self>, b: &impl IsA<gtk4::Widget>, v: View) {
+        use crate::ui::user_layout as ul;
         let click = GestureClick::new();
         let weak = Rc::downgrade(self);
         click.connect_released(move |_, _, _, _| {
@@ -583,7 +570,7 @@ impl MinionTiersPanel {
             }
         });
         b.add_controller(click);
-        if pinnable {
+        if matches!(v, View::Tier(_) | View::Tribe(_) | View::Keyword(_)) {
             let click = GestureClick::new();
             click.set_button(3);
             let weak = Rc::downgrade(self);
@@ -601,6 +588,19 @@ impl MinionTiersPanel {
             });
             b.add_controller(click);
         }
+    }
+
+    fn button(self: &Rc<Self>, text: &str, tip: &str, v: View, current: Option<View>) -> Label {
+        let b = Label::new(Some(text));
+        b.add_css_class("bgt-mt-btn");
+        b.set_tooltip_text(Some(tip));
+        if is_pinned(v) {
+            b.add_css_class("pinned");
+        }
+        if current == Some(v) || matches!((current, v), (Some(View::Comp(_)), View::Comps)) {
+            b.add_css_class("active");
+        }
+        self.add_clicks(&b, v);
         b
     }
 
@@ -1530,6 +1530,17 @@ fn forced_off() -> bool {
 fn shown_max_tier(live: &Live) -> i32 {
     let pool_max = minion_pool::pool().map_or(7, |p| p.max_tier());
     live.max_tier.max(pool_max).max(6)
+}
+
+/// A tier, tribe or keyword pinned for the shop rings.
+fn is_pinned(v: View) -> bool {
+    use crate::ui::user_layout as ul;
+    match v {
+        View::Tier(t) => ul::pinned_tiers().contains(&t),
+        View::Tribe(t) => ul::pinned_tribes().iter().any(|name| name == t.name()),
+        View::Keyword(k) => ul::pinned_keywords().iter().any(|name| name == k.name()),
+        _ => false,
+    }
 }
 
 fn clear(b: &GtkBox) {

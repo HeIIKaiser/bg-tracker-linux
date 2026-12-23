@@ -46,6 +46,8 @@ pub mod key {
     pub const MMR_GRAPH: &str = "mmr_graph";
     /// Tribes in the column: "split" (in / out rows) or "in" (in only).
     pub const TRIBE_ROWS: &str = "tribe_rows";
+    /// Minion list tribe buttons: "text", "icons" or "images".
+    pub const LIST_TRIBES: &str = "list_tribes";
 }
 
 /// The new look is on.
@@ -59,6 +61,15 @@ pub fn column() -> bool {
 }
 
 /// Keyword buttons as icons.
+/// How the minion list draws its tribe buttons (setting, default text).
+pub fn list_tribes() -> Option<ul::TribeIcons> {
+    match ul::choice(key::LIST_TRIBES, "text").as_str() {
+        "icons" => Some(ul::TribeIcons::Symbols),
+        "images" => Some(ul::TribeIcons::Art),
+        _ => None,
+    }
+}
+
 pub fn keyword_icons() -> bool {
     ul::choice(key::KEYWORDS, "text") == "icons"
 }

@@ -226,7 +226,7 @@ fn look_page() -> GtkBox {
             look::apply();
         }),
     ));
-    section(&p, "Tribes and keywords");
+    section(&p, "Tribes");
     let style_now = match ul::tribe_icons() {
         TribeIcons::Letters => 0,
         TribeIcons::Symbols => 1,
@@ -234,15 +234,10 @@ fn look_page() -> GtkBox {
     };
     p.append(&row(
         "Tribes",
-        Some("Text (short names), icons, or the in-game images. In the column, by the portraits and in the minion list."),
+        Some("Text (short names), icons, or the in-game images. In the column and by the portraits. The minion list's buttons have their own settings on the Minion list page."),
         &seg(&["Text", "Icons", "In-game images"], style_now, |i| {
             ul::set_tribe_icons([TribeIcons::Letters, TribeIcons::Symbols, TribeIcons::Art][i]);
         }),
-    ));
-    p.append(&row(
-        "Keywords",
-        Some("The keyword buttons in the minion list, as short text or as icons (hover either for the name)."),
-        &seg(&["Text", "Icons"], usize::from(look::keyword_icons()), |i| ul::set_choice(key::KEYWORDS, ["text", "icons"][i])),
     ));
     section(&p, "In the column");
     p.append(&row(
@@ -582,6 +577,26 @@ fn minions_page() -> GtkBox {
     desc.set_xalign(0.0);
     desc.set_wrap(true);
     p.append(&desc);
+    section(&p, "Buttons");
+    let tribes_now = match ul::choice(crate::ui::look::key::LIST_TRIBES, "text").as_str() {
+        "icons" => 1,
+        "images" => 2,
+        _ => 0,
+    };
+    p.append(&row(
+        "Tribe buttons",
+        Some("The lobby's tribes in the list: short names, icons or the in-game images (hover for the name)."),
+        &seg(&["Text", "Icons", "In-game images"], tribes_now, |i| {
+            ul::set_choice(crate::ui::look::key::LIST_TRIBES, ["text", "icons", "images"][i])
+        }),
+    ));
+    p.append(&row(
+        "Keyword buttons",
+        Some("Taunt, Divine Shield, Reborn and the rest: short text or icons (hover for the name)."),
+        &seg(&["Text", "Icons"], usize::from(crate::ui::look::keyword_icons()), |i| {
+            ul::set_choice(crate::ui::look::key::KEYWORDS, ["text", "icons"][i])
+        }),
+    ));
     section(&p, "Search and lists");
     let keys = ["F2", "F3", "F4", "F6", "F7", "F8", "F9"];
     let key_now = keys.iter().position(|k| *k == ul::choice(crate::ui::look::key::SEARCH_KEY, "F3")).unwrap_or(1);
