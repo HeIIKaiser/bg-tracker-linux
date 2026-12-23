@@ -428,6 +428,11 @@ impl ControlBarWindow {
 
     /// Show the control bar window.
     pub fn show(&self) {
+        // The new look's column has the turn and the menu instead.
+        if crate::ui::look::column() {
+            self.window.set_visible(false);
+            return;
+        }
         self.window.set_visible(true);
     }
 

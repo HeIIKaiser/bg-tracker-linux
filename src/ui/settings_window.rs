@@ -152,7 +152,7 @@ fn action(label: &str, f: impl Fn() + 'static) -> Button {
     b
 }
 
-fn open_url(url: &str) {
+pub fn open_url(url: &str) {
     gtk4::UriLauncher::new(url).launch(None::<&Window>, None::<&gtk4::gio::Cancellable>, |_| {});
 }
 

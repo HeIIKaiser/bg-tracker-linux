@@ -1058,6 +1058,37 @@ fn main() -> glib::ExitCode {
         // Tavern tier and main tribe next to the portraits, lobby tribes row.
         std::mem::forget(battlegrounds_tracker::ui::panels::portrait_tribes::PortraitTribes::new());
 
+        // The new look's column (turn, ☰ menu, tribes, deity, anomaly,
+        // session) and what its menu does.
+        std::mem::forget(battlegrounds_tracker::ui::panels::column::Column::new());
+        {
+            use battlegrounds_tracker::ui::look;
+            use battlegrounds_tracker::ui::panels::ActiveGuide;
+            let bar = Rc::clone(&control_bar);
+            look::register("hero_guide", move || {
+                let next = if bar.active_guide() == ActiveGuide::HeroGuide { ActiveGuide::None } else { ActiveGuide::HeroGuide };
+                bar.set_active_guide(next);
+            });
+            let bar = Rc::clone(&control_bar);
+            look::register("opponents", move || bar.set_opponents_panel_expanded(!bar.opponents_panel_expanded()));
+            look::register("history", battlegrounds_tracker::ui::panels::history_window::open);
+            look::register("reset_session", battlegrounds_tracker::services::session::reset_now);
+            let app_quit = gtk_app.clone();
+            look::register("quit", move || app_quit.quit());
+            // Switching between the column and loose panels shows the bar
+            // again (or hides it).
+            let bar = Rc::clone(&control_bar);
+            look::register("look_changed", move || {
+                if look::column() {
+                    bar.hide();
+                } else if battlegrounds_tracker::services::minion_pool::live().in_game {
+                    bar.show();
+                }
+            });
+            look::apply();
+        }
+        battlegrounds_tracker::services::history_import::start();
+
         // Create the message handler with all dependencies
         let message_handler = Rc::new(UiMessageHandler::new(
             Rc::clone(&overlay_manager),

@@ -1,6 +1,9 @@
 //! Individual panel implementations for the overlay.
 
+pub mod column;
 pub mod composition_guides;
+pub mod history_window;
+pub mod patch_notes;
 pub mod control_bar;
 pub mod hero_picking;
 pub mod hero_picking_window;

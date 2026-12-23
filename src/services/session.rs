@@ -433,6 +433,15 @@ fn with_session<R>(f: impl FnOnce(&mut Session) -> R) -> Option<R> {
     Some(r)
 }
 
+/// Starts the session over from now (the menu's "Reset session").
+pub fn reset_now() {
+    with_session(|s| {
+        s.start = s.current.clone();
+        s.placements.clear();
+        s.last_change = None;
+    });
+}
+
 /// Records a finished game's placement (1-8).
 pub fn record_game_end(placement: Option<i32>) {
     LAST_PLACE.store(0, Ordering::Relaxed);

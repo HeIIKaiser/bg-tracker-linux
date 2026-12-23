@@ -206,6 +206,28 @@ pub fn set_click_through(window: &impl IsA<gtk4::Window>, through: bool) {
     }
 }
 
+/// Gives an overlay window the keyboard (typing in the minion search):
+/// override-redirect windows never get it from the window manager.
+pub fn take_keyboard(window: &gtk4::Window) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt as _, InputFocus};
+    let Some(xid) = x11_xid(window) else { return };
+    with_x11(|c| {
+        let _ = c.set_input_focus(InputFocus::PARENT, xid, x11rb::CURRENT_TIME);
+        let _ = c.flush();
+    });
+}
+
+/// Hands the keyboard back (to the window under the mouse, i.e. the game).
+pub fn release_keyboard() {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt as _, InputFocus};
+    with_x11(|c| {
+        let _ = c.set_input_focus(InputFocus::POINTER_ROOT, x11rb::NONE, x11rb::CURRENT_TIME);
+        let _ = c.flush();
+    });
+}
+
 /// Every overlay window placed by this module that is still alive.
 pub fn all_windows() -> Vec<gtk4::Window> {
     WINDOWS.with(|ws| {

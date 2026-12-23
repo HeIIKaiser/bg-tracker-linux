@@ -80,6 +80,17 @@ struct Release {
     #[serde(default)]
     prerelease: bool,
     assets: Vec<Asset>,
+    /// Release notes (Markdown).
+    #[serde(default)]
+    body: Option<String>,
+}
+
+/// The newest release's version and notes, once a check has seen one.
+static LATEST: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+/// The newest release seen: (version, notes in Markdown).
+pub fn latest_release() -> Option<(String, String)> {
+    LATEST.lock().ok().and_then(|g| g.clone())
 }
 
 #[derive(Debug, Deserialize)]
@@ -233,6 +244,9 @@ async fn check_and_install(appimage: &Path, already: Option<&str>) -> anyhow::Re
         return Ok(None);
     }
     let newest = release.tag_name.trim_start_matches(['v', 'V']).to_string();
+    if let Ok(mut g) = LATEST.lock() {
+        *g = Some((newest.clone(), release.body.clone().unwrap_or_default()));
+    }
     let baseline = already.unwrap_or(VERSION);
     if !is_newer(&newest, baseline) {
         debug!("Auto-update: up to date (v{} latest v{})", baseline, newest);

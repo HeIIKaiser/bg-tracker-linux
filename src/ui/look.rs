@@ -137,6 +137,11 @@ window.bgt-obsidian .bgt-mt-info { background-color: #0e1016; border-top: 1px so
 window.bgt-obsidian .bgt-mt-comp { border-bottom: 1px solid #161922; }
 window.bgt-obsidian .bgt-mt-comp-head { background-color: #12141b; }
 window.bgt-obsidian .bgt-mt-back { color: @accent; }
+window.bgt-obsidian .bgt-mt-tier.has-match { box-shadow: inset 0 -2px 0 0 @accent; }
+window.bgt-obsidian .bgt-mt-btn.match { box-shadow: inset 0 0 0 1px @accent; color: #ffffff; }
+window.bgt-obsidian .bgt-mt-btn.icon { padding: 2px 3px; }
+window.bgt-obsidian .bgt-mt-row-tier.gift { background-color: #b784f2; }
+window.bgt-obsidian .bgt-mt-row-tier.trinket { background-color: #8fa6c9; }
 window.bgt-obsidian entry.bgt-mt-search { background-color: #1a1d27; color: #f2f3f6; border: 1px solid #2c3140; border-radius: 8px; padding: 3px 8px; min-height: 22px; caret-color: @accent; }
 window.bgt-obsidian entry.bgt-mt-search:focus-within { border-color: @accent; }
 

@@ -220,7 +220,8 @@ impl PortraitTribes {
         let show = live.in_game && !MENU_VISIBLE.load(Ordering::Relaxed);
         let badges_on = style != TribeIcons::Off && user_layout::on(user_layout::opt::PORTRAIT_TRIBES, true);
         let last_on = user_layout::on(user_layout::opt::LAST_OPPONENT, true);
-        let lobby_on = user_layout::on(user_layout::opt::LOBBY_TRIBES, true);
+        // The column shows the lobby's tribes in the new look.
+        let lobby_on = user_layout::on(user_layout::opt::LOBBY_TRIBES, true) && !crate::ui::look::column();
         let Some(game) = game.filter(|_| show) else {
             self.hide_all();
             self.key.set(u64::MAX);

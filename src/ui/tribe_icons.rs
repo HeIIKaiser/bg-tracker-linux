@@ -473,3 +473,160 @@ pub fn outlined_text(cr: &Context, text: &str, x: f64, y: f64, size: f64) {
     let _ = cr.restore();
     cr.new_path();
 }
+
+/// A keyword as a small line icon centred on (x, y), `r` its half size.
+pub fn draw_keyword(cr: &Context, k: crate::services::minion_pool::Keyword, x: f64, y: f64, r: f64, rgb: (f64, f64, f64)) {
+    use crate::services::minion_pool::Keyword as K;
+    use std::f64::consts::{PI, TAU};
+    cr.save().ok();
+    cr.translate(x, y);
+    cr.scale(r / 10.0, r / 10.0);
+    cr.set_source_rgb(rgb.0, rgb.1, rgb.2);
+    cr.set_line_width(2.2);
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    cr.set_line_join(gtk4::cairo::LineJoin::Round);
+    match k {
+        // Megaphone.
+        K::Battlecry => {
+            cr.move_to(-9.0, -3.0);
+            cr.line_to(-5.0, -3.0);
+            cr.line_to(4.0, -8.0);
+            cr.line_to(4.0, 8.0);
+            cr.line_to(-5.0, 3.0);
+            cr.line_to(-9.0, 3.0);
+            cr.close_path();
+            cr.move_to(7.0, -4.0);
+            cr.curve_to(10.0, -2.0, 10.0, 2.0, 7.0, 4.0);
+        }
+        // Gravestone with a cross.
+        K::Deathrattle => {
+            cr.move_to(-7.0, 9.0);
+            cr.line_to(-7.0, -2.0);
+            cr.arc(0.0, -2.0, 7.0, PI, 0.0);
+            cr.line_to(7.0, 9.0);
+            cr.close_path();
+            cr.move_to(0.0, -5.0);
+            cr.line_to(0.0, 4.0);
+            cr.move_to(-3.5, -1.5);
+            cr.line_to(3.5, -1.5);
+        }
+        // Page with a tick.
+        K::Mission => {
+            cr.rectangle(-7.0, -9.0, 14.0, 18.0);
+            cr.move_to(-3.5, 0.5);
+            cr.line_to(-1.0, 3.5);
+            cr.line_to(4.0, -3.0);
+        }
+        // Hourglass.
+        K::EndOfTurn => {
+            cr.move_to(-7.0, -9.0);
+            cr.line_to(7.0, -9.0);
+            cr.line_to(-7.0, 9.0);
+            cr.line_to(7.0, 9.0);
+            cr.close_path();
+        }
+        // Flag.
+        K::Rally => {
+            cr.move_to(-6.0, 9.0);
+            cr.line_to(-6.0, -9.0);
+            cr.line_to(7.0, -9.0);
+            cr.line_to(4.0, -4.5);
+            cr.line_to(7.0, 0.0);
+            cr.line_to(-6.0, 0.0);
+        }
+        // Crossed swords.
+        K::StartOfCombat => {
+            cr.move_to(-8.0, 8.0);
+            cr.line_to(8.0, -8.0);
+            cr.move_to(8.0, 8.0);
+            cr.line_to(-8.0, -8.0);
+            cr.move_to(4.0, -8.0);
+            cr.line_to(8.0, -8.0);
+            cr.line_to(8.0, -4.0);
+            cr.move_to(-8.0, -4.0);
+            cr.line_to(-8.0, -8.0);
+            cr.line_to(-4.0, -8.0);
+        }
+        // Sword up.
+        K::Avenge => {
+            cr.move_to(0.0, -9.0);
+            cr.line_to(3.0, -6.0);
+            cr.line_to(0.0, 4.0);
+            cr.line_to(-3.0, -6.0);
+            cr.close_path();
+            cr.move_to(-5.0, 4.0);
+            cr.line_to(5.0, 4.0);
+            cr.move_to(0.0, 4.0);
+            cr.line_to(0.0, 9.0);
+        }
+        // Bubble with a shine.
+        K::DivineShield => {
+            cr.arc(0.0, 0.0, 8.5, 0.0, TAU);
+            cr.new_sub_path();
+            cr.arc(0.0, 0.0, 4.5, PI * 1.05, PI * 1.55);
+        }
+        // Shield.
+        K::Taunt => {
+            cr.move_to(0.0, -9.0);
+            cr.line_to(8.0, -6.0);
+            cr.line_to(8.0, 0.0);
+            cr.curve_to(8.0, 5.0, 4.0, 8.0, 0.0, 9.5);
+            cr.curve_to(-4.0, 8.0, -8.0, 5.0, -8.0, 0.0);
+            cr.line_to(-8.0, -6.0);
+            cr.close_path();
+        }
+        // Circle arrow.
+        K::Reborn => {
+            cr.arc(0.0, 0.0, 7.5, -0.95, 4.4);
+            cr.move_to(0.9, -8.6);
+            cr.line_to(4.4, -6.1);
+            cr.line_to(4.6, -1.8);
+        }
+        // Magnet.
+        K::Magnetic => {
+            cr.move_to(-7.0, -9.0);
+            cr.line_to(-7.0, 1.0);
+            cr.arc_negative(0.0, 1.0, 7.0, PI, 0.0);
+            cr.line_to(7.0, -9.0);
+            cr.move_to(-7.0, -5.0);
+            cr.line_to(-3.0, -5.0);
+            cr.move_to(3.0, -5.0);
+            cr.line_to(7.0, -5.0);
+        }
+        // Gem.
+        K::BloodGem => {
+            cr.move_to(-5.0, -8.0);
+            cr.line_to(5.0, -8.0);
+            cr.line_to(9.0, -2.0);
+            cr.line_to(0.0, 9.0);
+            cr.line_to(-9.0, -2.0);
+            cr.close_path();
+            cr.move_to(-9.0, -2.0);
+            cr.line_to(9.0, -2.0);
+        }
+        // Four-point sparkle.
+        K::SpellSynergy => {
+            cr.move_to(0.0, -9.0);
+            cr.line_to(2.5, -2.5);
+            cr.line_to(9.0, 0.0);
+            cr.line_to(2.5, 2.5);
+            cr.line_to(0.0, 9.0);
+            cr.line_to(-2.5, 2.5);
+            cr.line_to(-9.0, 0.0);
+            cr.line_to(-2.5, -2.5);
+            cr.close_path();
+        }
+        // Coin.
+        K::Economy => {
+            cr.arc(0.0, 0.0, 8.5, 0.0, TAU);
+            cr.move_to(0.0, -5.5);
+            cr.line_to(0.0, 5.5);
+            cr.move_to(3.0, -3.0);
+            cr.curve_to(1.0, -4.5, -3.5, -4.0, -3.0, -1.5);
+            cr.curve_to(-2.5, 0.5, 3.5, 0.0, 3.0, 2.0);
+            cr.curve_to(2.5, 4.5, -2.0, 4.5, -3.0, 3.0);
+        }
+    }
+    let _ = cr.stroke();
+    cr.restore().ok();
+}

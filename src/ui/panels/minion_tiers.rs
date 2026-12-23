@@ -28,7 +28,7 @@ use gtk4::{
 };
 
 use crate::services::card_art::CardArtService;
-use crate::services::minion_pool::{self, Keyword, Live, PoolCard, Tribe, LIVE_REV};
+use crate::services::minion_pool::{self, Keyword, Live, PoolCard, Special, SpecialKind, Tribe, LIVE_REV};
 use crate::services::mmr::GAME_GEOMETRY;
 use crate::ui::composition_viewmodel::CompositionGuidesViewModel;
 use crate::ui::layer::{Edge, KeyboardMode, Layer, OverlayLayer};
@@ -50,6 +50,11 @@ enum View {
     Spells,
     Comps,
     Comp(i32),
+    Trinkets,
+    DarkGifts,
+    Timewarped,
+    /// Results of the search field.
+    Search,
 }
 
 pub struct MinionTiersPanel {
@@ -71,6 +76,10 @@ pub struct MinionTiersPanel {
     last_why: RefCell<String>,
     /// The sample card is up for layout mode.
     layout_preview: Cell<bool>,
+    search: gtk4::Entry,
+    query: RefCell<String>,
+    /// The view open before searching, back on Esc.
+    before_search: Cell<Option<View>>,
 }
 
 /// Full card (normal and golden) next to the panel while a row is hovered.
@@ -188,6 +197,13 @@ impl MinionTiersPanel {
         let outer = GtkBox::new(Orientation::Vertical, 0);
         outer.add_css_class("bgt-mt");
         outer.set_size_request(WIDTH, -1);
+        let search = gtk4::Entry::new();
+        search.add_css_class("bgt-mt-search");
+        search.set_placeholder_text(Some("Search: name, tribe, keyword, t4…"));
+        search.set_margin_start(6);
+        search.set_margin_end(6);
+        search.set_margin_top(6);
+        outer.append(&search);
         let header = GtkBox::new(Orientation::Vertical, 3);
         header.add_css_class("bgt-mt-header");
         outer.append(&header);
@@ -241,7 +257,11 @@ impl MinionTiersPanel {
             popup: CardPopup::new(),
             last_why: RefCell::new(String::new()),
             layout_preview: Cell::new(false),
+            search,
+            query: RefCell::new(String::new()),
+            before_search: Cell::new(None),
         });
+        panel.wire_search();
         let weak = Rc::downgrade(&panel);
         glib::timeout_add_local(Duration::from_millis(300), move || match weak.upgrade() {
             Some(p) => {
@@ -332,6 +352,16 @@ impl MinionTiersPanel {
             Some(View::Comps)
         } else if spec == "spells" {
             Some(View::Spells)
+        } else if spec == "trinkets" {
+            Some(View::Trinkets)
+        } else if spec == "gifts" {
+            Some(View::DarkGifts)
+        } else if spec == "timewarped" {
+            Some(View::Timewarped)
+        } else if let Some(q) = spec.strip_prefix("search:") {
+            self.search.set_text(q);
+            self.run_search(q);
+            return;
         } else {
             None
         };
@@ -362,13 +392,24 @@ impl MinionTiersPanel {
         } else {
             0
         };
-        let key = format!("{:?}|{:?}|{}|{}|{pins}", self.view.get(), live.tribes, live.tier, max_tier);
+        let key = format!(
+            "{:?}|{:?}|{}|{}|{pins}|{}|{}",
+            self.view.get(),
+            live.tribes,
+            live.tier,
+            max_tier,
+            self.query.borrow(),
+            crate::ui::look::keyword_icons()
+        );
         if *self.header_key.borrow() == key {
             return false;
         }
         *self.header_key.borrow_mut() = key;
         clear(&self.header);
         let current = self.view.get();
+        let q = self.query.borrow().clone();
+        let search_tiers: Vec<i32> = if q.is_empty() { Vec::new() } else { search_hits(&q, live).iter().map(|h| h.tier()).collect() };
+        let search_kw: Option<Keyword> = (!q.is_empty()).then(|| keyword_named(&q)).flatten();
 
         // Tiers + spells + comps.
         let row = GtkBox::new(Orientation::Horizontal, 3);
@@ -386,6 +427,9 @@ impl MinionTiersPanel {
             if t == live.tier {
                 b.add_css_class("current");
             }
+            if search_tiers.contains(&t) {
+                b.add_css_class("has-match");
+            }
             row.append(&b);
         }
         let spacer = Label::new(None);
@@ -393,6 +437,16 @@ impl MinionTiersPanel {
         row.append(&spacer);
         row.append(&self.button("Spells", "Tavern spells", View::Spells, current));
         row.append(&self.button("Comps", "Comp guides with their minions", View::Comps, current));
+        self.header.append(&row);
+
+        // Seasonal and player-unique cards.
+        let row = GtkBox::new(Orientation::Horizontal, 3);
+        let title = Label::new(Some("More"));
+        title.add_css_class("bgt-mt-title");
+        row.append(&title);
+        row.append(&self.button("Trinkets", "Trinkets: yours, the ones seen on opponents, and all of them", View::Trinkets, current));
+        row.append(&self.button("Dark Gifts", "Every Dark Gift", View::DarkGifts, current));
+        row.append(&self.button("Timewarped", "Timewarped minions and spells by tier", View::Timewarped, current));
         self.header.append(&row);
 
         // Lobby tribes.
@@ -439,12 +493,68 @@ impl MinionTiersPanel {
         // Keywords.
         let row = GtkBox::new(Orientation::Horizontal, 3);
         for k in Keyword::ALL {
+            if crate::ui::look::keyword_icons() {
+                let b = self.icon_button(k, current);
+                if search_kw == Some(k) {
+                    b.add_css_class("match");
+                }
+                row.append(&b);
+                continue;
+            }
             let b = self.button(k.short(), k.name(), View::Keyword(k), current);
             b.add_css_class("bgt-mt-kw");
+            if search_kw == Some(k) {
+                b.add_css_class("match");
+            }
             row.append(&b);
         }
         self.header.append(&row);
         true
+    }
+
+    /// A keyword button drawn as an icon (setting: keywords as icons).
+    fn icon_button(self: &Rc<Self>, k: Keyword, current: Option<View>) -> DrawingArea {
+        use crate::ui::user_layout as ul;
+        let b = DrawingArea::new();
+        b.set_content_width(20);
+        b.set_content_height(18);
+        b.add_css_class("bgt-mt-btn");
+        b.add_css_class("bgt-mt-kw");
+        b.add_css_class("icon");
+        b.set_tooltip_text(Some(k.name()));
+        let active = current == Some(View::Keyword(k));
+        if active {
+            b.add_css_class("active");
+        }
+        if ul::pinned_keywords().iter().any(|n| n == k.name()) {
+            b.add_css_class("pinned");
+        }
+        b.set_draw_func(move |_, cr, w, h| {
+            let c = if active { (0.1, 0.07, 0.02) } else { (0.79, 0.80, 0.84) };
+            crate::ui::tribe_icons::draw_keyword(cr, k, f64::from(w) / 2.0, f64::from(h) / 2.0, 6.5, c);
+        });
+        let click = GestureClick::new();
+        let weak = Rc::downgrade(self);
+        click.connect_released(move |_, _, _, _| {
+            if let Some(p) = weak.upgrade() {
+                p.toggle(View::Keyword(k));
+            }
+        });
+        b.add_controller(click);
+        let click = GestureClick::new();
+        click.set_button(3);
+        let weak = Rc::downgrade(self);
+        click.connect_released(move |_, _, _, _| {
+            if !ul::on(ul::opt::HALOS, false) {
+                return;
+            }
+            ul::toggle_pin_keyword(k.name());
+            if let Some(p) = weak.upgrade() {
+                p.open(p.view.get());
+            }
+        });
+        b.add_controller(click);
+        b
     }
 
     fn button(self: &Rc<Self>, text: &str, tip: &str, v: View, current: Option<View>) -> Label {
@@ -502,7 +612,7 @@ impl MinionTiersPanel {
         // Overlay windows open at their minimum size, so the list's
         // height has to be its minimum too.
         let (_, nat, _, _) = self.list.measure(Orientation::Vertical, WIDTH);
-        let h = nat.min(self.max_h.get()).max(1);
+        let h = if self.view.get() == Some(View::Search) { self.max_h.get() } else { nat.min(self.max_h.get()).max(1) };
         self.scroller.set_min_content_height(-1);
         self.scroller.set_max_content_height(h);
         self.scroller.set_min_content_height(h);
@@ -548,6 +658,13 @@ impl MinionTiersPanel {
                 self.group("Neutral", None, &neutral, live);
                 let tier_spells: Vec<&PoolCard> = spells().filter(|c| c.tier == t).collect();
                 self.group("Tavern spells", None, &tier_spells, live);
+                if crate::ui::user_layout::on(crate::ui::look::key::TIMEWARPED_IN_TIERS, true) {
+                    let tw: Vec<&Special> = pool
+                        .specials_of(SpecialKind::Timewarped)
+                        .filter(|c| c.tier == t && special_in_lobby(c, lobby))
+                        .collect();
+                    self.special_group("Timewarped", &tw);
+                }
             }
             View::Tribe(tribe) => {
                 for t in 1..=max_tier {
@@ -575,7 +692,259 @@ impl MinionTiersPanel {
             }
             View::Comps => self.comps_list(live),
             View::Comp(id) => self.comp_detail(id, live),
+            View::Trinkets => self.trinkets_list(live),
+            View::DarkGifts => {
+                self.info.set_text("Dark Gifts sit on minions; on last-seen boards a purple diamond marks them.");
+                let all: Vec<&Special> = pool.specials_of(SpecialKind::DarkGift).collect();
+                self.special_group("All Dark Gifts", &all);
+            }
+            View::Timewarped => {
+                for t in 1..=7 {
+                    let cards: Vec<&Special> = pool
+                        .specials_of(SpecialKind::Timewarped)
+                        .filter(|c| c.tier == t && special_in_lobby(c, lobby))
+                        .collect();
+                    self.special_group(&format!("Tier {t}"), &cards);
+                }
+            }
+            View::Search => self.search_list(live),
         }
+    }
+
+    fn trinkets_list(self: &Rc<Self>, live: &Live) {
+        let Some(pool) = minion_pool::pool() else { return };
+        self.info.set_text("Trinkets belong to a player. Opponents' show once a fight reveals them.");
+        let mine: Vec<&Special> = live.trinkets.iter().filter_map(|id| pool.special(id)).collect();
+        self.special_group("Yours", &mine);
+        let names = crate::services::hs_memory::view().names;
+        let me = crate::services::session::own_name();
+        for &(pid, _) in &live.places {
+            let seen: Vec<&Special> = crate::services::game_recap::seen_trinkets(pid).iter().filter_map(|id| pool.special(id)).collect();
+            if seen.is_empty() {
+                continue;
+            }
+            let name = names
+                .iter()
+                .find(|(p, _)| *p == pid)
+                .map(|(_, n)| n.split('#').next().unwrap_or(n).to_string())
+                .unwrap_or_else(|| format!("Player {pid}"));
+            if me.as_deref() == Some(name.as_str()) {
+                continue;
+            }
+            self.special_group(&name, &seen);
+        }
+        let lesser: Vec<&Special> = pool.specials_of(SpecialKind::LesserTrinket).collect();
+        self.special_group("Lesser trinkets", &lesser);
+        let greater: Vec<&Special> = pool.specials_of(SpecialKind::GreaterTrinket).collect();
+        self.special_group("Greater trinkets", &greater);
+    }
+
+    fn search_list(self: &Rc<Self>, live: &Live) {
+        let q = self.query.borrow().clone();
+        if q.trim().is_empty() {
+            self.note("Type a name, tribe, keyword or tier (t4). Esc closes the search.");
+            return;
+        }
+        let hits = search_hits(&q, live);
+        self.info.set_text(&format!("{} matches. Esc closes the search.", hits.len()));
+        if hits.is_empty() {
+            self.note("Nothing matches.");
+            return;
+        }
+        let mut minions: Vec<&PoolCard> = Vec::new();
+        let mut spells: Vec<&PoolCard> = Vec::new();
+        let mut specials: Vec<&Special> = Vec::new();
+        for h in &hits {
+            match h {
+                Hit::Card(c) if c.is_spell => spells.push(c),
+                Hit::Card(c) => minions.push(c),
+                Hit::Special(s) => specials.push(s),
+            }
+        }
+        self.group("Minions", None, &minions, live);
+        self.group("Tavern spells", None, &spells, live);
+        let tw: Vec<&Special> = specials.iter().copied().filter(|s| s.kind == SpecialKind::Timewarped).collect();
+        self.special_group("Timewarped", &tw);
+        let tr: Vec<&Special> = specials
+            .iter()
+            .copied()
+            .filter(|s| matches!(s.kind, SpecialKind::LesserTrinket | SpecialKind::GreaterTrinket))
+            .collect();
+        self.special_group("Trinkets", &tr);
+        let dg: Vec<&Special> = specials.iter().copied().filter(|s| s.kind == SpecialKind::DarkGift).collect();
+        self.special_group("Dark Gifts", &dg);
+    }
+
+    fn special_group(self: &Rc<Self>, title: &str, cards: &[&Special]) {
+        if cards.is_empty() {
+            return;
+        }
+        let h = Label::new(Some(&format!("{title}  {}", cards.len())));
+        h.add_css_class("bgt-mt-group");
+        h.set_xalign(0.0);
+        self.list.append(&h);
+        for c in cards {
+            self.list.append(&self.special_row(c));
+        }
+    }
+
+    /// A trinket, Dark Gift or Timewarped card.
+    fn special_row(self: &Rc<Self>, c: &Special) -> GtkBox {
+        let row = GtkBox::new(Orientation::Horizontal, 5);
+        row.add_css_class("bgt-mt-row");
+        row.set_size_request(-1, ROW_H);
+        let badge = match c.kind {
+            SpecialKind::LesserTrinket => "L".to_string(),
+            SpecialKind::GreaterTrinket => "G".to_string(),
+            SpecialKind::DarkGift => "◆".to_string(),
+            _ if c.tier > 0 => c.tier.to_string(),
+            _ => "·".to_string(),
+        };
+        let tier = Label::new(Some(&badge));
+        tier.add_css_class("bgt-mt-row-tier");
+        match c.kind {
+            SpecialKind::DarkGift => tier.add_css_class("gift"),
+            SpecialKind::LesserTrinket | SpecialKind::GreaterTrinket => tier.add_css_class("trinket"),
+            _ => {}
+        }
+        row.append(&tier);
+        let name = Label::new(Some(&c.name));
+        name.add_css_class("bgt-mt-name");
+        name.set_xalign(0.0);
+        name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        row.append(&name);
+        if c.kind == SpecialKind::Timewarped {
+            row.append(&hourglass());
+        }
+        let spacer = GtkBox::new(Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        row.append(&spacer);
+        if c.kind == SpecialKind::Timewarped && !c.is_spell {
+            let stats = Label::new(Some(&format!("{}/{}", c.attack, c.health)));
+            stats.add_css_class("bgt-mt-stats");
+            row.append(&stats);
+        }
+        row.append(&self.art(&c.card_id));
+        let kind = match c.kind {
+            SpecialKind::LesserTrinket => "lesser trinket".to_string(),
+            SpecialKind::GreaterTrinket => "greater trinket".to_string(),
+            SpecialKind::DarkGift => "Dark Gift".to_string(),
+            SpecialKind::Timewarped if c.is_spell => format!("Timewarped spell, tier {}", c.tier),
+            SpecialKind::Timewarped => format!("Timewarped minion, tier {}", c.tier),
+            SpecialKind::Anomaly => "anomaly".to_string(),
+            SpecialKind::Deity => "deity".to_string(),
+        };
+        self.hover_text(&row, format!("{} ({kind})\n{}", c.name, c.text));
+        let motion = EventControllerMotion::new();
+        let weak = Rc::downgrade(self);
+        let id = c.card_id.clone();
+        let r = row.clone();
+        motion.connect_enter(move |_, _, _| {
+            if let Some(p) = weak.upgrade() {
+                p.show_card(&r, &id, None);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        motion.connect_leave(move |_| {
+            if let Some(p) = weak.upgrade()
+                && !p.layout_preview.get()
+            {
+                p.popup.hide_soon();
+            }
+        });
+        row.add_controller(motion);
+        row
+    }
+
+    /// The search field: click to type (the game gives the keyboard back
+    /// on Esc, Enter or clicking elsewhere).
+    fn wire_search(self: &Rc<Self>) {
+        let click = GestureClick::new();
+        click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(p) = weak.upgrade() {
+                p.start_typing();
+            }
+        });
+        self.search.add_controller(click);
+        let weak = Rc::downgrade(self);
+        self.search.connect_changed(move |e| {
+            if let Some(p) = weak.upgrade() {
+                p.run_search(&e.text());
+            }
+        });
+        let keys = gtk4::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let Some(p) = weak.upgrade() else { return glib::Propagation::Proceed };
+            match key {
+                gtk4::gdk::Key::Escape => {
+                    p.end_search();
+                    glib::Propagation::Stop
+                }
+                gtk4::gdk::Key::Return | gtk4::gdk::Key::KP_Enter => {
+                    crate::ui::layer::release_keyboard();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        self.search.add_controller(keys);
+        let weak = Rc::downgrade(self);
+        crate::ui::look::register("search", move || {
+            if let Some(p) = weak.upgrade() {
+                p.start_typing();
+            }
+        });
+    }
+
+    fn start_typing(self: &Rc<Self>) {
+        if self.view.get() != Some(View::Search) {
+            self.before_search.set(self.view.get());
+            self.view.set(Some(View::Search));
+            self.header_key.borrow_mut().clear();
+            let live = minion_pool::live();
+            self.build_header(&live);
+            self.build_list(&live);
+            game_anchor::refit(&self.window);
+        }
+        // After the window is back on screen.
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(60), move || {
+            if let Some(p) = weak.upgrade() {
+                crate::ui::layer::take_keyboard(&p.window);
+                p.search.grab_focus();
+                p.search.set_position(-1);
+            }
+        });
+    }
+
+    fn run_search(self: &Rc<Self>, q: &str) {
+        if *self.query.borrow() == q {
+            return;
+        }
+        *self.query.borrow_mut() = q.to_string();
+        let live = minion_pool::live();
+        if self.view.get() != Some(View::Search) {
+            self.before_search.set(self.view.get());
+            self.view.set(Some(View::Search));
+            self.build_header(&live);
+            self.build_list(&live);
+            game_anchor::refit(&self.window);
+            return;
+        }
+        self.build_header(&live);
+        self.fill_list(&live);
+        self.scroller.vadjustment().set_value(0.0);
+    }
+
+    fn end_search(self: &Rc<Self>) {
+        crate::ui::layer::release_keyboard();
+        self.query.borrow_mut().clear();
+        self.search.set_text("");
+        let back = self.before_search.take();
+        self.open(back);
     }
 
     fn comps_list(self: &Rc<Self>, live: &Live) {
@@ -970,8 +1339,9 @@ impl MinionTiersPanel {
                 cr.paint().ok();
                 cr.restore().ok();
                 let g = gtk4::cairo::LinearGradient::new(0.0, 0.0, w as f64 * 0.45, 0.0);
-                g.add_color_stop_rgba(0.0, 0.11, 0.09, 0.15, 1.0);
-                g.add_color_stop_rgba(1.0, 0.11, 0.09, 0.15, 0.0);
+                let (br, bg, bb) = if crate::ui::look::obsidian() { crate::ui::look::BG } else { (0.11, 0.09, 0.15) };
+                g.add_color_stop_rgba(0.0, br, bg, bb, 1.0);
+                g.add_color_stop_rgba(1.0, br, bg, bb, 0.0);
                 cr.set_source(&g).ok();
                 cr.rectangle(0.0, 0.0, w as f64, h as f64);
                 cr.fill().ok();
@@ -992,6 +1362,148 @@ impl MinionTiersPanel {
         });
         area
     }
+}
+
+/// A search result.
+enum Hit {
+    Card(&'static PoolCard),
+    Special(&'static Special),
+}
+
+impl Hit {
+    fn tier(&self) -> i32 {
+        match self {
+            Hit::Card(c) => c.tier,
+            Hit::Special(s) => s.tier,
+        }
+    }
+}
+
+/// Lower case without accents ("Spött" -> "spott").
+fn fold(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'Á' | 'À' | 'Â' | 'Ä' | 'Ã' | 'Å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'Ó' | 'Ò' | 'Ô' | 'Ö' | 'Õ' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => 'u',
+            'ý' | 'ÿ' | 'Ý' => 'y',
+            'ñ' | 'Ñ' | 'ň' | 'Ň' => 'n',
+            'č' | 'Č' | 'ç' | 'Ç' => 'c',
+            'š' | 'Š' => 's',
+            'ž' | 'Ž' => 'z',
+            'ř' | 'Ř' => 'r',
+            'ť' | 'Ť' => 't',
+            'ď' | 'Ď' => 'd',
+            'ľ' | 'Ľ' | 'ĺ' | 'Ĺ' => 'l',
+            '’' | '\'' => '\'',
+            c => c.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+/// A keyword typed in full ("taunt", "divine shield").
+fn keyword_named(q: &str) -> Option<Keyword> {
+    let q = fold(q.trim());
+    Keyword::ALL.iter().copied().find(|k| fold(k.name()) == q || fold(k.short()) == q)
+}
+
+/// A Timewarped card fits the lobby (no tribe, a lobby tribe, or the
+/// lobby isn't known yet).
+fn special_in_lobby(c: &Special, lobby: Option<&[Tribe]>) -> bool {
+    match lobby {
+        Some(l) if !c.tribes.is_empty() => c.tribes.iter().any(|t| *t == Tribe::All || l.contains(t)),
+        _ => true,
+    }
+}
+
+/// Everything matching every word of `q`: minions in the lobby, tavern
+/// spells, Timewarped cards, trinkets and Dark Gifts. `t4` / `tier 4`
+/// limit the tier.
+fn search_hits(q: &str, live: &Live) -> Vec<Hit> {
+    let Some(pool) = minion_pool::pool() else { return Vec::new() };
+    let mut words: Vec<String> = fold(q).split_whitespace().map(str::to_string).collect();
+    let mut tier: Option<i32> = None;
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i].clone();
+        let t = w.strip_prefix("tier").or_else(|| w.strip_prefix('t')).and_then(|n| n.parse::<i32>().ok());
+        if let Some(t) = t.filter(|t| (1..=7).contains(t)) {
+            tier = Some(t);
+            words.remove(i);
+        } else if w == "tier" && words.get(i + 1).and_then(|n| n.parse::<i32>().ok()).is_some() {
+            tier = words[i + 1].parse().ok();
+            words.drain(i..=i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    if words.is_empty() && tier.is_none() {
+        return Vec::new();
+    }
+    let lobby = live.known_tribes();
+    let max_tier = shown_max_tier(live);
+    let fits = |hay: String, t: i32| -> bool { tier.is_none_or(|x| x == t) && words.iter().all(|w| hay.contains(w.as_str())) };
+    let mut out = Vec::new();
+    for c in &pool.cards {
+        if c.tier > max_tier || !c.in_mode(live.duos) || (!c.is_spell && !c.in_lobby(lobby)) {
+            continue;
+        }
+        let kws: Vec<&str> = c.keywords.iter().map(|k| k.name()).collect();
+        let tribes: Vec<&str> = c.tribes.iter().map(|t| t.name()).collect();
+        let hay = fold(&format!(
+            "{} {} {} {} {}",
+            c.name,
+            c.text,
+            tribes.join(" "),
+            kws.join(" "),
+            if c.is_spell { "spell tavern spell" } else { "minion" }
+        ));
+        if fits(hay, c.tier) {
+            out.push(Hit::Card(c));
+        }
+    }
+    for s in &pool.specials {
+        let kind = match s.kind {
+            SpecialKind::Timewarped => "timewarped",
+            SpecialKind::LesserTrinket => "trinket lesser",
+            SpecialKind::GreaterTrinket => "trinket greater",
+            SpecialKind::DarkGift => "dark gift",
+            SpecialKind::Anomaly | SpecialKind::Deity => continue,
+        };
+        if s.kind == SpecialKind::Timewarped && !special_in_lobby(s, lobby) {
+            continue;
+        }
+        let tribes: Vec<&str> = s.tribes.iter().map(|t| t.name()).collect();
+        let hay = fold(&format!("{} {} {} {}", s.name, s.text, tribes.join(" "), kind));
+        if fits(hay, s.tier) {
+            out.push(Hit::Special(s));
+        }
+    }
+    out.truncate(120);
+    out
+}
+
+/// A small hourglass (Timewarped).
+fn hourglass() -> DrawingArea {
+    let a = DrawingArea::new();
+    a.set_content_width(10);
+    a.set_content_height(14);
+    a.set_valign(gtk4::Align::Center);
+    a.set_tooltip_text(Some("Timewarped"));
+    a.set_draw_func(|_, cr, w, h| {
+        let (w, h) = (f64::from(w), f64::from(h));
+        cr.set_source_rgb(0.48, 0.83, 0.91);
+        cr.set_line_width(1.4);
+        cr.move_to(1.0, 1.0);
+        cr.line_to(w - 1.0, 1.0);
+        cr.line_to(1.0, h - 1.0);
+        cr.line_to(w - 1.0, h - 1.0);
+        cr.close_path();
+        let _ = cr.stroke();
+    });
+    a
 }
 
 /// A view another panel asked for ("comps", "tier3", ...), opened on the
@@ -1085,4 +1597,9 @@ window.bgt-mt-card-window { background-color: rgb(20, 16, 28); }
 .bgt-mt-tribe.undead, .bgt-mt-group.undead { color: #c7d0d8; }
 .bgt-mt-tribe.aberration, .bgt-mt-group.aberration { color: #b9e86a; }
 .bgt-mt-tribe.active { color: #ffffff; }
+.bgt-mt-tier.has-match { box-shadow: inset 0 -2px 0 0 #5bd68a; }
+.bgt-mt-btn.match { box-shadow: inset 0 0 0 1px #5bd68a; color: #ffffff; }
+.bgt-mt-row-tier.gift { background-color: #b784f2; }
+.bgt-mt-row-tier.trinket { background-color: #8fa6c9; }
+entry.bgt-mt-search { background-color: rgb(20, 16, 28); color: #e8e2f2; border: 1px solid #4a3d5e; min-height: 22px; padding: 0 6px; }
 ";

@@ -183,6 +183,7 @@ impl SessionRecap {
 
     fn tick(&self) {
         let on = ul::on(opt::SESSION, true)
+            && !crate::ui::look::column()
             && ul::choice(opt::SESSION_LOOK, "new") != "classic"
             && std::env::var("BGT_SESSION").map(|v| v != "0").unwrap_or(true);
         let game = GAME_GEOMETRY.lock().ok().and_then(|g| *g);
