@@ -1012,44 +1012,77 @@ fn main() -> glib::ExitCode {
 
         // The game's memory says which portrait is hovered: show that
         // player's last board (more exact than the mouse-position guess).
+        // Clicking a portrait pins its board open until clicked again or
+        // closed.
         {
             let popup = Rc::clone(&opponent_popup);
             let boards = Arc::clone(&opponent_boards);
             let list = Rc::clone(&opponent_list);
+            let show_for: Rc<dyn Fn(i32) -> bool> = Rc::new(move |id: i32| {
+                // The game knows every player; the log only learns about
+                // an opponent once you've fought them, so an opponent not
+                // fought yet still gets the popup (tiers and triples from
+                // the game, "Not fought yet" for the board).
+                let view = battlegrounds_tracker::services::hs_memory::view();
+                let mem_name = view
+                    .names
+                    .iter()
+                    .find(|(pid, _)| *pid == id)
+                    .map(|(_, n)| n.split('#').next().unwrap_or(n).to_string());
+                let opp = list.opponent_by_player(id);
+                let Some(name) = mem_name.or_else(|| opp.as_ref().map(|o| o.display_name.clone())) else {
+                    return false;
+                };
+                // Your own portrait: nothing to show.
+                if opp.is_none() && battlegrounds_tracker::services::session::own_name().as_deref() == Some(name.as_str()) {
+                    return false;
+                }
+                let snapshot = boards.current_snapshot(id);
+                let hero = snapshot.as_ref().map(|s| {
+                    let history = boards.history(&s.game_id, id);
+                    resolve_hero_display(s, &history)
+                });
+                popup.show(&name, Some(id), snapshot.as_ref(), hero.as_ref(), 0, 0);
+                true
+            });
+            let popup = Rc::clone(&opponent_popup);
+            let show = Rc::clone(&show_for);
             let rx = battlegrounds_tracker::services::hs_memory::hover_receiver();
             glib::spawn_future_local(async move {
                 while let Ok(player) = rx.recv().await {
-                    let Some(id) = player else {
-                        popup.hide();
-                        continue;
-                    };
-                    // The game knows every player; the log only learns about
-                    // an opponent once you've fought them, so an opponent not
-                    // fought yet still gets the popup (tiers and triples from
-                    // the game, "Not fought yet" for the board).
-                    let view = battlegrounds_tracker::services::hs_memory::view();
-                    let mem_name = view
-                        .names
-                        .iter()
-                        .find(|(pid, _)| *pid == id)
-                        .map(|(_, n)| n.split('#').next().unwrap_or(n).to_string());
-                    let opp = list.opponent_by_player(id);
-                    let Some(name) = mem_name.or_else(|| opp.as_ref().map(|o| o.display_name.clone())) else {
-                        popup.hide();
-                        continue;
-                    };
-                    // Your own portrait: nothing to show.
-                    if opp.is_none() && battlegrounds_tracker::services::session::own_name().as_deref() == Some(name.as_str()) {
-                        popup.hide();
-                        continue;
+                    popup.set_hovered(player);
+                    let shown = player.is_some_and(|id| show(id));
+                    if !shown {
+                        match popup.pinned() {
+                            Some(p) => {
+                                show(p);
+                            }
+                            None => popup.hide(),
+                        }
                     }
-                    let snapshot = boards.current_snapshot(id);
-                    let hero = snapshot.as_ref().map(|s| {
-                        let history = boards.history(&s.game_id, id);
-                        resolve_hero_display(s, &history)
-                    });
-                    popup.show(&name, Some(id), snapshot.as_ref(), hero.as_ref(), 0, 0);
                 }
+            });
+            // Click on a hovered portrait: pin / unpin its board.
+            let popup = Rc::clone(&opponent_popup);
+            let show = Rc::clone(&show_for);
+            let was_down = std::cell::Cell::new(false);
+            glib::timeout_add_local(Duration::from_millis(60), move || {
+                use battlegrounds_tracker::ui::user_layout as ul;
+                if !battlegrounds_tracker::services::minion_pool::live().in_game {
+                    popup.unpin();
+                    was_down.set(false);
+                    return glib::ControlFlow::Continue;
+                }
+                let down = popup.hovered().is_some() && battlegrounds_tracker::ui::layer::left_button_down();
+                if down && !was_down.get()
+                    && ul::on(battlegrounds_tracker::ui::look::key::BOARD_PIN, true)
+                    && let Some(h) = popup.hovered()
+                {
+                    popup.toggle_pin(h);
+                    show(h);
+                }
+                was_down.set(down);
+                glib::ControlFlow::Continue
             });
         }
 

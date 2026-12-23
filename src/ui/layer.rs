@@ -206,6 +206,19 @@ pub fn set_click_through(window: &impl IsA<gtk4::Window>, through: bool) {
     }
 }
 
+/// Lets clicks through to the game everywhere but `rect` (x, y, w, h in
+/// window pixels); `None` puts the panel's normal input back.
+pub fn set_input_rect(window: &gtk4::Window, rect: Option<(i32, i32, i32, i32)>) {
+    let Some(surface) = window.surface() else { return };
+    match rect {
+        Some((x, y, w, h)) if !edit_mode() => {
+            let r = gtk4::cairo::RectangleInt::new(x.max(0), y.max(0), w.max(1), h.max(1));
+            surface.set_input_region(&gtk4::cairo::Region::create_rectangle(&r));
+        }
+        _ => apply_input(window),
+    }
+}
+
 /// Gives an overlay window the keyboard (typing in the minion search):
 /// override-redirect windows never get it from the window manager.
 pub fn take_keyboard(window: &gtk4::Window) {
@@ -216,6 +229,23 @@ pub fn take_keyboard(window: &gtk4::Window) {
         let _ = c.set_input_focus(InputFocus::PARENT, xid, x11rb::CURRENT_TIME);
         let _ = c.flush();
     });
+}
+
+/// The left mouse button is down (anywhere on screen).
+pub fn left_button_down() -> bool {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask};
+    let mut down = false;
+    with_x11(|c| {
+        let root = c.setup().roots.first().map(|r| r.root);
+        if let Some(root) = root
+            && let Ok(cookie) = c.query_pointer(root)
+            && let Ok(r) = cookie.reply()
+        {
+            down = r.mask.contains(KeyButMask::BUTTON1);
+        }
+    });
+    down
 }
 
 /// Hands the keyboard back (to the window under the mouse, i.e. the game).

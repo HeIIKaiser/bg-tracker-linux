@@ -659,6 +659,8 @@ pub struct Live {
     pub deity: Option<i32>,
     /// Your trinkets (card ids).
     pub trinkets: Vec<String>,
+    /// Your player number.
+    pub me: Option<i32>,
 }
 
 /// One card in Bob's shop, for placing things over it.
@@ -926,6 +928,7 @@ pub fn observe_state(state: &GameState) {
         trinkets: me
             .and_then(|p| crate::services::game_recap::trinkets(state).remove(&p.player_number))
             .unwrap_or_default(),
+        me: me.map(|p| p.player_number),
     };
     // Tier progression: a new game starts over, then every player's tier.
     if live.in_game && !t.live.in_game {
@@ -967,6 +970,7 @@ pub fn observe_state(state: &GameState) {
         || live.anomaly != t.live.anomaly
         || live.deity != t.live.deity
         || live.trinkets != t.live.trinkets
+        || live.me != t.live.me
         || live.duos != t.live.duos;
     if changed {
         if live.tribes != t.live.tribes {

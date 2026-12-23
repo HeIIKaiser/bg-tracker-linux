@@ -88,6 +88,8 @@ pub struct TileSpec {
     pub golden: bool,
     /// Single-letter keyword pip codes ('T', 'D', 'P', …) in display order.
     pub keyword_codes: String,
+    /// The Dark Gift on it (gift card id), if any.
+    pub gift: Option<String>,
 }
 
 /// Pure render spec for one board: header info + tiles in board order.
@@ -126,6 +128,7 @@ pub fn build_board_spec(snapshot: &BoardSnapshot, hero: Option<&HeroDisplay>) ->
                 .filter(|(_, fits)| fits(m))
                 .map(|(code, _)| code.to_string())
                 .collect(),
+            gift: m.dark_gifts.first().cloned(),
         })
         .collect();
 
@@ -614,7 +617,40 @@ fn build_tile(tile: &TileSpec, card_art: &Arc<CardArtService>) -> gtk4::Widget {
         cleave: has('C'),
     };
     let art = ArtTile::new_minion(look, tile.golden, &tile.card_id);
-    tile_box.append(art.as_widget());
+    match tile.gift.as_ref().filter(|_| crate::ui::user_layout::on(crate::ui::look::key::GIFT_MARKS, true)) {
+        Some(gift) => {
+            // A purple diamond over the minion: it carries a Dark Gift.
+            let overlay = gtk4::Overlay::new();
+            overlay.set_child(Some(art.as_widget()));
+            let mark = DrawingArea::new();
+            mark.set_content_width(18);
+            mark.set_content_height(18);
+            mark.set_halign(gtk4::Align::Start);
+            mark.set_valign(gtk4::Align::Start);
+            mark.set_margin_start(4);
+            mark.set_margin_top(4);
+            mark.set_draw_func(|_, cr, w, h| {
+                let (cx, cy, r) = (f64::from(w) / 2.0, f64::from(h) / 2.0, f64::from(w.min(h)) / 2.0 - 1.5);
+                cr.move_to(cx, cy - r);
+                cr.line_to(cx + r, cy);
+                cr.line_to(cx, cy + r);
+                cr.line_to(cx - r, cy);
+                cr.close_path();
+                cr.set_source_rgb(0.16, 0.09, 0.25);
+                let _ = cr.fill_preserve();
+                cr.set_source_rgb(0.72, 0.52, 0.95);
+                cr.set_line_width(1.6);
+                let _ = cr.stroke();
+            });
+            let gift_name = crate::services::minion_pool::pool()
+                .and_then(|p| p.special(gift).map(|g| format!("Dark Gift: {}\n{}", g.name, g.text)))
+                .unwrap_or_else(|| "Dark Gift".to_string());
+            mark.set_tooltip_text(Some(&gift_name));
+            overlay.add_overlay(&mark);
+            tile_box.append(&overlay);
+        }
+        None => tile_box.append(art.as_widget()),
+    }
 
     // Name under the minion; also the readable fallback without art.
     let caption_text = crate::services::minion_pool::pool()
@@ -665,6 +701,17 @@ pub struct OpponentBoardPopup {
     game_geometry: Cell<Option<GameGeometry>>,
     /// Up in layout mode with a sample board, to be moved and resized.
     layout_sample: Cell<bool>,
+    /// Their trinkets (new look).
+    trinkets_label: Label,
+    /// "Pinned" and the close button (pinned boards only).
+    pin_box: GtkBox,
+    close_btn: Label,
+    /// Player whose board stays up until closed (click a portrait).
+    pinned: Rc<Cell<Option<i32>>>,
+    /// Portrait under the mouse now.
+    hovered: Cell<Option<i32>>,
+    /// Player shown now.
+    showing: Cell<Option<i32>>,
 }
 
 impl OpponentBoardPopup {
@@ -757,6 +804,18 @@ impl OpponentBoardPopup {
         meta.append(&ghost_label);
         header.append(&names);
         header.append(&meta);
+        // Pinned: a chip and a close button.
+        let pin_box = GtkBox::new(Orientation::Horizontal, 6);
+        pin_box.set_valign(gtk4::Align::Center);
+        let chip = Label::new(Some("Pinned"));
+        chip.add_css_class("opp-pinned");
+        let close_btn = Label::new(Some("✕"));
+        close_btn.add_css_class("opp-close");
+        close_btn.set_tooltip_text(Some("Close (or click the portrait again)"));
+        pin_box.append(&chip);
+        pin_box.append(&close_btn);
+        pin_box.set_visible(false);
+        header.append(&pin_box);
 
         // New look: tavern tier timeline (T1..T6/7 with the turn reached),
         // triples and main tribe.
@@ -786,7 +845,12 @@ impl OpponentBoardPopup {
         tiers_label.set_halign(gtk4::Align::Start);
         tiers_label.set_visible(false);
 
+        let trinkets_label = Label::new(None::<&str>);
+        trinkets_label.add_css_class("opp-trinkets");
+        trinkets_label.set_halign(gtk4::Align::Start);
+        trinkets_label.set_visible(false);
         container.append(&header);
+        container.append(&trinkets_label);
         container.append(&tiers_label);
         container.append(&timeline);
         container.append(&board_box);
@@ -794,6 +858,17 @@ impl OpponentBoardPopup {
 
         window.set_child(Some(&container));
         window.set_visible(false);
+        let pinned: Rc<Cell<Option<i32>>> = Rc::default();
+        {
+            let click = gtk4::GestureClick::new();
+            let pinned = Rc::clone(&pinned);
+            let w = window.clone();
+            click.connect_released(move |_, _, _, _| {
+                pinned.set(None);
+                w.set_visible(false);
+            });
+            close_btn.add_controller(click);
+        }
 
         Self {
             window,
@@ -815,7 +890,68 @@ impl OpponentBoardPopup {
             name_db_started: Cell::new(false),
             game_geometry: Cell::new(None),
             layout_sample: Cell::new(false),
+            trinkets_label,
+            pin_box,
+            close_btn,
+            pinned,
+            hovered: Cell::new(None),
+            showing: Cell::new(None),
         }
+    }
+
+    /// The board pinned open, if any.
+    pub fn pinned(&self) -> Option<i32> {
+        self.pinned.get()
+    }
+
+    /// Notes which portrait is under the mouse (for click-to-pin).
+    pub fn set_hovered(&self, player: Option<i32>) {
+        self.hovered.set(player);
+    }
+
+    pub fn hovered(&self) -> Option<i32> {
+        self.hovered.get()
+    }
+
+    /// Pins `player`'s board open, or unpins it when it already is.
+    /// Returns whether it's pinned now.
+    pub fn toggle_pin(&self, player: i32) -> bool {
+        if self.pinned.get() == Some(player) {
+            self.pinned.set(None);
+            false
+        } else {
+            self.pinned.set(Some(player));
+            true
+        }
+    }
+
+    /// Forgets the pin (a new game).
+    pub fn unpin(&self) {
+        self.pinned.set(None);
+    }
+
+    /// Pinned look and the mouse: a pinned board lets clicks through to
+    /// the game except on its close button.
+    fn sync_pin(&self) {
+        let pinned = self.pinned.get().is_some() && self.pinned.get() == self.showing.get();
+        self.pin_box.set_visible(pinned);
+        if pinned {
+            self.container.add_css_class("pinned");
+        } else {
+            self.container.remove_css_class("pinned");
+        }
+        let w = self.window.clone();
+        let btn = self.close_btn.clone();
+        glib::idle_add_local_once(move || {
+            let rect = if pinned {
+                btn.compute_bounds(&w).map(|b| {
+                    (b.x() as i32 - 6, b.y() as i32 - 6, b.width() as i32 + 12, b.height() as i32 + 12)
+                })
+            } else {
+                None
+            };
+            crate::ui::layer::set_input_rect(&w, rect);
+        });
     }
 
     /// Shows the popup with the given opponent's board snapshot.
@@ -858,7 +994,23 @@ impl OpponentBoardPopup {
         Self::clear_board(&self.board_box);
 
         let player = player.or(snapshot.map(|s| s.player_number));
+        self.showing.set(player);
         let new_look = crate::ui::user_layout::choice(crate::ui::user_layout::opt::BOARD_LOOK, "new") != "classic";
+        // Their trinkets (seen in fights this game).
+        let trinkets: Vec<String> = player
+            .map(crate::services::game_recap::seen_trinkets)
+            .unwrap_or_default()
+            .into_iter()
+            .chain(snapshot.map(|s| s.trinkets.clone()).unwrap_or_default())
+            .filter_map(|id| crate::services::minion_pool::pool().and_then(|p| p.special(&id)).map(|t| t.name.clone()))
+            .fold(Vec::new(), |mut v, n| {
+                if !v.contains(&n) {
+                    v.push(n);
+                }
+                v
+            });
+        self.trinkets_label.set_text(&trinkets.iter().map(|t| format!("◆ {t}")).collect::<Vec<_>>().join("    "));
+        self.trinkets_label.set_visible(new_look && !trinkets.is_empty());
         let tiers = player.and_then(crate::services::tier_history::line);
         self.tiers_label.set_text(tiers.as_deref().unwrap_or(""));
         self.tiers_label.set_visible(tiers.is_some() && !new_look);
@@ -911,6 +1063,7 @@ impl OpponentBoardPopup {
 
         // Position the popup at top-center of game window
         self.position_at_top_center();
+        self.sync_pin();
 
         // Show the window using present() - avoid set_visible() due to
         // gtk4-layer-shell issues:
@@ -932,6 +1085,9 @@ impl OpponentBoardPopup {
     /// look: just the title, a note and the board.
     pub fn show_warband(&self, title: &str, note: &str, snapshot: &BoardSnapshot) {
         Self::clear_board(&self.board_box);
+        self.showing.set(None);
+        self.trinkets_label.set_visible(false);
+        self.pin_box.set_visible(false);
         self.container.add_css_class("new-look");
         self.name_label.set_max_width_chars(40);
         self.name_label.set_text(title);
@@ -1216,7 +1372,8 @@ struct Timeline {
 /// under them, the current one ringed; triples and tribe at the right.
 fn draw_timeline(cr: &cairo::Context, t: &Timeline, w: f64, h: f64) {
     use crate::ui::tribe_icons;
-    cr.set_source_rgb(0.09, 0.07, 0.13);
+    let (br, bg, bb) = if crate::ui::look::obsidian() { (0.07, 0.078, 0.10) } else { (0.09, 0.07, 0.13) };
+    cr.set_source_rgb(br, bg, bb);
     let _ = cr.paint();
     let max = t.max_tier.max(6);
     let reached = |tier: i32| -> Option<i32> {
@@ -1304,6 +1461,11 @@ fn draw_timeline(cr: &cairo::Context, t: &Timeline, w: f64, h: f64) {
 /// mirror the shared theme (`theme::colors::BG_PRIMARY` / `BORDER_PANEL`),
 /// matching the opponents list panel.
 pub const BOARD_POPUP_CSS: &str = r#"
+.opp-pinned { font-size: 11px; font-weight: bold; color: #1a1206; background-color: #e8b54a; padding: 2px 8px; border-radius: 9px; }
+.opp-close { font-size: 14px; color: #c9cdd6; padding: 2px 8px; border-radius: 7px; background-color: rgba(255,255,255,0.06); }
+.opp-close:hover { color: #ffffff; background-color: rgba(255,255,255,0.14); }
+.opp-trinkets { font-size: 12px; color: #c9cdd6; }
+.opponent-board-popup.pinned { border-color: #e8b54a; }
 .opponent-board-popup-window {
     background-color: transparent;
 }

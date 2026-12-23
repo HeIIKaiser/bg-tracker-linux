@@ -43,6 +43,8 @@ const LOBBY_H: i32 = 50;
 struct Badge {
     tier: Option<i32>,
     tribe: Option<(Tribe, i32)>,
+    /// Trinkets seen for this player (new look).
+    trinkets: usize,
 }
 
 /// Draw a small pair of crossed swords beside the tier shield.
@@ -118,12 +120,13 @@ impl PortraitTribes {
             // One shared name: dragging one badge in layout mode moves them all.
             let window = overlay_window("Battlegrounds Portrait Tribes", "battlegrounds-tracker-portrait-tribes");
             let area = DrawingArea::new();
-            area.set_content_width(BADGE_W);
+            area.set_content_width(BADGE_W + 14);
             area.set_content_height(BADGE_H);
             let data: Rc<RefCell<Badge>> = Rc::default();
             let d = Rc::clone(&data);
             area.set_draw_func(move |_, cr, _w, _h| {
-                cr.set_source_rgb(12.0 / 255.0, 10.0 / 255.0, 16.0 / 255.0);
+                let (r, g, b0) = if crate::ui::look::obsidian() { crate::ui::look::BG } else { (12.0 / 255.0, 10.0 / 255.0, 16.0 / 255.0) };
+                cr.set_source_rgb(r, g, b0);
                 let _ = cr.paint();
                 let b = d.borrow();
                 if let Some(tier) = b.tier {
@@ -132,6 +135,25 @@ impl PortraitTribes {
                 if let Some((tribe, count)) = b.tribe {
                     tribe_icons::draw_icon(cr, style(), tribe, 13.0, 47.0, 11.0);
                     tribe_icons::outlined_text(cr, &count.to_string(), 26.0, 52.0, 14.0);
+                }
+                if b.trinkets > 0 {
+                    // A gold diamond with the number of trinkets seen.
+                    let (cx, cy, r) = (44.0, 12.0, 8.0);
+                    cr.move_to(cx, cy - r);
+                    cr.line_to(cx + r, cy);
+                    cr.line_to(cx, cy + r);
+                    cr.line_to(cx - r, cy);
+                    cr.close_path();
+                    cr.set_source_rgb(0.91, 0.71, 0.29);
+                    let _ = cr.fill();
+                    cr.set_source_rgb(0.1, 0.07, 0.02);
+                    cr.select_font_face("Sans", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+                    cr.set_font_size(10.0);
+                    let t = b.trinkets.to_string();
+                    if let Ok(e) = cr.text_extents(&t) {
+                        cr.move_to(cx - e.width() / 2.0 - e.x_bearing(), cy + e.height() / 2.0);
+                        let _ = cr.show_text(&t);
+                    }
                 }
             });
             window.set_child(Some(&area));
@@ -160,7 +182,8 @@ impl PortraitTribes {
         let lobby_tribes: Rc<RefCell<Vec<Tribe>>> = Rc::default();
         let lt = Rc::clone(&lobby_tribes);
         lobby_area.set_draw_func(move |_, cr, _w, _h| {
-            cr.set_source_rgb(12.0 / 255.0, 10.0 / 255.0, 16.0 / 255.0);
+            let (r, g, b) = if crate::ui::look::obsidian() { crate::ui::look::BG } else { (12.0 / 255.0, 10.0 / 255.0, 16.0 / 255.0) };
+            cr.set_source_rgb(r, g, b);
             let _ = cr.paint();
             for (i, t) in lt.borrow().iter().enumerate() {
                 let x = 6.0 + f64::from(LOBBY_STEP) * (i as f64 + 0.5);
@@ -230,8 +253,22 @@ impl PortraitTribes {
         let view = hs_memory::view();
         let lobby: Vec<Tribe> = if live.tribes_exact && lobby_on { live.tribes.clone() } else { Vec::new() };
         // Duos lays the leaderboard out in teams; only the lobby row there.
+        let trinket_badges = crate::ui::look::obsidian() && user_layout::on(crate::ui::look::key::TRINKET_BADGES, true);
         let badges: Vec<Option<Badge>> = (1..=8)
-            .map(|place| if live.duos || !badges_on { None } else { badge_for(&view.tiles, place) })
+            .map(|place| {
+                if live.duos || !badges_on {
+                    return None;
+                }
+                let mut b = badge_for(&view.tiles, place)?;
+                if trinket_badges && let Some(pid) = player_at_place(&view.tiles, &live.places, place) {
+                    b.trinkets = if Some(pid) == live.me {
+                        live.trinkets.len()
+                    } else {
+                        crate::services::game_recap::seen_trinkets(pid).len()
+                    };
+                }
+                Some(b)
+            })
             .collect();
         let swords_place = if !live.duos && (last_on || crate::ui::layer::edit_mode()) {
             (1..=8).find(|&place| {
@@ -247,8 +284,9 @@ impl PortraitTribes {
         (game.x, game.y, game.width, game.height).hash(&mut h);
         format!("{style:?}{lobby:?}").hash(&mut h);
         for b in &badges {
-            b.as_ref().map(|b| (b.tier, b.tribe.map(|(t, n)| (format!("{t:?}"), n)))).hash(&mut h);
+            b.as_ref().map(|b| (b.tier, b.tribe.map(|(t, n)| (format!("{t:?}"), n)), b.trinkets)).hash(&mut h);
         }
+        crate::ui::look::obsidian().hash(&mut h);
         swords_place.hash(&mut h);
         self.art_rev.get().hash(&mut h);
         // Right of the name/rating tags when they show, so the rank stays
@@ -305,6 +343,7 @@ fn badge_for(tiles: &[TileInfo], place: i32) -> Option<Badge> {
     let b = Badge {
         tier: t.tier,
         tribe: t.tribe.and_then(|(race, n)| Some((Tribe::from_race_id(race)?, n))),
+        trinkets: 0,
     };
     (b.tier.is_some() || b.tribe.is_some()).then_some(b)
 }
@@ -331,9 +370,9 @@ mod tests {
             TileInfo { player_id: 4, place: 2, tier: None, tribe: None, triples: None },
             TileInfo { player_id: 5, place: 3, tier: Some(2), tribe: Some((999, 2)), triples: None },
         ];
-        assert_eq!(badge_for(&tiles, 1), Some(Badge { tier: Some(5), tribe: Some((Tribe::Pirate, 5)) }));
+        assert_eq!(badge_for(&tiles, 1), Some(Badge { tier: Some(5), tribe: Some((Tribe::Pirate, 5)), trinkets: 0 }));
         assert_eq!(badge_for(&tiles, 2), None);
-        assert_eq!(badge_for(&tiles, 3), Some(Badge { tier: Some(2), tribe: None }));
+        assert_eq!(badge_for(&tiles, 3), Some(Badge { tier: Some(2), tribe: None, trinkets: 0 }));
         assert_eq!(badge_for(&tiles, 4), None);
     }
 }

@@ -44,7 +44,7 @@ fn main() -> glib::ExitCode {
             m("BG33_893", 779, 526, false, &|_| {}),
             m("BGS_004", 1100, 754, true, &|x| x.divine_shield = true),
             m("BG28_300", 12, 9, false, &|x| x.taunt = true),
-            m("BG32_237", 6, 3, false, &|x| { x.reborn = true; x.venomous = true; }),
+            m("BG32_237", 6, 3, false, &|x| { x.reborn = true; x.venomous = true; if std::env::var("DEMO_OBSIDIAN").is_ok() { x.dark_gifts = vec!["BG36_MidGameEffect_000t9".into()]; } }),
             m("BG26_524", 45, 47, true, &|x| { x.taunt = true; x.divine_shield = true; x.windfury = true }),
             m("BG32_891", 3, 4, false, &|_| {}),
             m("BG37_180", 1, 7, false, &|x| x.stealth = true),
@@ -74,6 +74,22 @@ fn main() -> glib::ExitCode {
             battlegrounds_tracker::services::minion_pool::demo_set_live(battlegrounds_tracker::services::minion_pool::Live {
                 in_game: true, turn: 13, max_tier: 6, ..Default::default()
             });
+            if std::env::var("DEMO_OBSIDIAN").is_ok() {
+                battlegrounds_tracker::ui::look::set_look(true);
+                let trinkets: Vec<String> = battlegrounds_tracker::services::minion_pool::pool()
+                    .map(|p| {
+                        p.specials_of(battlegrounds_tracker::services::minion_pool::SpecialKind::LesserTrinket)
+                            .take(1)
+                            .chain(p.specials_of(battlegrounds_tracker::services::minion_pool::SpecialKind::GreaterTrinket).take(1))
+                            .map(|t| t.card_id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                battlegrounds_tracker::services::game_recap::note_trinkets(3, &trinkets);
+                if std::env::var("DEMO_PIN").is_ok() {
+                    p.toggle_pin(3);
+                }
+            }
             if std::env::var("DEMO_CLASSIC").is_ok() {
                 battlegrounds_tracker::ui::user_layout::set_choice("board_look", "classic");
             } else {

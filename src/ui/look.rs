@@ -40,6 +40,8 @@ pub mod key {
     pub const TRINKET_BADGES: &str = "trinket_badges";
     /// Dark Gift marks on last-seen boards.
     pub const GIFT_MARKS: &str = "gift_marks";
+    /// Clicking a portrait pins its board open.
+    pub const BOARD_PIN: &str = "board_pin";
     /// MMR graph in the column's session part.
     pub const MMR_GRAPH: &str = "mmr_graph";
     /// Tribes in the column: "split" (in / out rows) or "in" (in only).
