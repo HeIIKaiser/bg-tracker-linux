@@ -28,6 +28,8 @@ use crate::ui::user_layout::{self as ul, TribeIcons, opt};
 
 /// Left of the leaderboard (1080p units).
 const ANCHOR: GameAnchor = GameAnchor::TopLeft { x: 6.0, y: 64.0 };
+/// The bell and menu: top right, above the minion list.
+const CORNER: GameAnchor = GameAnchor::TopRight { right: 8.0, y: 6.0 };
 const WIDTH: i32 = 214;
 /// Places shown in the session part.
 const PLACES: usize = 6;
@@ -47,6 +49,8 @@ struct Data {
 
 pub struct Column {
     window: Window,
+    /// Bell and ☰ at the top right, the menu dropping down from there.
+    corner: Window,
     turn: Label,
     bell: DrawingArea,
     menu_btn: DrawingArea,
@@ -252,7 +256,7 @@ impl Column {
         bell.set_tooltip_text(Some("Updates and patch notes"));
         let d = Rc::clone(&data);
         bell.set_draw_func(move |_, cr, w, h| draw_bell(cr, f64::from(w), f64::from(h), d.borrow().update_ready));
-        on_click(&bell, || crate::ui::panels::patch_notes::open());
+        on_click(&bell, crate::ui::panels::patch_notes::open);
         let menu_btn = DrawingArea::new();
         menu_btn.set_content_width(28);
         menu_btn.set_content_height(28);
@@ -261,19 +265,41 @@ impl Column {
         let d = Rc::clone(&data);
         menu_btn.set_draw_func(move |_, cr, w, h| draw_menu_icon(cr, f64::from(w), f64::from(h), d.borrow().menu_open));
         head.append(&turn);
-        head.append(&bell);
-        head.append(&menu_btn);
         outer.append(&head);
 
-        // The menu (hidden until ☰).
+        // Top right: bell and ☰, with the menu dropping down under them.
+        let corner = Window::builder().title("Battlegrounds Menu").decorated(false).resizable(false).build();
+        corner.init_layer_shell();
+        corner.set_layer(Layer::Overlay);
+        corner.set_namespace("battlegrounds-tracker-menu");
+        corner.set_exclusive_zone(-1);
+        corner.set_keyboard_mode(KeyboardMode::None);
+        corner.set_anchor(Edge::Top, true);
+        corner.set_anchor(Edge::Right, true);
+        corner.set_anchor(Edge::Left, false);
+        corner.set_anchor(Edge::Bottom, false);
+        corner.add_css_class("bgt-col-window");
+        let corner_box = GtkBox::new(Orientation::Vertical, 0);
+        corner_box.add_css_class("bgt-col");
+        let icons = GtkBox::new(Orientation::Horizontal, 2);
+        icons.set_halign(gtk4::Align::End);
+        icons.set_margin_start(6);
+        icons.set_margin_end(6);
+        icons.set_margin_top(4);
+        icons.set_margin_bottom(4);
+        icons.append(&bell);
+        icons.append(&menu_btn);
+        corner_box.append(&icons);
         let menu = GtkBox::new(Orientation::Vertical, 1);
         menu.set_margin_start(6);
         menu.set_margin_end(6);
         menu.set_margin_bottom(6);
+        menu.set_size_request(WIDTH - 12, -1);
         menu.set_visible(false);
         let panels_menu = GtkBox::new(Orientation::Vertical, 0);
         panels_menu.set_visible(false);
-        outer.append(&menu);
+        corner_box.append(&menu);
+        corner.set_child(Some(&corner_box));
 
         // Lobby tribes.
         let tribes_sec = section();
@@ -396,6 +422,7 @@ impl Column {
 
         let panel = Rc::new(Self {
             window,
+            corner,
             turn,
             bell,
             menu_btn,
@@ -470,7 +497,7 @@ impl Column {
         self.menu.set_visible(open);
         self.menu_btn.queue_draw();
         self.key.set(u64::MAX);
-        game_anchor::refit(&self.window);
+        game_anchor::refit(&self.corner);
     }
 
     fn build_menu(self: &Rc<Self>) {
@@ -573,6 +600,7 @@ impl Column {
         while let Some(c) = self.panels_menu.first_child() {
             self.panels_menu.remove(&c);
         }
+        #[allow(clippy::type_complexity)]
         let toggles: Vec<(&str, bool, Box<dyn Fn(bool)>)> = vec![
             ("Minion list", !ul::minions_hidden(), Box::new(|v| ul::set_minions_hidden(!v))),
             ("Names & ratings by the portraits", !ul::ratings_hidden(), Box::new(|v| ul::set_ratings_hidden(!v))),
@@ -621,6 +649,9 @@ impl Column {
             if self.window.is_visible() {
                 self.window.set_visible(false);
                 hover_game(None);
+            }
+            if self.corner.is_visible() {
+                self.corner.set_visible(false);
             }
             self.key.set(u64::MAX);
             return;
@@ -762,6 +793,8 @@ impl Column {
         self.bell.queue_draw();
         game_anchor::place(&self.window, &game, ANCHOR);
         game_anchor::refit(&self.window);
+        game_anchor::place(&self.corner, &game, CORNER);
+        game_anchor::refit(&self.corner);
     }
 }
 

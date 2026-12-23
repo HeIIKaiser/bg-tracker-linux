@@ -93,7 +93,35 @@ fn main() -> glib::ExitCode {
                         look::run("demo_open_menu");
                     }
                 });
-                std::mem::forget((col, list));
+                // Names, ratings and tier badges by the portraits.
+                use battlegrounds_tracker::services::hs_memory::{self, MemView, TileInfo};
+                use battlegrounds_tracker::services::mmr::{PLAYER_RATINGS, PlayerRating};
+                let rows = [("Greendom", Some(8611), 2783), ("Timmers97", Some(9371), 1467), ("LUCY", Some(8927), 2120), ("Zhora", Some(8798), 2357),
+                    ("Afrogeddon", Some(9042), 1909), ("HellKaiser", Some(9431), 1400), ("equal", Some(8693), 2585), ("David", Some(9880), 1038)];
+                *PLAYER_RATINGS.lock().unwrap() = rows.iter().enumerate().map(|(i, (n, r, k))| PlayerRating {
+                    player_id: i as i32 + 1, name: n.to_string(), rating: *r, rank: r.map(|_| *k as u32), region: r.map(|_| "EU".into()),
+                }).collect();
+                let places: Vec<(i32, i32)> = (1..=8).map(|i| (i, i)).collect();
+                let boards = [(1, 0, 0), (1, 20, 1), (1, 20, 1), (1, 23, 1), (1, 0, 0), (1, 20, 1), (1, 0, 0), (1, 14, 2)];
+                hs_memory::demo_set_view(MemView {
+                    ok: true,
+                    places: places.clone(),
+                    tiles: places
+                        .iter()
+                        .map(|&(id, place)| {
+                            let (tier, race, n) = boards[id as usize - 1];
+                            TileInfo { player_id: id, place, tier: Some(tier), tribe: (n > 0).then_some((race, n)), triples: None }
+                        })
+                        .collect(),
+                    ..Default::default()
+                });
+                let mut live = minion_pool::live();
+                live.places = places;
+                live.last_opponent = Some(6);
+                minion_pool::demo_set_live(live);
+                let pm = battlegrounds_tracker::ui::panels::portrait_mmr::PortraitMmr::new();
+                let pt = battlegrounds_tracker::ui::panels::portrait_tribes::PortraitTribes::new();
+                std::mem::forget((col, list, pm, pt));
             }
         }
         look::apply();

@@ -23,6 +23,8 @@ use crate::ui::panels::game_anchor::{self, GameAnchor};
 const PORTRAIT_X: f64 = 262.0;
 const PORTRAIT_Y0: f64 = 170.0;
 const PORTRAIT_PITCH: f64 = 92.5;
+/// New look: where the name/rating tags end at least (1080p units).
+const TAGS_END: f64 = 392.0;
 struct Slot {
     window: Window,
     name: Label,
@@ -139,6 +141,7 @@ impl PortraitMmr {
         places.hash(&mut h);
         PLAYER_RATINGS_REV.load(Ordering::Relaxed).hash(&mut h);
         crate::ui::layer::edit_mode().hash(&mut h);
+        crate::ui::look::obsidian().hash(&mut h);
         let key = h.finish();
         if key == self.key.get() {
             return;
@@ -147,10 +150,15 @@ impl PortraitMmr {
 
         let mut right: f64 = 0.0;
         let k = game.height as f64 / 1080.0;
+        // New look: the tags end in one line (text right-aligned) a little
+        // further right, off the heroes' faces, with the tier badges after.
+        let obsidian = crate::ui::look::obsidian();
+        let mut widths: Vec<Option<f64>> = Vec::new();
         for (i, slot) in self.slots.iter().enumerate() {
             let place = i as i32 + 1;
             let Some(player) = places.iter().find(|(_, p)| *p == place).map(|(id, _)| *id) else {
                 slot.window.set_visible(false);
+                widths.push(None);
                 continue;
             };
             let unknown = PlayerRating { player_id: player, name: String::new(), rating: None, rank: None, region: None };
@@ -175,19 +183,31 @@ impl PortraitMmr {
                     slot.rating.add_css_class("low");
                 }
             }
-            // Over the top-left of the portrait.
-            let top = PORTRAIT_Y0 + i as f64 * PORTRAIT_PITCH;
-            let anchor = GameAnchor::TopLeft { x: PORTRAIT_X + 8.0, y: top + 4.0 };
-            game_anchor::place(&slot.window, &game, anchor);
-            game_anchor::refit(&slot.window);
-            // Where this tag ends (1080p units), so the tier/tribe badges
-            // can sit right of the widest one instead of over the rank.
-            if let Some(child) = slot.window.child() {
-                let s = crate::ui::layer::monitor_of(&slot.window).map_or(1, |m| m.scale_factor()).max(1) as f64;
+            let align = if obsidian { 1.0 } else { 0.0 };
+            slot.name.set_xalign(align);
+            slot.rating.set_xalign(align);
+            // This tag's width in 1080p units.
+            let w = slot.window.child().map_or(0.0, |child| {
+                let s = f64::from(crate::ui::layer::ui_scale());
                 let zoom = crate::ui::zoom::bin_of(&slot.window).map_or(1.0, |b| b.zoom());
                 let (_, w, _, _) = child.measure(gtk4::Orientation::Horizontal, -1);
-                right = right.max(PORTRAIT_X + 8.0 + f64::from(w) * s * zoom / k);
-            }
+                f64::from(w) * s * zoom / k
+            });
+            widths.push(Some(w));
+        }
+        let widest = widths.iter().flatten().fold(0.0_f64, |a, &b| a.max(b));
+        let line = (PORTRAIT_X + 8.0 + widest).max(TAGS_END);
+        for (i, (slot, w)) in self.slots.iter().zip(&widths).enumerate() {
+            let Some(w) = *w else { continue };
+            // Over the top-left of the portrait (classic), or ending at the
+            // shared line (new look).
+            let top = PORTRAIT_Y0 + i as f64 * PORTRAIT_PITCH;
+            let x = if obsidian { line - w } else { PORTRAIT_X + 8.0 };
+            game_anchor::place(&slot.window, &game, GameAnchor::TopLeft { x, y: top + 4.0 });
+            game_anchor::refit(&slot.window);
+            // Where the tags end (1080p units), so the tier/tribe badges
+            // can sit right of the widest one instead of over the rank.
+            right = right.max(x + w);
         }
         TAGS_RIGHT.with(|t| t.set(right));
     }

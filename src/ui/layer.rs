@@ -144,6 +144,13 @@ pub fn ui_scale() -> i32 {
         .max(1)
 }
 
+/// What a window is cut to: its content width in logical pixels, a
+/// drawing generation and the drawing.
+type MaskDraw = (i32, u64, ShapeDraw);
+
+/// A drawing a window can be cut to.
+pub type ShapeDraw = Rc<dyn Fn(&gtk4::cairo::Context)>;
+
 #[derive(Default)]
 struct X11State {
     /// top, bottom, left, right
@@ -160,6 +167,11 @@ struct X11State {
     round: Option<f64>,
     /// Size and radius the shape was last cut for.
     shaped: Option<(i32, i32, i64)>,
+    /// A shape of its own (window pixels, one rectangle per run), e.g. a
+    /// badge cut to what it draws; wins over `round`.
+    mask: Option<MaskDraw>,
+    /// Pixel size and drawing the shape was last cut for.
+    mask_applied: Option<(i32, i32, u64)>,
 }
 
 // --- Layout mode: drag panels anywhere, positions remembered --------------
@@ -293,6 +305,75 @@ pub fn all_windows() -> Vec<gtk4::Window> {
         ws.borrow_mut().retain(|w| w.upgrade().is_some());
         ws.borrow().iter().filter_map(glib::WeakRef::upgrade).collect()
     })
+}
+
+fn apply_mask(xid: u32, mask: &[(i16, i16, u16, u16)]) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+    use x11rb::protocol::xproto::{ClipOrdering, Rectangle};
+    let rects: Vec<Rectangle> = mask.iter().map(|&(x, y, width, height)| Rectangle { x, y, width, height }).collect();
+    with_x11(|c| {
+        let _ = c.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, xid, 0, 0, &rects);
+        let _ = c.flush();
+    });
+}
+
+/// Rectangles (one per run of covered pixels) of what `draw` paints at
+/// `factor` window pixels per logical pixel.
+fn mask_rects(pw: i32, ph: i32, factor: f64, draw: &dyn Fn(&gtk4::cairo::Context)) -> Vec<(i16, i16, u16, u16)> {
+    let mut rects = Vec::new();
+    if let Ok(mut surf) = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, pw.max(1), ph.max(1)) {
+        if let Ok(cr) = gtk4::cairo::Context::new(&surf) {
+            cr.scale(factor, factor);
+            draw(&cr);
+        }
+        surf.flush();
+        let stride = surf.stride() as usize;
+        if let Ok(data) = surf.data() {
+            for y in 0..ph as usize {
+                let row = &data[y * stride..y * stride + pw as usize * 4];
+                let mut start: Option<usize> = None;
+                for x in 0..=pw as usize {
+                    let on = x < pw as usize
+                        && (u32::from_ne_bytes([row[x * 4], row[x * 4 + 1], row[x * 4 + 2], row[x * 4 + 3]]) >> 24) >= 110;
+                    match (on, start) {
+                        (true, None) => start = Some(x),
+                        (false, Some(s0)) => {
+                            rects.push((s0 as i16, y as i16, (x - s0) as u16, 1));
+                            start = None;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    if rects.is_empty() {
+        rects.push((0, 0, 1, 1));
+    }
+    rects
+}
+
+/// Cuts the window to what `draw` paints (pixels with enough cover), so
+/// the game shows around it: X11 overlays have no see-through background.
+/// `width` is the content width in logical pixels (the drawing's units);
+/// the cut follows the window's size. `None` puts the normal shape back.
+pub fn set_shape_from(window: &gtk4::Window, width: i32, draw: Option<ShapeDraw>) {
+    thread_local! {
+        static GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    let Some(st) = state_of(window) else { return };
+    {
+        let mut s = st.borrow_mut();
+        if draw.is_none() && s.mask.is_none() {
+            return;
+        }
+        s.mask = draw.map(|d| (width, GEN.with(|g| {
+            g.set(g.get() + 1);
+            g.get()
+        }), d));
+    }
+    reposition(window, false);
 }
 
 /// Keeps the window's corners cut round (`None`: square) as it resizes.
@@ -623,13 +704,24 @@ fn reposition(window: &gtk4::Window, force: bool) {
     };
     let Some(pos) = pos else { return };
     let mut s = st.borrow_mut();
-    if let Some(r) = s.round {
+    let pixels = window.surface().map(|surf| {
+        let sc = surf.scale_factor().max(1);
+        (surf.width() * sc, surf.height() * sc)
+    });
+    if let (Some((content_w, generation, draw)), Some((pw, ph)), false) = (s.mask.clone(), pixels, edit_mode()) {
+        if s.mask_applied != Some((pw, ph, generation)) && pw > 1 && ph > 1 {
+            s.mask_applied = Some((pw, ph, generation));
+            s.shaped = None;
+            apply_mask(xid, &mask_rects(pw, ph, f64::from(pw) / f64::from(content_w.max(1)), &*draw));
+        }
+    } else if let Some(r) = s.round {
+        s.mask_applied = None;
         let key = (window.width(), window.height(), (r * 10.0) as i64);
         if s.shaped != Some(key) && key.0 > 1 && key.1 > 1 {
             s.shaped = Some(key);
             set_rounded(window, Some(r));
         }
-    } else if s.shaped.take().is_some() {
+    } else if s.shaped.take().is_some() || s.mask_applied.take().is_some() {
         set_rounded(window, None);
     }
     if force || s.last != Some(pos) {

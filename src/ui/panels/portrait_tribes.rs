@@ -109,6 +109,36 @@ fn overlay_window(title: &str, namespace: &str) -> Window {
     window
 }
 
+/// A badge's shield, main tribe with count and trinket count.
+fn draw_badge(cr: &gtk4::cairo::Context, b: &Badge, style: TribeIcons) {
+    if let Some(tier) = b.tier {
+        tribe_icons::draw_tier(cr, tier, 9.0, 3.0, 22.0, 27.0);
+    }
+    if let Some((tribe, count)) = b.tribe {
+        tribe_icons::draw_icon(cr, style, tribe, 13.0, 47.0, 11.0);
+        tribe_icons::outlined_text(cr, &count.to_string(), 26.0, 52.0, 14.0);
+    }
+    if b.trinkets > 0 {
+        // A gold diamond with the number of trinkets seen.
+        let (cx, cy, r) = (44.0, 12.0, 8.0);
+        cr.move_to(cx, cy - r);
+        cr.line_to(cx + r, cy);
+        cr.line_to(cx, cy + r);
+        cr.line_to(cx - r, cy);
+        cr.close_path();
+        cr.set_source_rgb(0.91, 0.71, 0.29);
+        let _ = cr.fill();
+        cr.set_source_rgb(0.1, 0.07, 0.02);
+        cr.select_font_face("Sans", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+        cr.set_font_size(10.0);
+        let t = b.trinkets.to_string();
+        if let Ok(e) = cr.text_extents(&t) {
+            cr.move_to(cx - e.width() / 2.0 - e.x_bearing(), cy + e.height() / 2.0);
+            let _ = cr.show_text(&t);
+        }
+    }
+}
+
 impl PortraitTribes {
     pub fn new() -> Rc<Self> {
         let css = CssProvider::new();
@@ -128,33 +158,7 @@ impl PortraitTribes {
                 let (r, g, b0) = if crate::ui::look::obsidian() { crate::ui::look::BG } else { (12.0 / 255.0, 10.0 / 255.0, 16.0 / 255.0) };
                 cr.set_source_rgb(r, g, b0);
                 let _ = cr.paint();
-                let b = d.borrow();
-                if let Some(tier) = b.tier {
-                    tribe_icons::draw_tier(cr, tier, 9.0, 3.0, 22.0, 27.0);
-                }
-                if let Some((tribe, count)) = b.tribe {
-                    tribe_icons::draw_icon(cr, style(), tribe, 13.0, 47.0, 11.0);
-                    tribe_icons::outlined_text(cr, &count.to_string(), 26.0, 52.0, 14.0);
-                }
-                if b.trinkets > 0 {
-                    // A gold diamond with the number of trinkets seen.
-                    let (cx, cy, r) = (44.0, 12.0, 8.0);
-                    cr.move_to(cx, cy - r);
-                    cr.line_to(cx + r, cy);
-                    cr.line_to(cx, cy + r);
-                    cr.line_to(cx - r, cy);
-                    cr.close_path();
-                    cr.set_source_rgb(0.91, 0.71, 0.29);
-                    let _ = cr.fill();
-                    cr.set_source_rgb(0.1, 0.07, 0.02);
-                    cr.select_font_face("Sans", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
-                    cr.set_font_size(10.0);
-                    let t = b.trinkets.to_string();
-                    if let Ok(e) = cr.text_extents(&t) {
-                        cr.move_to(cx - e.width() / 2.0 - e.x_bearing(), cy + e.height() / 2.0);
-                        let _ = cr.show_text(&t);
-                    }
-                }
+                draw_badge(cr, &d.borrow(), style());
             });
             window.set_child(Some(&area));
             if i == 0 {
@@ -310,12 +314,22 @@ impl PortraitTribes {
             let top = PORTRAIT_Y0 + i as f64 * PORTRAIT_PITCH;
             game_anchor::place(&slot.window, &game, GameAnchor::TopLeft { x: badge_x, y: top + 2.0 });
             game_anchor::refit(&slot.window);
+            // New look: no box, just the shield and tribe over the game.
+            let b2 = badge.clone();
+            let shape: Option<crate::ui::layer::ShapeDraw> = crate::ui::look::obsidian()
+                .then(|| Rc::new(move |cr: &gtk4::cairo::Context| draw_badge(cr, &b2, style)) as crate::ui::layer::ShapeDraw);
+            crate::ui::layer::set_shape_from(&slot.window, BADGE_W + 14, shape);
         }
 
         if let Some(place) = swords_place {
             let top = PORTRAIT_Y0 + f64::from(place - 1) * PORTRAIT_PITCH;
             game_anchor::place(&self.swords, &game, GameAnchor::TopLeft { x: badge_x + 1.0, y: top + 2.0 + f64::from(BADGE_H) });
             game_anchor::refit(&self.swords);
+            let shape: Option<crate::ui::layer::ShapeDraw> = crate::ui::look::obsidian().then(|| {
+                Rc::new(|cr: &gtk4::cairo::Context| draw_swords(cr, f64::from(SWORDS_WIDTH) / 2.0, f64::from(SWORDS_HEIGHT) / 2.0))
+                    as crate::ui::layer::ShapeDraw
+            });
+            crate::ui::layer::set_shape_from(&self.swords, SWORDS_WIDTH, shape);
         } else {
             self.swords.set_visible(false);
         }
