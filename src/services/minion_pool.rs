@@ -1100,8 +1100,9 @@ mod special_tests {
     /// The cached card data has every kind of special card.
     #[test]
     fn specials_from_cached_cards() {
+        // Needs the downloaded card list (not there on CI).
         let mut db = CardDatabase::new();
-        if db.load_cached().is_err() {
+        if !matches!(db.load_cached(), Ok(true)) {
             return;
         }
         let pool = Pool::build(&db);
