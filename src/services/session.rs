@@ -100,6 +100,22 @@ fn stat_pair(label: &'static str, base: i32, atk: i32, hp: i32) -> Option<Counte
     })
 }
 
+/// Read the regular Automaton's per-summon buff from its card text, which
+/// changes between patches. The fallback matches the current card data.
+fn automaton_per_summon() -> (i32, i32) {
+    crate::services::minion_pool::pool()
+        .and_then(|pool| pool.by_card_id("BG_TTN_401"))
+        .and_then(|card| automaton_buff_from_text(&card.text))
+        .unwrap_or((4, 2))
+}
+
+fn automaton_buff_from_text(text: &str) -> Option<(i32, i32)> {
+    text.split_whitespace().find_map(|word| {
+        let (attack, health) = word.strip_prefix('+')?.split_once("/+")?;
+        Some((attack.parse().ok()?, health.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok()?))
+    })
+}
+
 /// Counters for the local player, non-zero only.
 pub fn counters_for(state: &GameState) -> Vec<Counter> {
     let Some(me) = state.local_player() else { return Vec::new() };
@@ -120,6 +136,19 @@ pub fn counters_for(state: &GameState) -> Vec<Counter> {
     out.extend(stat_pair("Elementals", 0, read(&ents, &ELEM_ATK), read(&ents, &ELEM_HP)));
     out.extend(stat_pair("Pirates", 0, read(&ents, &PIRATE_ATK), read(&ents, &PIRATE_HP)));
     out.extend(stat_pair("Volumizer", 0, read(&ents, &VOLUMIZER_ATK), read(&ents, &VOLUMIZER_HP)));
+    // Show the bonus from all Automatons already summoned, as applied to
+    // another regular Automaton.
+    if let Some(count) = state.entities().iter()
+        .filter(|e| e.card_id() == Some("BG_TTN_401pe")
+            && e.get_tag(GameTag::Attached) == Some(me.entity_id)
+            && e.zone() == Some(1))
+        .filter_map(|e| e.get_tag(GameTag::ScriptDataNum1))
+        .max()
+        .filter(|count| *count > 0)
+    {
+        let (attack, health) = automaton_per_summon();
+        out.push(Counter { label: "Ancestral Automaton", value: format!("+{}/+{}", count * attack, count * health), kind: CounterKind::Buff });
+    }
     let gold = read(&ents, &GOLD_NEXT) - read(&ents, &GOLD_OVERDRAWN);
     if gold != 0 {
         out.push(Counter {
@@ -194,6 +223,7 @@ pub const ALL_COUNTERS: &[(&str, CounterKind)] = &[
     ("Elementals", CounterKind::Buff),
     ("Pirates", CounterKind::Buff),
     ("Volumizer", CounterKind::Buff),
+    ("Ancestral Automaton", CounterKind::Buff),
     ("Gold next turn", CounterKind::Buff),
     ("Free refreshes", CounterKind::Buff),
     ("Fodders next refresh", CounterKind::Buff),
@@ -470,6 +500,13 @@ mod tests {
     use crate::core::game_state::BgPlayer;
     static GOLD_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    #[test]
+    fn automaton_buff_tracks_card_text_changes() {
+        assert_eq!(automaton_buff_from_text("Has +4/+2 for each other Automaton."), Some((4, 2)));
+        assert_eq!(automaton_buff_from_text("Has +3/+2 for each other Automaton."), Some((3, 2)));
+        assert_eq!(automaton_buff_from_text("No stat bonus here"), None);
+    }
+
     fn state_with(tags: &[(&str, i32)], hero_tags: &[(&str, i32)]) -> GameState {
         let mut state = GameState::new();
         state.add_player(BgPlayer {
@@ -593,6 +630,11 @@ mod tests {
         fodder.set_tag(GameTag::Attached, 2);
         fodder.set_tag(GameTag::Zone, 1);
         fodder.set_tag(GameTag::ScriptDataNum1, 1);
+        let enchant = st.entities_mut().get_or_create(42);
+        enchant.set_card_id("BG_TTN_401pe");
+        enchant.set_tag(GameTag::Attached, 2);
+        enchant.set_tag(GameTag::Zone, 1);
+        enchant.set_tag(GameTag::ScriptDataNum1, 2);
         let mut got: Vec<&str> = counters_for(&st).iter().map(|c| c.label).collect();
         let mut all: Vec<&str> = ALL_COUNTERS.iter().map(|(n, _)| *n).collect();
         got.sort();
