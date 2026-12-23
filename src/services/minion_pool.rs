@@ -164,6 +164,7 @@ impl Tribe {
 pub enum Keyword {
     Battlecry,
     Deathrattle,
+    Mission,
     EndOfTurn,
     Rally,
     StartOfCombat,
@@ -178,9 +179,10 @@ pub enum Keyword {
 }
 
 impl Keyword {
-    pub const ALL: [Keyword; 13] = [
+    pub const ALL: [Keyword; 14] = [
         Keyword::Battlecry,
         Keyword::Deathrattle,
+        Keyword::Mission,
         Keyword::EndOfTurn,
         Keyword::Rally,
         Keyword::StartOfCombat,
@@ -198,6 +200,7 @@ impl Keyword {
         match self {
             Keyword::Battlecry => "Battlecry",
             Keyword::Deathrattle => "Deathrattle",
+            Keyword::Mission => "Mission",
             Keyword::EndOfTurn => "End of Turn",
             Keyword::Rally => "Rally",
             Keyword::StartOfCombat => "Start of Combat",
@@ -216,6 +219,7 @@ impl Keyword {
         match self {
             Keyword::Battlecry => "B",
             Keyword::Deathrattle => "D",
+            Keyword::Mission => "Mi",
             Keyword::EndOfTurn => "E",
             Keyword::Rally => "Ra",
             Keyword::StartOfCombat => "SoC",
@@ -237,6 +241,7 @@ impl Keyword {
         match self {
             Keyword::Battlecry => has("BATTLECRY"),
             Keyword::Deathrattle => has("DEATHRATTLE"),
+            Keyword::Mission => lower.split(|c: char| !c.is_alphanumeric()).any(|word| word == "mission"),
             Keyword::EndOfTurn => has("END_OF_TURN_TRIGGER") || has("END_OF_TURN") || lower.contains("end of turn"),
             Keyword::Rally => has("BACON_RALLY") || lower.contains("rally"),
             Keyword::StartOfCombat => has("START_OF_COMBAT") || lower.contains("start of combat"),
@@ -865,6 +870,15 @@ mod tests {
             plain_text("[x]<b>Battlecry:</b> Give a\nfriendly Beast +$2/+2."),
             "Battlecry: Give a friendly Beast +2/+2."
         );
+    }
+
+    #[test]
+    fn mission_matches_the_keyword_in_card_text() {
+        let card = CardInfo::default();
+        assert!(Keyword::Mission.matches(&card, "Mission: Buy 3 minions."));
+        assert!(Keyword::Mission.matches(&card, "Complete your MISSION!"));
+        assert!(!Keyword::Mission.matches(&card, "Emission effects."));
+        assert_eq!(Keyword::Mission.short(), "Mi");
     }
 
     #[test]

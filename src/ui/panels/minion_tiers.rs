@@ -37,7 +37,7 @@ use crate::ui::panels::game_anchor::{self, GameAnchor};
 /// Right of the board, under the control bar (1080p units).
 const ANCHOR: GameAnchor = GameAnchor::TopRight { right: 8.0, y: 56.0 };
 /// Panel width in 1080p-ish logical pixels.
-const WIDTH: i32 = 290;
+const WIDTH: i32 = 350;
 /// Art strip on each row.
 const ART_W: i32 = 110;
 const ROW_H: i32 = 26;
