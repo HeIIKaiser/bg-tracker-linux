@@ -1548,6 +1548,15 @@ pub const BOARD_POPUP_CSS: &str = r#"
 
 /// Shared card-name database slot used by every tile.
 /// Shared card-name database slot: see top-of-file resolver.
+/// Loads the card names (once) for anything that shows them.
+pub fn load_card_names() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    ensure_name_db_started(&Cell::new(false));
+}
+
 fn ensure_name_db_started(started: &Cell<bool>) {
     if started.replace(true) {
         return;

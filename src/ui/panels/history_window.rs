@@ -69,7 +69,8 @@ fn label(text: &str, class: &str) -> Label {
     l
 }
 
-fn hero_name(id: &str) -> String {
+pub(crate) fn hero_name(id: &str) -> String {
+    crate::ui::panels::opponent_board_popup::load_card_names();
     resolve_card_name(id).unwrap_or_else(|| id.to_string())
 }
 
@@ -89,7 +90,7 @@ fn when(ended: &str) -> String {
 }
 
 /// Hero picture (round card art).
-fn hero_pic(id: &str, size: i32) -> DrawingArea {
+pub(crate) fn hero_pic(id: &str, size: i32) -> DrawingArea {
     let pic = DrawingArea::new();
     pic.set_content_width(size);
     pic.set_content_height(size);

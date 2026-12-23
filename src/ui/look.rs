@@ -134,6 +134,7 @@ window.bgt-obsidian .bgt-mt-btn:hover { background-color: #262a36; color: #fffff
 window.bgt-obsidian .bgt-mt-btn.active { background-color: @accent; color: #1a1206; }
 window.bgt-obsidian .bgt-mt-btn.pinned { box-shadow: inset 0 0 0 1px @accent; }
 window.bgt-obsidian .bgt-mt-tier.current { color: @accent; border-bottom: 2px solid @accent; }
+window.bgt-obsidian .bgt-mt-tier.current.active { color: #1a1206; border-bottom-color: #f2f3f6; }
 window.bgt-obsidian .bgt-mt-clear-pins { color: @accent; }
 window.bgt-obsidian .bgt-mt-scroll { border-top: 1px solid #1f2330; background-color: #0e1016; }
 window.bgt-obsidian .bgt-mt-scroll scrollbar { background-color: #0e1016; }
@@ -153,6 +154,7 @@ window.bgt-obsidian .bgt-mt-back { color: @accent; }
 window.bgt-obsidian .bgt-mt-tier.has-match { box-shadow: inset 0 -2px 0 0 @accent; }
 window.bgt-obsidian .bgt-mt-btn.match { box-shadow: inset 0 0 0 1px @accent; color: #ffffff; }
 window.bgt-obsidian .bgt-mt-btn.icon { padding: 2px 3px; }
+window.bgt-obsidian .bgt-mt-btn.cell { padding: 2px 1px; }
 window.bgt-obsidian .bgt-mt-row-tier.gift { background-color: #b784f2; }
 window.bgt-obsidian .bgt-mt-row-tier.trinket { background-color: #8fa6c9; }
 window.bgt-obsidian entry.bgt-mt-search { background-color: #1a1d27; color: #f2f3f6; border: 1px solid #2c3140; border-radius: 8px; padding: 3px 8px; min-height: 22px; caret-color: @accent; }
@@ -206,6 +208,12 @@ window.bgt-obsidian .control-bar-turn { color: #f2f3f6; font-weight: 600; }
 .bgt-col .place.first { color: #1a1206; background-color: @accent; }
 .bgt-col .place.top4 { color: #dde1e8; background-color: #22252f; }
 .bgt-col .place.hover { box-shadow: inset 0 0 0 1px @accent; }
+.bgt-col .game-row { padding: 2px 4px; border-radius: 7px; }
+.bgt-col .game-row.hover { background-color: #1a1d27; }
+.bgt-col .game-hero { font-size: 8.5pt; color: #dde1e8; }
+.bgt-col .game-delta { font-size: 8.5pt; font-weight: 700; color: #9097a6; }
+.bgt-col .game-delta.up { color: #5bd68a; }
+.bgt-col .game-delta.down { color: #ff7a7a; }
 .bgt-col .menu-item { padding: 6px 10px; border-radius: 7px; font-size: 9.5pt; color: #e8eaf0; }
 .bgt-col .menu-item:hover { background-color: #1a1d27; }
 .bgt-col .menu-item.main { color: @accent; font-weight: 600; }

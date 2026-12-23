@@ -38,6 +38,13 @@ use crate::ui::panels::game_anchor::{self, GameAnchor};
 const ANCHOR: GameAnchor = GameAnchor::TopRight { right: 8.0, y: 56.0 };
 /// Panel width in 1080p-ish logical pixels.
 const WIDTH: i32 = 350;
+/// The new look's narrower list (buttons in aligned rows).
+const COMPACT_WIDTH: i32 = 248;
+
+/// The list's width for the current look.
+fn list_width() -> i32 {
+    if crate::ui::look::obsidian() { COMPACT_WIDTH } else { WIDTH }
+}
 /// Art strip on each row.
 const ART_W: i32 = 110;
 const ROW_H: i32 = 26;
@@ -400,16 +407,23 @@ impl MinionTiersPanel {
             max_tier,
             self.query.borrow(),
             crate::ui::look::keyword_icons()
-        ) + &format!("{:?}", crate::ui::look::list_tribes());
+        ) + &format!("{:?}{}", crate::ui::look::list_tribes(), crate::ui::look::obsidian());
         if *self.header_key.borrow() == key {
             return false;
         }
         *self.header_key.borrow_mut() = key;
         clear(&self.header);
+        if let Some(outer) = self.header.parent() {
+            outer.set_size_request(list_width(), -1);
+        }
         let current = self.view.get();
         let q = self.query.borrow().clone();
         let search_tiers: Vec<i32> = if q.is_empty() { Vec::new() } else { search_hits(&q, live).iter().map(|h| h.tier()).collect() };
         let search_kw: Option<Keyword> = (!q.is_empty()).then(|| keyword_named(&q)).flatten();
+        if crate::ui::look::obsidian() {
+            self.compact_header(live, max_tier, pins, current, &search_tiers, search_kw);
+            return true;
+        }
 
         // Tiers + spells + comps.
         let row = GtkBox::new(Orientation::Horizontal, 3);
@@ -521,6 +535,140 @@ impl MinionTiersPanel {
         true
     }
 
+    /// The new look's buttons: a label column and cells of equal width, so
+    /// every row lines up (tiers 1–7, keywords in two rows of seven).
+    fn compact_header(
+        self: &Rc<Self>,
+        live: &Live,
+        max_tier: i32,
+        pins: usize,
+        current: Option<View>,
+        search_tiers: &[i32],
+        search_kw: Option<Keyword>,
+    ) {
+        const COLS: i32 = 7;
+        let line = |title: &str| {
+            let row = GtkBox::new(Orientation::Horizontal, 4);
+            let t = Label::new(Some(title));
+            t.add_css_class("bgt-mt-title");
+            t.set_xalign(0.0);
+            t.set_size_request(48, -1);
+            row.append(&t);
+            let grid = gtk4::Grid::new();
+            grid.set_column_homogeneous(true);
+            grid.set_column_spacing(3);
+            grid.set_row_spacing(3);
+            grid.set_hexpand(true);
+            row.append(&grid);
+            self.header.append(&row);
+            grid
+        };
+        let fill = |w: &gtk4::Widget| {
+            w.add_css_class("cell");
+            w.set_hexpand(true);
+            w.set_halign(gtk4::Align::Fill);
+        };
+
+        // Tiers.
+        let grid = line("Tier");
+        for t in 1..=max_tier.min(COLS) {
+            let tip = if t > live.max_tier.max(6) {
+                format!("Tavern tier {t} minions (the tavern stops at 6 this game, but cards, heroes and anomalies can still bring them)")
+            } else {
+                format!("Tavern tier {t} minions")
+            };
+            let b = self.button(&t.to_string(), &tip, View::Tier(t), current);
+            b.add_css_class("bgt-mt-tier");
+            if t == live.tier {
+                b.add_css_class("current");
+            }
+            if search_tiers.contains(&t) {
+                b.add_css_class("has-match");
+            }
+            fill(b.upcast_ref());
+            grid.attach(&b, t - 1, 0, 1, 1);
+        }
+
+        // Card lists: three and two of equal width, filling the row.
+        let grid = line("Cards");
+        let lists: [(&str, &str, View, i32, i32); 5] = [
+            ("Spells", "Tavern spells", View::Spells, 0, 0),
+            ("Comps", "Comp guides with their minions", View::Comps, 1, 0),
+            ("Trinkets", "Trinkets: yours, the ones seen on opponents, and all of them", View::Trinkets, 2, 0),
+            ("Dark Gifts", "Every Dark Gift", View::DarkGifts, 0, 1),
+            ("Timewarped", "Timewarped minions and spells by tier", View::Timewarped, 1, 1),
+        ];
+        // 6 columns: thirds on the first row, halves on the second.
+        for (text, tip, v, col, row) in lists {
+            let b = self.button(text, tip, v, current);
+            fill(b.upcast_ref());
+            let (c, span) = if row == 0 { (col * 2, 2) } else { (col * 3, 3) };
+            grid.attach(&b, c, row, span, 1);
+        }
+
+        // Lobby tribes, then unknown ones, then Unpin.
+        let grid = line("Tribes");
+        let mut col = 0;
+        for t in &live.tribes {
+            let b: gtk4::Widget = if let Some(style) = crate::ui::look::list_tribes() {
+                let tribe = *t;
+                self.drawn_button(View::Tribe(tribe), tribe.name(), current, 24, 20, move |cr, w, h, _active| {
+                    crate::ui::tribe_icons::draw_icon(cr, style, tribe, w / 2.0, h / 2.0, 8.5);
+                })
+                .upcast()
+            } else {
+                let b = self.button(t.short(), t.name(), View::Tribe(*t), current);
+                b.add_css_class(t.css());
+                b.upcast()
+            };
+            b.add_css_class("bgt-mt-tribe");
+            fill(&b);
+            grid.attach(&b, col, 0, 1, 1);
+            col += 1;
+        }
+        for _ in live.tribes.len()..minion_pool::LOBBY_TRIBES {
+            let q = Label::new(Some("?"));
+            q.add_css_class("bgt-mt-unknown");
+            q.set_tooltip_text(Some("Tribe not seen in the tavern yet"));
+            grid.attach(&q, col, 0, 1, 1);
+            col += 1;
+        }
+        if pins > 0 {
+            let b = Label::new(Some(&format!("Unpin {pins}")));
+            b.add_css_class("bgt-mt-btn");
+            b.add_css_class("bgt-mt-clear-pins");
+            b.set_tooltip_text(Some("Clear all card, tribe, tier and keyword pins"));
+            let click = GestureClick::new();
+            let weak = Rc::downgrade(self);
+            click.connect_released(move |_, _, _, _| {
+                crate::ui::user_layout::clear_pins();
+                if let Some(p) = weak.upgrade() {
+                    p.open(p.view.get());
+                }
+            });
+            b.add_controller(click);
+            fill(b.upcast_ref());
+            grid.attach(&b, COLS - 2, 0, 2, 1);
+        }
+
+        // Keywords, seven to a row.
+        let grid = line("Keywords");
+        for (i, k) in Keyword::ALL.into_iter().enumerate() {
+            let b: gtk4::Widget = if crate::ui::look::keyword_icons() {
+                self.icon_button(k, current).upcast()
+            } else {
+                let b = self.button(k.short(), k.name(), View::Keyword(k), current);
+                b.add_css_class("bgt-mt-kw");
+                b.upcast()
+            };
+            if search_kw == Some(k) {
+                b.add_css_class("match");
+            }
+            fill(&b);
+            grid.attach(&b, i as i32 % COLS, i as i32 / COLS, 1, 1);
+        }
+    }
+
     /// A keyword button drawn as an icon (setting: keywords as icons).
     fn icon_button(self: &Rc<Self>, k: Keyword, current: Option<View>) -> DrawingArea {
         let b = self.drawn_button(View::Keyword(k), k.name(), current, 20, 18, move |cr, w, h, active| {
@@ -611,7 +759,7 @@ impl MinionTiersPanel {
         self.fill_list(live);
         // Overlay windows open at their minimum size, so the list's
         // height has to be its minimum too.
-        let (_, nat, _, _) = self.list.measure(Orientation::Vertical, WIDTH);
+        let (_, nat, _, _) = self.list.measure(Orientation::Vertical, list_width());
         let h = if self.view.get() == Some(View::Search) { self.max_h.get() } else { nat.min(self.max_h.get()).max(1) };
         self.scroller.set_min_content_height(-1);
         self.scroller.set_max_content_height(h);

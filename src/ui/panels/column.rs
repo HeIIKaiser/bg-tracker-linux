@@ -32,7 +32,7 @@ const ANCHOR: GameAnchor = GameAnchor::TopLeft { x: 6.0, y: 64.0 };
 const CORNER: GameAnchor = GameAnchor::TopRight { right: 8.0, y: 6.0 };
 const WIDTH: i32 = 214;
 /// Places shown in the session part.
-const PLACES: usize = 6;
+const PLACES: usize = 5;
 
 /// What the drawing areas draw.
 #[derive(Default)]
@@ -373,8 +373,9 @@ impl Column {
         graph.set_draw_func(move |_, cr, w, h| draw_graph(cr, f64::from(w), f64::from(h), &d.borrow().ratings));
         let summary = label("", "summary");
         summary.set_wrap(true);
-        let places = GtkBox::new(Orientation::Horizontal, 4);
-        places.set_homogeneous(true);
+        // This session's games, newest first: hero, place, rating change.
+        let places = GtkBox::new(Orientation::Vertical, 2);
+        places.set_margin_top(4);
         session_sec.append(&shead);
         session_sec.append(&rrow);
         session_sec.append(&graph);
@@ -703,6 +704,9 @@ impl Column {
         (&deity, &anomaly, &ratings, update_ready).hash(&mut h);
         SESSION_REV.load(Ordering::Relaxed).hash(&mut h);
         game_history::REV.load(Ordering::Relaxed).hash(&mut h);
+        // Hero names come in once the card list has loaded.
+        crate::ui::panels::opponent_board_popup::load_card_names();
+        history.iter().take(PLACES).all(|g| crate::ui::panels::opponent_board_popup::resolve_card_name(&g.hero_card_id).is_some()).hash(&mut h);
         ul::rev().hash(&mut h);
         crate::ui::layer::edit_mode().hash(&mut h);
         let key = h.finish();
@@ -766,24 +770,61 @@ impl Column {
         self.rank.set_text(rank.as_deref().unwrap_or(""));
         self.graph.set_visible(self.data.borrow().ratings.len() >= 2);
         self.summary.set_text(&match s.avg_placement() {
-            Some(avg) => format!("{} games · {} top 4 · avg place {:.1}", s.games(), s.wins(), avg),
+            Some(avg) => format!(
+                "{} game{} · {} top 4 · avg place {:.1}",
+                s.games(),
+                if s.games() == 1 { "" } else { "s" },
+                s.wins(),
+                avg
+            ),
             None => "No games yet this session".into(),
         });
         while let Some(c) = self.places.first_child() {
             self.places.remove(&c);
         }
         let shown = s.games().min(PLACES).min(history.len());
-        for (i, g) in history.iter().take(shown).enumerate().rev() {
+        for (i, g) in history.iter().take(shown).enumerate() {
+            let row = GtkBox::new(Orientation::Horizontal, 6);
+            row.add_css_class("game-row");
+            row.set_widget_name(&format!("game-{i}"));
+            let pic = crate::ui::panels::history_window::hero_pic(&g.hero_card_id, 22);
+            let weak = pic.downgrade();
+            tribe_icons::on_art_loaded(move || {
+                if let Some(p) = weak.upgrade() {
+                    p.queue_draw();
+                }
+            });
+            row.append(&pic);
+            let name = label(&crate::ui::panels::history_window::hero_name(&g.hero_card_id), "game-hero");
+            name.set_hexpand(true);
+            name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            name.set_max_width_chars(1);
+            row.append(&name);
             let p = g.place.unwrap_or(0);
             let l = Label::new(Some(&if p > 0 { p.to_string() } else { "?".into() }));
             l.add_css_class("place");
+            l.set_size_request(22, -1);
             if p == 1 {
                 l.add_css_class("first");
             } else if (2..=4).contains(&p) {
                 l.add_css_class("top4");
             }
-            l.set_widget_name(&format!("game-{i}"));
-            self.places.append(&l);
+            row.append(&l);
+            let d = Label::new(Some(&match g.rating_change {
+                Some(c) if c > 0 => format!("+{c}"),
+                Some(c) => c.to_string(),
+                None => "–".into(),
+            }));
+            d.add_css_class("game-delta");
+            match g.rating_change {
+                Some(c) if c > 0 => d.add_css_class("up"),
+                Some(c) if c < 0 => d.add_css_class("down"),
+                _ => {}
+            }
+            d.set_xalign(1.0);
+            d.set_size_request(36, -1);
+            row.append(&d);
+            self.places.append(&row);
         }
         self.places.set_visible(shown > 0);
 
