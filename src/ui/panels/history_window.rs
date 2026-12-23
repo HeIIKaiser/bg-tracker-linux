@@ -424,8 +424,15 @@ fn build() -> Window {
                             cr.arc(w / 2.0, h / 2.0 - 4.0, w / 2.0 - 4.0, 0.0, std::f64::consts::TAU);
                             let _ = cr.stroke();
                         }
-                        tribe_icons::outlined_text(cr, &a.to_string(), 10.0, h - 4.0, 13.0);
-                        tribe_icons::outlined_text(cr, &hp.to_string(), w - 20.0, h - 4.0, 13.0);
+                        // Short numbers ("1.1k") so big boards stay readable.
+                        let (ta, th) = (
+                            crate::ui::panels::opponent_board_popup::stat_text(i64::from(a)),
+                            crate::ui::panels::opponent_board_popup::stat_text(i64::from(hp)),
+                        );
+                        let size = |t: &str| if t.len() >= 4 { 10.5 } else { 13.0 };
+                        tribe_icons::outlined_text(cr, &ta, 2.0, h - 4.0, size(&ta));
+                        let tw = cr.text_extents(&th).map_or(14.0, |e| e.x_advance());
+                        tribe_icons::outlined_text(cr, &th, (w - tw - 4.0).max(w / 2.0), h - 4.0, size(&th));
                     });
                     cell.append(&pic);
                     let n = label(&hero_name(&m.card_id), "muted");
@@ -570,6 +577,14 @@ fn build() -> Window {
         let all = Rc::clone(&all);
         let w = window.downgrade();
         let rev = Cell::new(game_history::REV.load(Ordering::Relaxed));
+        // Card names and pictures load after the window opens: redraw
+        // once they're in.
+        let names_in = Cell::new(false);
+        let art_dirty = Rc::new(Cell::new(false));
+        {
+            let d = Rc::clone(&art_dirty);
+            tribe_icons::on_art_loaded(move || d.set(true));
+        }
         let st = import_status.clone();
         let btn = import.clone();
         glib::timeout_add_local(Duration::from_millis(700), move || {
@@ -582,8 +597,15 @@ fn build() -> Window {
                 st.set_text(&format!("Reading old logs… {} games so far", history_import::FOUND.load(Ordering::Relaxed)));
             }
             let now = game_history::REV.load(Ordering::Relaxed);
+            let names = !names_in.get()
+                && crate::ui::panels::opponent_board_popup::resolve_card_name("TB_BaconShop_HERO_01").is_some();
+            if names {
+                names_in.set(true);
+            }
             if rev.replace(now) != now {
                 state.borrow_mut().games = game_history::all();
+                all();
+            } else if names || art_dirty.replace(false) {
                 all();
             }
             glib::ControlFlow::Continue

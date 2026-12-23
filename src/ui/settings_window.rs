@@ -783,9 +783,7 @@ fn app_page() -> GtkBox {
         });
     }
     let links = GtkBox::new(Orientation::Horizontal, 8);
-    links.append(&action("Patch notes", || {
-        open_url("https://github.com/HeIIKaiser/bg-tracker-linux/blob/main/CHANGELOG.md")
-    }));
+    links.append(&action("Patch notes", crate::ui::panels::patch_notes::open));
     links.append(&action("GitHub", || open_url("https://github.com/HeIIKaiser/bg-tracker-linux")));
     p.append(&row("Project", Some("Bug reports and ideas are welcome on GitHub."), &links));
     p

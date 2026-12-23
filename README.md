@@ -4,21 +4,29 @@ A native Linux overlay for **Hearthstone Battlegrounds**: opponents' ratings nex
 their portraits, their last seen boards, a minion list by tier / tribe / keyword,
 comp guides, lingering-buff counters, session MMR tracking and combat odds.
 
-![Minion list with the card on hover](docs/images/minion-list.png)
+![Minion list with the card on hover (new look)](docs/images/minion-list.png)
 
 ## What's new in v0.12.0
 
-- **Obsidian**, a new look you can switch on in ⚙ Settings → Look & layout (the
-  classic look stays the default): one column next to the leaderboard with the
-  lobby's tribes in and out, your deity, the anomaly and a session rating graph.
-- **Search** in the minion list, and **Trinkets**, **Dark Gifts** and **Timewarped**
-  tabs.
-- **Pin** an opponent's last-seen board with a click; trinkets and Dark Gifts show
-  on it.
-- **Match history** for 200 games with a recap of each, **patch notes** in the app,
-  settings **search**, **presets** and **export / import**.
-- From trueneu (#16–#19): Mission keyword, pinning whole groups, a fodder counter
-  and a fixed Ancestral Automaton counter.
+- **Obsidian, a new look**, optional and **hidden in the settings for now**: the
+  classic look stays the default until you switch it on in ⚙ Settings → Look &
+  layout → Look. It brings one column next to the leaderboard (the lobby's tribes in
+  and out, your deity, the anomaly, and your session with a rating graph and your last
+  games), buttons at the top right with a ☰ menu, a narrower minion list, and boxless
+  tier shields by the portraits. Feedback welcome!
+- For everyone: **search** in the minion list, **Trinkets**, **Dark Gifts** and
+  **Timewarped** tabs, **pin** an opponent's last-seen board with a click (with their
+  trinkets and Dark Gifts), **match history** for 200 games with a recap of each,
+  **patch notes** in the app, and settings **search**, **presets** and **export /
+  import**.
+- From trueneu (#16–#19): the Mission keyword, pinning whole groups, a fodder counter
+  and a fixed Ancestral Automaton counter. Thanks!
+
+| | |
+| --- | --- |
+| ![The new look's column](docs/images/column.png) | ![Top-right buttons and the menu](docs/images/top-menu.png) |
+
+![Match history](docs/images/match-history.png)
 
 ## What's new in v0.11.6
 
@@ -148,14 +156,30 @@ or Firestone.
   board: **a tier timeline** with the turn they reached each tier, to judge tempo
   against tiering, plus their name and rating, triples and main tribe. The earlier
   look is still there as an option.
+- **Pin a board:** click a portrait and its last-seen board stays up until you click
+  it again. It lists the trinkets that player's fights have shown, and marks minions
+  carrying a Dark Gift.
 - **Opponents panel** (OP) with everyone's last boards. *(from the original project)*
 
-![Names and ratings on the portraits](docs/images/portrait-ratings.png)
-![Last seen board](docs/images/last-board.png)
+![Names and ratings on the portraits (new look)](docs/images/portrait-ratings.png)
+![Last seen board, pinned, with trinkets and a Dark Gift (new look)](docs/images/last-board.png)
 ![Tiers and tribes next to the portraits, in the three icon styles](docs/images/tribes-tiers.png)
 ![Last-board hover: classic look (top) and the new look with the tier timeline](docs/images/last-board-looks.png)
 
+**New look (optional)**
+- **Obsidian**: switch it on in ⚙ Settings → Look & layout. One column next to the
+  leaderboard with the turn, the lobby's tribes in and out, your deity in Aberration
+  lobbies, the anomaly when there is one, and your session (rating graph, last games
+  with hero, place and MMR change). Buttons at the top right for match history, hero
+  guide, layout mode, patch notes and the ☰ menu, in the order you like. Accent
+  colour, tribe and keyword styles, and how solid the boxes by the portraits are, are
+  all settings. The classic look stays the default.
+
 **Minion list** (ML), like HDT's and Firestone's
+- **Search**: click the field and type a name, tribe, keyword or `t4`. An optional
+  hotkey opens it from the game.
+- **Trinkets** (yours, seen on opponents, all), **Dark Gifts** and **Timewarped**
+  cards, each in its own tab.
 - Buttons for tavern tiers, the lobby's five tribes and keywords (Battlecry,
   Deathrattle, End of Turn, Rally, Start of Combat, Avenge, Divine Shield, Taunt,
   Reborn, Magnetic, Blood Gems, spell synergy, and **Eco**: cards that make you
@@ -194,7 +218,7 @@ or Firestone.
   it to make the row bigger or smaller (Settings → Minion list → Reset rings undoes it).
 - **Session recap** (left of the leaderboard, like hsbg.cards): your rating at the
   start of the session and now, and your last games with hero, place and rating
-  change. **Hover a game to see its final warband.** The tracker keeps your last 20
+  change. **Hover a game to see its final warband.** The tracker keeps your last 200
   games in `~/bglnx-tracker/history.json`. The classic session panel (today's
   summary) is still an option.
 - **Last game's warband for Timewarped Thief / Master Thief:** while one is offered
@@ -206,6 +230,10 @@ or Firestone.
   list; a ⚠ line says when the odds can't be sure (an opponent's secret). Every
   fight's odds and real result are saved to `~/bglnx-tracker/odds-history.jsonl` (the last 1000 fights).
   *(needs Node.js; the classic panel is still an option)*
+- **Match history:** your last 200 games, your rating over time, and for each game
+  the best turn, damage per fight, tiers, triples and the final board. Older games are
+  read from Hearthstone's earlier logs. In Settings → Match history, or a button in
+  the new look.
 - **Hero stats** during hero selection (HG). *(from the original project, uses HSReplay)*
 - **Turn counter.** *(from the original project)*
 
@@ -348,6 +376,12 @@ The tracker adds a `log.config` to Hearthstone's folder so the game writes
 | **⇲** | Layout mode: move and resize panels (see below). Click again when done. |
 | **↺** | (in layout mode) Put every panel back to its default place and size. |
 | **⚙** | Settings window (below). |
+
+In the new look (Obsidian), the control bar gives way to a few buttons at the top
+right: **match history**, **hero guide**, **layout mode** (gold while it's on; click
+again when done), the **update bell** and the **☰ menu** with everything else
+(opponents list, show or hide panels, settings, …). Reorder or hide them in ⚙
+Settings → Look & layout.
 
 ### Moving and resizing panels
 
@@ -504,9 +538,11 @@ More notes for developers are in [FORK.md](FORK.md) and [docs/](docs/).
 - **steffektif**: the original [Battlegrounds Tracker for Linux](https://codeberg.org/steffektif/battlegrounds-tracker-linux)
   (MIT), which this fork builds on.
 - **[trueneu](https://github.com/trueneu)**: the last-opponent marker (#15), the
-  free refresh counter fix (#14), the Mission keyword (#17), pinning whole groups
-  (#16), the fodder counter (#18) and the Ancestral Automaton fix (#19), plus bug reports, logs and testing that shaped many
-  of the fixes since v0.9.
+  free refresh counter fix (#14), pinning whole groups (#16), the Mission keyword
+  (#17), the fodder counter (#18) and the Ancestral Automaton fix (#19), plus bug
+  reports, logs and testing that shaped many of the fixes since v0.9.
+- **[Tantrum's Battlegrounds Toolkit](https://github.com/RTantrumR/Tantrums-Battlegrounds-Toolkit)**
+  (hsbg.cards): ideas behind the settings window and the new look.
 - **Firestone / Zero-to-Heroes**: the battle simulator behind the combat odds
   ([@firestone-hs/simulate-bgs-battle](https://www.npmjs.com/package/@firestone-hs/simulate-bgs-battle), MIT),
   the open-source memory reader this one follows

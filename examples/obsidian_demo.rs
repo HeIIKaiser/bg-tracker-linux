@@ -96,13 +96,13 @@ fn main() -> glib::ExitCode {
                 // Names, ratings and tier badges by the portraits.
                 use battlegrounds_tracker::services::hs_memory::{self, MemView, TileInfo};
                 use battlegrounds_tracker::services::mmr::{PLAYER_RATINGS, PlayerRating};
-                let rows = [("Greendom", Some(8611), 2783), ("Timmers97", Some(9371), 1467), ("LUCY", Some(8927), 2120), ("Zhora", Some(8798), 2357),
-                    ("Afrogeddon", Some(9042), 1909), ("HellKaiser", Some(9431), 1400), ("equal", Some(8693), 2585), ("David", Some(9880), 1038)];
+                let rows = [("Bobsbuddy", Some(10412), 1204), ("TripleGold", Some(11616), 1064), ("Murlocking", Some(10801), 1660), ("tavernrat", Some(10179), 1515),
+                    ("Fireside", Some(10955), 1350), ("HellKaiser", Some(10286), 1388), ("Pirate Pete", Some(10528), 1277), ("Goldrinn", Some(10044), 1719)];
                 *PLAYER_RATINGS.lock().unwrap() = rows.iter().enumerate().map(|(i, (n, r, k))| PlayerRating {
                     player_id: i as i32 + 1, name: n.to_string(), rating: *r, rank: r.map(|_| *k as u32), region: r.map(|_| "EU".into()),
                 }).collect();
                 let places: Vec<(i32, i32)> = (1..=8).map(|i| (i, i)).collect();
-                let boards = [(1, 0, 0), (1, 20, 1), (1, 20, 1), (1, 23, 1), (1, 0, 0), (1, 20, 1), (1, 0, 0), (1, 14, 2)];
+                let boards = [(1, 0, 0), (1, 20, 1), (1, 17, 1), (1, 23, 1), (1, 20, 1), (1, 126, 1), (1, 15, 1), (1, 20, 1)];
                 hs_memory::demo_set_view(MemView {
                     ok: true,
                     places: places.clone(),
@@ -117,7 +117,7 @@ fn main() -> glib::ExitCode {
                 });
                 let mut live = minion_pool::live();
                 live.places = places;
-                live.last_opponent = Some(6);
+                live.last_opponent = Some(3);
                 minion_pool::demo_set_live(live);
                 let pm = battlegrounds_tracker::ui::panels::portrait_mmr::PortraitMmr::new();
                 let pt = battlegrounds_tracker::ui::panels::portrait_tribes::PortraitTribes::new();

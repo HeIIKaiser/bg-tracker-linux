@@ -364,7 +364,7 @@ pub fn sample_snapshot() -> Option<BoardSnapshot> {
 }
 
 /// Short stat text the way the game shows it ("1.1k").
-fn stat_text(v: i64) -> String {
+pub(crate) fn stat_text(v: i64) -> String {
     if v >= 10_000 {
         format!("{}k", v / 1000)
     } else if v >= 1000 {
