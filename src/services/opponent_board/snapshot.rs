@@ -33,6 +33,9 @@ pub struct MinionSnapshot {
     pub stealth: bool,
     /// Zero-based position left → right within the captured board.
     pub board_position: usize,
+    /// Dark Gifts on it (gift card ids).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dark_gifts: Vec<String>,
 }
 
 /// Per-opponent board snapshot at combat start.
@@ -49,8 +52,24 @@ pub struct BoardSnapshot {
     /// Battlegrounds turn the snapshot was captured at (staleness label).
     pub turn: u32,
     pub minions: Vec<MinionSnapshot>,
+    /// The opponent's trinkets at that fight (card ids).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trinkets: Vec<String>,
     /// Wall-clock capture time.
     pub captured_at: DateTime<Utc>,
+}
+
+/// Dark Gift card ids from a simulator minion's enchantments.
+fn dark_gifts_of(m: &serde_json::Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in m["enchantments"].as_array().into_iter().flatten() {
+        if let Some(gift) = e["cardId"].as_str().and_then(crate::services::game_recap::dark_gift_of)
+            && !out.iter().any(|g| g == gift)
+        {
+            out.push(gift.to_owned());
+        }
+    }
+    out
 }
 
 impl BoardSnapshot {
@@ -89,10 +108,15 @@ impl BoardSnapshot {
                     cleave: m["cleave"].as_bool().unwrap_or(false),
                     stealth: m["stealth"].as_bool().unwrap_or(false),
                     board_position: position,
+                    dark_gifts: dark_gifts_of(m),
                 })
             })
             .collect();
 
+        let trinkets = side["player"]["trinkets"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|t| t["cardId"].as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
         Some(Self {
             game_id: game_id.to_owned(),
             player_number,
@@ -100,6 +124,7 @@ impl BoardSnapshot {
             hp_left,
             turn,
             minions,
+            trinkets,
             captured_at: Utc::now(),
         })
     }

@@ -87,6 +87,14 @@ pub struct CardInfo {
     /// Card text (with <b> markup).
     #[serde(default)]
     pub text: Option<String>,
+
+    /// "LESSER_TRINKET" / "GREATER_TRINKET" for trinkets.
+    #[serde(rename = "spellSchool", default)]
+    pub spell_school: Option<String>,
+
+    /// 1 for Timewarped Tavern cards.
+    #[serde(rename = "battlegroundsTimewarpCard", default)]
+    pub bg_timewarp: Option<i32>,
 }
 
 impl CardInfo {

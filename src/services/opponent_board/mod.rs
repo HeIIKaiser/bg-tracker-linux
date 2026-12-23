@@ -82,7 +82,11 @@ pub fn record_opponent_board(
 ) {
     // Your own side too: the last fight's board is "your warband last game".
     crate::services::game_history::observe_own_board(battle_input, turn);
-    match BoardSnapshot::from_battle_input(battle_input, game_id, player_number, turn) {
+    let snapshot = BoardSnapshot::from_battle_input(battle_input, game_id, player_number, turn);
+    if let Some(s) = snapshot.as_ref() {
+        crate::services::game_recap::note_trinkets(player_number, &s.trinkets);
+    }
+    match snapshot {
         // An empty board (input shipped before their minions arrived) must
         // not replace a real one.
         Some(snapshot) if snapshot.minions.is_empty() && service.current_snapshot(player_number).is_some_and(|s| !s.minions.is_empty()) => {

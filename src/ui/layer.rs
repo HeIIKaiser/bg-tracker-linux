@@ -156,6 +156,10 @@ struct X11State {
     name: Option<String>,
     /// Clicks pass through to the game (outside layout mode).
     click_through: bool,
+    /// Corner radius kept on the window shape as its size changes.
+    round: Option<f64>,
+    /// Size and radius the shape was last cut for.
+    shaped: Option<(i32, i32, i64)>,
 }
 
 // --- Layout mode: drag panels anywhere, positions remembered --------------
@@ -199,6 +203,26 @@ pub fn set_click_through(window: &impl IsA<gtk4::Window>, through: bool) {
                 surface.set_input_region(&gtk4::cairo::Region::create());
             }
         });
+    }
+}
+
+/// Every overlay window placed by this module that is still alive.
+pub fn all_windows() -> Vec<gtk4::Window> {
+    WINDOWS.with(|ws| {
+        ws.borrow_mut().retain(|w| w.upgrade().is_some());
+        ws.borrow().iter().filter_map(glib::WeakRef::upgrade).collect()
+    })
+}
+
+/// Keeps the window's corners cut round (`None`: square) as it resizes.
+pub fn set_auto_round(window: &gtk4::Window, radius: Option<f64>) {
+    if let Some(st) = state_of(window) {
+        let changed = st.borrow().round != radius;
+        if changed {
+            st.borrow_mut().round = radius;
+            drop(st);
+            reposition(window, false);
+        }
     }
 }
 
@@ -518,6 +542,15 @@ fn reposition(window: &gtk4::Window, force: bool) {
     };
     let Some(pos) = pos else { return };
     let mut s = st.borrow_mut();
+    if let Some(r) = s.round {
+        let key = (window.width(), window.height(), (r * 10.0) as i64);
+        if s.shaped != Some(key) && key.0 > 1 && key.1 > 1 {
+            s.shaped = Some(key);
+            set_rounded(window, Some(r));
+        }
+    } else if s.shaped.take().is_some() {
+        set_rounded(window, None);
+    }
     if force || s.last != Some(pos) {
         debug!("Overlay window {:#x} -> ({}, {})", xid, pos.0, pos.1);
         move_and_raise(xid, pos.0, pos.1);
@@ -534,6 +567,7 @@ fn install_x11(window: &gtk4::Window) {
     unsafe { window.set_data(STATE_KEY, st) };
     WINDOWS.with(|ws| ws.borrow_mut().push(window.downgrade()));
     install_drag(window);
+    crate::ui::look::on_new_window(window);
     if edit_mode() {
         window.add_css_class("bgt-edit-mode");
     }

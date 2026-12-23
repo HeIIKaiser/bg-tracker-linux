@@ -345,7 +345,7 @@ pub fn sample_snapshot() -> Option<BoardSnapshot> {
             reborn: i == 4,
             cleave: false,
             stealth: false,
-            board_position: i,
+            board_position: i, dark_gifts: Vec::new(),
         })
         .collect();
     (!minions.is_empty()).then(|| BoardSnapshot {
@@ -355,6 +355,7 @@ pub fn sample_snapshot() -> Option<BoardSnapshot> {
         hp_left: 30,
         turn: 8,
         minions,
+        trinkets: Vec::new(),
         captured_at: chrono::Utc::now(),
     })
 }
@@ -1422,7 +1423,7 @@ mod tests {
             reborn: false,
             cleave: false,
             stealth: false,
-            board_position: 0,
+            board_position: 0, dark_gifts: Vec::new(),
         }
     }
 
@@ -1444,6 +1445,7 @@ mod tests {
                 minion("M_A", 3, 2, true, false),
                 minion("M_B", 1, 7, false, true),
             ],
+            trinkets: Vec::new(),
             captured_at: chrono::Utc::now(),
         };
 
@@ -1478,6 +1480,7 @@ mod tests {
             hp_left: 1,
             turn: 3,
             minions: vec![m, minion("M_NONE", 1, 1, false, false)],
+            trinkets: Vec::new(),
             captured_at: chrono::Utc::now(),
         };
         let spec = build_board_spec(&snapshot, None);
@@ -1494,6 +1497,7 @@ mod tests {
             hp_left: 0,
             turn: 11,
             minions: vec![],
+            trinkets: Vec::new(),
             captured_at: chrono::Utc::now(),
         };
 

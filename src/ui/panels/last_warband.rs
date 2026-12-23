@@ -51,9 +51,10 @@ fn snapshot_of(game: &PastGame, stats: Option<(i64, i64)>) -> BoardSnapshot {
                 reborn: false,
                 cleave: false,
                 stealth: false,
-                board_position: i,
+                board_position: i, dark_gifts: Vec::new(),
             })
             .collect(),
+        trinkets: Vec::new(),
         captured_at: chrono::Utc::now(),
     }
 }

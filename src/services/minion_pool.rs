@@ -374,6 +374,69 @@ pub struct Pool {
     /// comp guides may still name.
     others: HashMap<i32, PoolCard>,
     others_by_card_id: HashMap<String, i32>,
+    /// Trinkets, Dark Gifts, Timewarped cards, anomalies and deities.
+    pub specials: Vec<Special>,
+    special_by_card_id: HashMap<String, usize>,
+    special_by_dbf: HashMap<i32, usize>,
+}
+
+/// What a [`Special`] card is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpecialKind {
+    LesserTrinket,
+    GreaterTrinket,
+    DarkGift,
+    Timewarped,
+    Anomaly,
+    Deity,
+}
+
+/// A card outside the minion pool that the minion list or the column shows.
+#[derive(Debug, Clone)]
+pub struct Special {
+    pub card_id: String,
+    pub dbf_id: i32,
+    pub name: String,
+    /// Plain card text.
+    pub text: String,
+    pub kind: SpecialKind,
+    /// Tavern tier (Timewarped cards), 0 when there is none.
+    pub tier: i32,
+    pub is_spell: bool,
+    pub attack: i32,
+    pub health: i32,
+    pub tribes: Vec<Tribe>,
+}
+
+fn special_kind(c: &crate::data::cards::CardInfo) -> Option<SpecialKind> {
+    if c.set != "BATTLEGROUNDS" && !c.card_id.starts_with("BG") {
+        return None;
+    }
+    let text = c.text.as_deref().unwrap_or("");
+    match c.card_type.as_str() {
+        "BATTLEGROUND_TRINKET" if !text.is_empty() && !c.card_id.starts_with("BG30_Trinket_") => {
+            Some(if c.spell_school.as_deref() == Some("GREATER_TRINKET") {
+                SpecialKind::GreaterTrinket
+            } else {
+                SpecialKind::LesserTrinket
+            })
+        }
+        "BATTLEGROUND_ANOMALY" if !text.is_empty() => Some(SpecialKind::Anomaly),
+        "SPELL"
+            if c.card_id.starts_with("BG36_MidGameEffect_000t")
+                && c.card_id["BG36_MidGameEffect_000t".len()..].chars().all(|ch| ch.is_ascii_digit())
+                && !text.is_empty() =>
+        {
+            Some(SpecialKind::DarkGift)
+        }
+        "MINION" | "BATTLEGROUND_SPELL"
+            if c.bg_timewarp == Some(1) && c.bg_normal_dbf_id.is_none() && c.tech_level.is_some() =>
+        {
+            Some(SpecialKind::Timewarped)
+        }
+        "MINION" if c.bg_normal_dbf_id.is_none() && plain_text(text).starts_with("Deity") => Some(SpecialKind::Deity),
+        _ => None,
+    }
 }
 
 impl Pool {
@@ -457,7 +520,64 @@ impl Pool {
                 others_by_card_id.entry(c.card_id.clone()).or_insert(n);
             }
         }
-        Pool { cards, by_card_id, by_dbf, others, others_by_card_id }
+        let mut specials: Vec<Special> = db
+            .iter()
+            .filter_map(|c| {
+                let kind = special_kind(c)?;
+                let mut tribes: Vec<Tribe> = c.races.iter().filter_map(|r| Tribe::from_race(r)).collect();
+                tribes.sort();
+                tribes.dedup();
+                Some(Special {
+                    card_id: c.card_id.clone(),
+                    dbf_id: c.dbf_id,
+                    name: c.name.clone(),
+                    text: plain_text(c.text.as_deref().unwrap_or("")),
+                    kind,
+                    tier: c.tech_level.unwrap_or(0),
+                    is_spell: c.card_type != "MINION",
+                    attack: c.attack.unwrap_or(0),
+                    health: c.health.unwrap_or(0),
+                    tribes,
+                })
+            })
+            .collect();
+        specials.sort_by(|a, b| a.tier.cmp(&b.tier).then_with(|| a.name.cmp(&b.name)).then_with(|| a.card_id.cmp(&b.card_id)));
+        // One entry per name and kind (anomalies and gifts have variants).
+        specials.dedup_by(|a, b| a.kind == b.kind && a.name == b.name && a.tier == b.tier);
+        let mut special_by_card_id = HashMap::new();
+        let mut special_by_dbf = HashMap::new();
+        for (i, c) in specials.iter().enumerate() {
+            special_by_card_id.insert(c.card_id.clone(), i);
+            special_by_dbf.insert(c.dbf_id, i);
+        }
+        // Variants (golden Timewarped, other anomaly versions) point at theirs.
+        for c in db.iter() {
+            if let Some(&i) = c.bg_normal_dbf_id.and_then(|n| special_by_dbf.get(&n)) {
+                special_by_card_id.entry(c.card_id.clone()).or_insert(i);
+                special_by_dbf.entry(c.dbf_id).or_insert(i);
+            } else if let Some(kind) = special_kind(c)
+                && let Some(i) = specials.iter().position(|s| s.kind == kind && s.name == c.name)
+            {
+                special_by_card_id.entry(c.card_id.clone()).or_insert(i);
+                special_by_dbf.entry(c.dbf_id).or_insert(i);
+            }
+        }
+        Pool { cards, by_card_id, by_dbf, others, others_by_card_id, specials, special_by_card_id, special_by_dbf }
+    }
+
+    /// A trinket, Dark Gift, Timewarped card, anomaly or deity by card id.
+    pub fn special(&self, card_id: &str) -> Option<&Special> {
+        self.special_by_card_id.get(card_id).map(|&i| &self.specials[i])
+    }
+
+    /// Like [`Pool::special`], by dbf id.
+    pub fn special_by_dbf(&self, dbf: i32) -> Option<&Special> {
+        self.special_by_dbf.get(&dbf).map(|&i| &self.specials[i])
+    }
+
+    /// All specials of one kind, in tier and name order.
+    pub fn specials_of(&self, kind: SpecialKind) -> impl Iterator<Item = &Special> {
+        self.specials.iter().filter(move |s| s.kind == kind)
     }
 
     pub fn by_card_id(&self, id: &str) -> Option<&PoolCard> {
@@ -533,6 +653,12 @@ pub struct Live {
     /// A Timewarped Thief / Master Thief is offered or in your hand
     /// (`Thief::Master` keeps stats, `Thief::Plain` sets them to 20/20).
     pub thief: Option<Thief>,
+    /// The lobby's anomaly (dbf id).
+    pub anomaly: Option<i32>,
+    /// Your deity (dbf id) in an Aberration lobby.
+    pub deity: Option<i32>,
+    /// Your trinkets (card ids).
+    pub trinkets: Vec<String>,
 }
 
 /// One card in Bob's shop, for placing things over it.
@@ -795,6 +921,11 @@ pub fn observe_state(state: &GameState) {
             shop_slots.sort_by_key(|s| (s.spell, s.pos));
             shop_slots
         },
+        anomaly: crate::services::game_recap::anomaly_dbf(state),
+        deity: crate::services::game_recap::deity_dbf(state),
+        trinkets: me
+            .and_then(|p| crate::services::game_recap::trinkets(state).remove(&p.player_number))
+            .unwrap_or_default(),
     };
     // Tier progression: a new game starts over, then every player's tier.
     if live.in_game && !t.live.in_game {
@@ -833,6 +964,9 @@ pub fn observe_state(state: &GameState) {
         || live.thief != t.live.thief
         || live.triples != t.live.triples
         || live.shop_slots != t.live.shop_slots
+        || live.anomaly != t.live.anomaly
+        || live.deity != t.live.deity
+        || live.trinkets != t.live.trinkets
         || live.duos != t.live.duos;
     if changed {
         if live.tribes != t.live.tribes {
@@ -952,5 +1086,40 @@ mod tests {
         assert_eq!(pool.by_card_id("TB_BaconUps_079").map(|c| c.dbf_id), Some(ww.dbf_id));
         assert!(pool.cards.iter().any(|c| c.keywords.contains(&Keyword::Deathrattle)));
         assert_eq!(ww.golden_id.as_deref(), Some("TB_BaconUps_079"));
+    }
+}
+
+#[cfg(test)]
+mod special_tests {
+    use super::*;
+
+    /// The cached card data has every kind of special card.
+    #[test]
+    fn specials_from_cached_cards() {
+        let mut db = CardDatabase::new();
+        if db.load_cached().is_err() {
+            return;
+        }
+        let pool = Pool::build(&db);
+        let count = |k| pool.specials_of(k).count();
+        println!(
+            "lesser {} greater {} gifts {} timewarped {} anomalies {} deities {}",
+            count(SpecialKind::LesserTrinket),
+            count(SpecialKind::GreaterTrinket),
+            count(SpecialKind::DarkGift),
+            count(SpecialKind::Timewarped),
+            count(SpecialKind::Anomaly),
+            count(SpecialKind::Deity)
+        );
+        assert!(count(SpecialKind::LesserTrinket) > 10);
+        assert!(count(SpecialKind::GreaterTrinket) > 10);
+        assert!(count(SpecialKind::DarkGift) > 10);
+        assert!(count(SpecialKind::Timewarped) > 10);
+        assert!(count(SpecialKind::Anomaly) > 5);
+        assert_eq!(pool.special_by_dbf(130610).map(|s| s.kind), Some(SpecialKind::Deity));
+        assert_eq!(pool.special("BG36_MidGameEffect_000t9").map(|s| s.kind), Some(SpecialKind::DarkGift));
+        for s in pool.specials_of(SpecialKind::Deity) {
+            println!("deity {} {} {}", s.card_id, s.name, s.text);
+        }
     }
 }

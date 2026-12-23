@@ -158,6 +158,7 @@ fn row_to_snapshot(row: &rusqlite::Row<'_>) -> Result<BoardSnapshot, OpponentBoa
         // (impossible) overflow rather than failing the whole row.
         turn: row.get::<_, i64>(4)?.try_into().unwrap_or(0),
         minions,
+        trinkets: Vec::new(),
         captured_at,
     })
 }
@@ -186,8 +187,9 @@ mod tests {
                 reborn: false,
                 cleave: false,
                 stealth: false,
-                board_position: 0,
+                board_position: 0, dark_gifts: Vec::new(),
             }],
+            trinkets: Vec::new(),
             captured_at: Utc::now(),
         }
     }

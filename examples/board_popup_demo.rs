@@ -35,7 +35,7 @@ fn main() -> glib::ExitCode {
             let mut x = MinionSnapshot {
                 card_id: id.into(), attack: a, health: hp, golden,
                 taunt: false, divine_shield: false, poisonous: false, venomous: false,
-                windfury: false, reborn: false, cleave: false, stealth: false, board_position: 0,
+                windfury: false, reborn: false, cleave: false, stealth: false, board_position: 0, dark_gifts: Vec::new(),
             };
             f(&mut x);
             x
@@ -51,7 +51,7 @@ fn main() -> glib::ExitCode {
         ];
         let snap = BoardSnapshot {
             game_id: "demo".into(), player_number: 3, hero_card_id: "TB_BaconShop_HERO_57".into(),
-            hp_left: 24, turn: 11, minions, captured_at: chrono::Utc::now(),
+            hp_left: 24, turn: 11, minions, trinkets: Vec::new(), captured_at: chrono::Utc::now(),
         };
         let popup = std::rc::Rc::new(popup);
         let p = popup.clone();

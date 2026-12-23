@@ -1746,6 +1746,7 @@ fn process_and_dispatch(
     battlegrounds_tracker::services::session::observe_state(controller.state());
     battlegrounds_tracker::services::session::observe_battle_tag(controller.local_battle_tag());
     battlegrounds_tracker::services::minion_pool::observe_state(controller.state());
+    battlegrounds_tracker::services::game_recap::observe_live(controller.state());
 
     // Dispatch each state change to the UI
     for change in state_changes {
@@ -1770,6 +1771,7 @@ fn process_and_dispatch(
                 if fresh {
                     battlegrounds_tracker::services::minion_pool::new_game();
                     battlegrounds_tracker::services::game_history::new_game();
+                    battlegrounds_tracker::services::game_recap::new_game();
                     // A new game invalidates any simulation pending from the previous one.
                     sim_wiring.pending = None;
                     sim_wiring.game_id = Some(game_id.clone());

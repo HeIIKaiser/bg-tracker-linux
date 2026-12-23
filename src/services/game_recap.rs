@@ -341,12 +341,37 @@ pub fn trinkets(state: &GameState) -> HashMap<i32, Vec<String>> {
 // --- The game being played ------------------------------------------------
 
 static LIVE: Mutex<Option<Tracker>> = Mutex::new(None);
+/// Opponents' trinkets seen in fights this game (player number -> card ids).
+static SEEN_TRINKETS: Mutex<Option<HashMap<i32, Vec<String>>>> = Mutex::new(None);
 
 /// A new game: start over.
 pub fn new_game() {
     if let Ok(mut t) = LIVE.lock() {
         *t = Some(Tracker::new());
     }
+    if let Ok(mut t) = SEEN_TRINKETS.lock() {
+        *t = None;
+    }
+}
+
+/// An opponent's trinkets as seen in a fight.
+pub fn note_trinkets(player: i32, trinkets: &[String]) {
+    if trinkets.is_empty() {
+        return;
+    }
+    if let Ok(mut t) = SEEN_TRINKETS.lock() {
+        let list = t.get_or_insert_with(HashMap::new).entry(player).or_default();
+        for id in trinkets {
+            if !list.contains(id) {
+                list.push(id.clone());
+            }
+        }
+    }
+}
+
+/// An opponent's trinkets seen so far this game.
+pub fn seen_trinkets(player: i32) -> Vec<String> {
+    SEEN_TRINKETS.lock().ok().and_then(|t| t.as_ref().and_then(|m| m.get(&player).cloned())).unwrap_or_default()
 }
 
 /// Feeds the game being played.
