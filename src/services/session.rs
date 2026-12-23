@@ -100,6 +100,22 @@ fn stat_pair(label: &'static str, base: i32, atk: i32, hp: i32) -> Option<Counte
     })
 }
 
+/// Read the regular Automaton's per-summon buff from its card text, which
+/// changes between patches. The fallback matches the current card data.
+fn automaton_per_summon() -> (i32, i32) {
+    crate::services::minion_pool::pool()
+        .and_then(|pool| pool.by_card_id("BG_TTN_401"))
+        .and_then(|card| automaton_buff_from_text(&card.text))
+        .unwrap_or((4, 2))
+}
+
+fn automaton_buff_from_text(text: &str) -> Option<(i32, i32)> {
+    text.split_whitespace().find_map(|word| {
+        let (attack, health) = word.strip_prefix('+')?.split_once("/+")?;
+        Some((attack.parse().ok()?, health.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok()?))
+    })
+}
+
 /// Counters for the local player, non-zero only.
 pub fn counters_for(state: &GameState) -> Vec<Counter> {
     let Some(me) = state.local_player() else { return Vec::new() };
@@ -131,7 +147,8 @@ pub fn counters_for(state: &GameState) -> Vec<Counter> {
         .filter(|count| *count > 0)
     {
         let others = count - 1;
-        out.push(Counter { label: "Ancestral Automaton", value: format!("+{}/+{}", others * 3, others * 2), kind: CounterKind::Buff });
+        let (attack, health) = automaton_per_summon();
+        out.push(Counter { label: "Ancestral Automaton", value: format!("+{}/+{}", others * attack, others * health), kind: CounterKind::Buff });
     }
     let gold = read(&ents, &GOLD_NEXT) - read(&ents, &GOLD_OVERDRAWN);
     if gold != 0 {
@@ -472,6 +489,13 @@ mod tests {
     use super::*;
     use crate::core::game_state::BgPlayer;
     static GOLD_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn automaton_buff_tracks_card_text_changes() {
+        assert_eq!(automaton_buff_from_text("Has +4/+2 for each other Automaton."), Some((4, 2)));
+        assert_eq!(automaton_buff_from_text("Has +3/+2 for each other Automaton."), Some((3, 2)));
+        assert_eq!(automaton_buff_from_text("No stat bonus here"), None);
+    }
 
     fn state_with(tags: &[(&str, i32)], hero_tags: &[(&str, i32)]) -> GameState {
         let mut state = GameState::new();
