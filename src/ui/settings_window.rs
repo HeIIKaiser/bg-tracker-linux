@@ -68,6 +68,7 @@ window.bgt-settings { background-color: #141821; color: #e6e6ea; }
 .bgt-settings .seg button:checked { background-color: #45391a; border-color: #e0b44c; color: #ffd978; font-weight: bold; }
 .bgt-settings .action { background-color: #1b2030; border: 1px solid #e0b44c; border-radius: 9px; color: #ffd978; padding: 6px 14px; box-shadow: none; }
 .bgt-settings .action:hover { background-color: #2a2616; }
+.bgt-settings .action:disabled { border-color: #2c3446; color: #5b6070; }
 .bgt-settings .support { background-color: #2a2414; border: 1px solid #e0b44c; border-radius: 10px; color: #ffd978; padding: 10px; font-weight: bold; box-shadow: none; }
 .bgt-settings .version { color: #8a93a6; }
 .bgt-settings .search { margin-bottom: 8px; }
@@ -226,6 +227,53 @@ fn look_page() -> GtkBox {
             look::apply();
         }),
     ));
+    section(&p, "Top-right buttons");
+    p.append(&row(
+        "Order and which show",
+        Some("New look. ‹ › move a button left or right; the menu ☰ always shows, and a button switched off moves into it."),
+        &GtkBox::new(Orientation::Horizontal, 0),
+    ));
+    let corner = GtkBox::new(Orientation::Vertical, 4);
+    let fill: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+    {
+        let corner = corner.clone();
+        let fill2 = Rc::clone(&fill);
+        *fill.borrow_mut() = Some(Rc::new(move || {
+            while let Some(c) = corner.first_child() {
+                corner.remove(&c);
+            }
+            let order = crate::ui::look::corner_order();
+            for (i, id) in order.iter().copied().enumerate() {
+                let name = crate::ui::look::CORNER_BUTTONS.iter().find(|(b, _)| *b == id).map_or(id, |(_, n)| *n);
+                let line = GtkBox::new(Orientation::Horizontal, 8);
+                line.add_css_class("card");
+                let l = Label::new(Some(&format!("{}. {name}", i + 1)));
+                l.add_css_class("row-title");
+                l.set_xalign(0.0);
+                l.set_hexpand(true);
+                line.append(&l);
+                for (text, by) in [("‹", -1), ("›", 1)] {
+                    let f = Rc::clone(&fill2);
+                    let b = action(text, move || {
+                        crate::ui::look::move_corner(id, by);
+                        if let Some(f) = f.borrow().clone() {
+                            f();
+                        }
+                    });
+                    b.set_sensitive(if by < 0 { i > 0 } else { i + 1 < order.len() });
+                    line.append(&b);
+                }
+                if id != "menu" {
+                    line.append(&onoff(crate::ui::look::corner_shown(id), move |on| crate::ui::look::set_corner_shown(id, on)));
+                }
+                corner.append(&line);
+            }
+        }));
+    }
+    if let Some(f) = fill.borrow().clone() {
+        f();
+    }
+    p.append(&corner);
     section(&p, "Tribes");
     let style_now = match ul::tribe_icons() {
         TribeIcons::Letters => 0,

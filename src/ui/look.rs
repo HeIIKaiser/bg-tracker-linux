@@ -48,6 +48,10 @@ pub mod key {
     pub const TRIBE_ROWS: &str = "tribe_rows";
     /// Minion list tribe buttons: "text", "icons" or "images".
     pub const LIST_TRIBES: &str = "list_tribes";
+    /// Order of the top-right buttons (comma list of ids).
+    pub const CORNER_ORDER: &str = "corner_order";
+    /// Top-right buttons switched off (comma list of ids).
+    pub const CORNER_HIDDEN: &str = "corner_hidden";
     /// Background of the name/rating tags by the portraits, 0–100 (%).
     pub const TAG_OPACITY: &str = "tag_opacity";
     /// Background of the tier badges by the portraits, 0–100 (%).
@@ -72,6 +76,57 @@ pub fn list_tribes() -> Option<ul::TribeIcons> {
         "images" => Some(ul::TribeIcons::Art),
         _ => None,
     }
+}
+
+/// The top-right buttons: id and name, in their default order.
+pub const CORNER_BUTTONS: [(&str, &str); 5] = [
+    ("history", "Match history"),
+    ("guide", "Hero guide"),
+    ("layout", "Layout mode"),
+    ("bell", "Updates & patch notes"),
+    ("menu", "Menu ☰"),
+];
+
+/// The top-right buttons in the order set in Settings.
+pub fn corner_order() -> Vec<&'static str> {
+    let saved = ul::choice(key::CORNER_ORDER, "");
+    let mut out: Vec<&'static str> = saved
+        .split(',')
+        .filter_map(|id| CORNER_BUTTONS.iter().find(|(b, _)| *b == id.trim()).map(|(b, _)| *b))
+        .collect();
+    for (id, _) in CORNER_BUTTONS {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// Whether a top-right button shows (the menu always does).
+pub fn corner_shown(id: &str) -> bool {
+    id == "menu" || !ul::choice(key::CORNER_HIDDEN, "").split(',').any(|h| h.trim() == id)
+}
+
+/// Moves a top-right button one place (`-1` left, `1` right).
+pub fn move_corner(id: &str, by: i32) {
+    let mut order = corner_order();
+    let Some(i) = order.iter().position(|b| *b == id) else { return };
+    let j = i as i32 + by;
+    if j < 0 || j as usize >= order.len() {
+        return;
+    }
+    order.swap(i, j as usize);
+    ul::set_choice(key::CORNER_ORDER, &order.join(","));
+}
+
+/// Shows or hides a top-right button.
+pub fn set_corner_shown(id: &str, on: bool) {
+    let mut hidden: Vec<String> =
+        ul::choice(key::CORNER_HIDDEN, "").split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty() && h != id).collect();
+    if !on {
+        hidden.push(id.to_string());
+    }
+    ul::set_choice(key::CORNER_HIDDEN, &hidden.join(","));
 }
 
 /// An opacity setting as 0.0–1.0.

@@ -49,6 +49,10 @@ struct Data {
 
 pub struct Column {
     window: Window,
+    /// The top-right buttons' row, the buttons by id, and the order shown.
+    corner_icons: GtkBox,
+    corner_btns: Vec<(&'static str, DrawingArea)>,
+    corner_order: RefCell<String>,
     /// Bell and ☰ at the top right, the menu dropping down from there.
     corner: Window,
     turn: Label,
@@ -56,6 +60,8 @@ pub struct Column {
     menu_btn: DrawingArea,
     menu: GtkBox,
     panels_menu: GtkBox,
+    /// Menu entries for top-right buttons switched off in Settings.
+    hidden_btns_menu: GtkBox,
     tribes_sec: GtkBox,
     in_area: DrawingArea,
     out_row: GtkBox,
@@ -376,11 +382,13 @@ impl Column {
             crate::ui::layer::set_edit_mode(!crate::ui::layer::edit_mode());
             lb.queue_draw();
         });
-        icons.append(&history_btn);
-        icons.append(&guide_btn);
-        icons.append(&layout_btn);
-        icons.append(&bell);
-        icons.append(&menu_btn);
+        let corner_btns: Vec<(&'static str, DrawingArea)> = vec![
+            ("history", history_btn),
+            ("guide", guide_btn),
+            ("layout", layout_btn),
+            ("bell", bell.clone()),
+            ("menu", menu_btn.clone()),
+        ];
         corner_box.append(&icons);
         let menu = GtkBox::new(Orientation::Vertical, 1);
         menu.set_margin_start(6);
@@ -388,6 +396,7 @@ impl Column {
         menu.set_margin_bottom(6);
         menu.set_size_request(WIDTH - 12, -1);
         menu.set_visible(false);
+        let hidden_btns_menu = GtkBox::new(Orientation::Vertical, 1);
         let panels_menu = GtkBox::new(Orientation::Vertical, 0);
         panels_menu.set_visible(false);
         corner_box.append(&menu);
@@ -515,12 +524,16 @@ impl Column {
 
         let panel = Rc::new(Self {
             window,
+            corner_icons: icons,
+            corner_btns,
+            corner_order: RefCell::new(String::new()),
             corner,
             turn,
             bell,
             menu_btn,
             menu,
             panels_menu,
+            hidden_btns_menu,
             tribes_sec,
             in_area,
             out_row,
@@ -543,6 +556,7 @@ impl Column {
             last_bg: Cell::new(None),
         });
         panel.build_menu();
+        panel.arrange_corner();
         let weak = Rc::downgrade(&panel);
         on_click(&panel.menu_btn, move || {
             if let Some(p) = weak.upgrade() {
@@ -581,11 +595,31 @@ impl Column {
         panel
     }
 
+    /// Puts the top-right buttons in the order (and on/off) from Settings.
+    fn arrange_corner(&self) {
+        let order: Vec<&str> = look::corner_order().into_iter().filter(|id| look::corner_shown(id)).collect();
+        let key = order.join(",");
+        if *self.corner_order.borrow() == key {
+            return;
+        }
+        *self.corner_order.borrow_mut() = key;
+        while let Some(c) = self.corner_icons.first_child() {
+            self.corner_icons.remove(&c);
+        }
+        for id in order {
+            if let Some((_, b)) = self.corner_btns.iter().find(|(b, _)| *b == id) {
+                self.corner_icons.append(b);
+            }
+        }
+        game_anchor::refit(&self.corner);
+    }
+
     fn toggle_menu(&self) {
         let open = !self.data.borrow().menu_open;
         self.data.borrow_mut().menu_open = open;
         if open {
             self.rebuild_panel_toggles();
+            self.rebuild_hidden_btns();
         }
         self.menu.set_visible(open);
         self.menu_btn.queue_draw();
@@ -616,6 +650,7 @@ impl Column {
             s.add_css_class("menu-sep");
             s
         };
+        self.menu.append(&self.hidden_btns_menu);
         let entries: Vec<(&str, &str, &'static str, bool)> = vec![
             ("Opponents list", "boards on hover", "opponents", false),
             ("Reset session", "", "reset_session", false),
@@ -678,6 +713,39 @@ impl Column {
     }
 
     /// The show/hide switches (rebuilt on open, so they show the state).
+    /// Buttons switched off in the top-right bar stay reachable here.
+    fn rebuild_hidden_btns(&self) {
+        while let Some(c) = self.hidden_btns_menu.first_child() {
+            self.hidden_btns_menu.remove(&c);
+        }
+        for (id, name) in look::CORNER_BUTTONS {
+            if id == "menu" || look::corner_shown(id) {
+                continue;
+            }
+            let row = GtkBox::new(Orientation::Horizontal, 8);
+            row.add_css_class("menu-item");
+            let l = Label::new(Some(name));
+            l.set_xalign(0.0);
+            l.set_hexpand(true);
+            row.append(&l);
+            on_click(&row, move || {
+                match id {
+                    "history" => {
+                        look::run("history");
+                    }
+                    "guide" => {
+                        look::run("hero_guide");
+                    }
+                    "layout" => crate::ui::layer::set_edit_mode(!crate::ui::layer::edit_mode()),
+                    "bell" => crate::ui::panels::patch_notes::open(),
+                    _ => {}
+                }
+                look::run("close_menu");
+            });
+            self.hidden_btns_menu.append(&row);
+        }
+    }
+
     fn rebuild_panel_toggles(&self) {
         while let Some(c) = self.panels_menu.first_child() {
             self.panels_menu.remove(&c);
@@ -924,6 +992,7 @@ impl Column {
         self.bell.queue_draw();
         game_anchor::place(&self.window, &game, ANCHOR);
         game_anchor::refit(&self.window);
+        self.arrange_corner();
         game_anchor::place(&self.corner, &game, CORNER);
         game_anchor::refit(&self.corner);
     }
