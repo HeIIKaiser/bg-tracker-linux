@@ -116,6 +116,66 @@ fn draw_bell(cr: &cairo::Context, w: f64, h: f64, ready: bool) {
     }
 }
 
+/// Match history: a clock with a back arrow.
+fn draw_history_icon(cr: &cairo::Context, w: f64, h: f64) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    cr.set_source_rgb(0.79, 0.80, 0.84);
+    cr.set_line_width(1.6);
+    cr.arc(cx, cy, 6.5, -2.2, 3.6);
+    let _ = cr.stroke();
+    // Arrow head at the open end.
+    cr.move_to(cx - 7.6, cy - 5.6);
+    cr.line_to(cx - 5.2, cy - 5.2);
+    cr.line_to(cx - 5.8, cy - 7.8);
+    let _ = cr.stroke();
+    cr.move_to(cx, cy - 3.5);
+    cr.line_to(cx, cy);
+    cr.line_to(cx + 2.8, cy + 2.0);
+    let _ = cr.stroke();
+}
+
+/// Hero guide: a crowned shield.
+fn draw_guide_icon(cr: &cairo::Context, w: f64, h: f64, on: bool) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let (r, g, b) = if on { look::accent_rgb() } else { (0.79, 0.80, 0.84) };
+    cr.set_source_rgb(r, g, b);
+    cr.set_line_width(1.6);
+    cr.move_to(cx - 6.0, cy - 3.0);
+    cr.line_to(cx + 6.0, cy - 3.0);
+    cr.line_to(cx + 6.0, cy + 1.5);
+    cr.curve_to(cx + 6.0, cy + 5.0, cx + 2.0, cy + 7.0, cx, cy + 8.0);
+    cr.curve_to(cx - 2.0, cy + 7.0, cx - 6.0, cy + 5.0, cx - 6.0, cy + 1.5);
+    cr.close_path();
+    let _ = cr.stroke();
+    cr.move_to(cx - 5.0, cy - 5.0);
+    cr.line_to(cx - 5.0, cy - 8.0);
+    cr.line_to(cx - 2.5, cy - 6.0);
+    cr.line_to(cx, cy - 8.5);
+    cr.line_to(cx + 2.5, cy - 6.0);
+    cr.line_to(cx + 5.0, cy - 8.0);
+    cr.line_to(cx + 5.0, cy - 5.0);
+    let _ = cr.stroke();
+}
+
+/// Layout mode: four arrows; gold while it's on.
+fn draw_layout_icon(cr: &cairo::Context, w: f64, h: f64, on: bool) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let (r, g, b) = if on { look::accent_rgb() } else { (0.79, 0.80, 0.84) };
+    cr.set_source_rgb(r, g, b);
+    cr.set_line_width(1.6);
+    cr.move_to(cx - 8.0, cy);
+    cr.line_to(cx + 8.0, cy);
+    cr.move_to(cx, cy - 8.0);
+    cr.line_to(cx, cy + 8.0);
+    for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        let (tx, ty) = (cx + dx * 8.0, cy + dy * 8.0);
+        cr.move_to(tx - dx * 3.0 - dy * 3.0, ty - dy * 3.0 - dx * 3.0);
+        cr.line_to(tx, ty);
+        cr.line_to(tx - dx * 3.0 + dy * 3.0, ty - dy * 3.0 + dx * 3.0);
+    }
+    let _ = cr.stroke();
+}
+
 /// Three lines; gold while the menu is open.
 fn draw_menu_icon(cr: &cairo::Context, w: f64, h: f64, open: bool) {
     let (r, g, b) = if open { look::accent_rgb() } else { (0.79, 0.80, 0.84) };
@@ -287,6 +347,38 @@ impl Column {
         icons.set_margin_end(6);
         icons.set_margin_top(4);
         icons.set_margin_bottom(4);
+        let icon = |tip: &str| {
+            let a = DrawingArea::new();
+            a.set_content_width(28);
+            a.set_content_height(28);
+            a.add_css_class("ib");
+            a.set_tooltip_text(Some(tip));
+            a
+        };
+        let history_btn = icon("Match history");
+        history_btn.set_draw_func(|_, cr, w, h| draw_history_icon(cr, f64::from(w), f64::from(h)));
+        on_click(&history_btn, || {
+            look::run("history");
+        });
+        let guide_btn = icon("Hero guide");
+        guide_btn.set_draw_func(|_, cr, w, h| {
+            draw_guide_icon(cr, f64::from(w), f64::from(h), crate::ui::panels::control_bar::guide_active())
+        });
+        let gb = guide_btn.clone();
+        on_click(&guide_btn, move || {
+            look::run("hero_guide");
+            gb.queue_draw();
+        });
+        let layout_btn = icon("Layout mode: move and resize panels (click again when done)");
+        layout_btn.set_draw_func(|_, cr, w, h| draw_layout_icon(cr, f64::from(w), f64::from(h), crate::ui::layer::edit_mode()));
+        let lb = layout_btn.clone();
+        on_click(&layout_btn, move || {
+            crate::ui::layer::set_edit_mode(!crate::ui::layer::edit_mode());
+            lb.queue_draw();
+        });
+        icons.append(&history_btn);
+        icons.append(&guide_btn);
+        icons.append(&layout_btn);
         icons.append(&bell);
         icons.append(&menu_btn);
         corner_box.append(&icons);
@@ -525,8 +617,6 @@ impl Column {
             s
         };
         let entries: Vec<(&str, &str, &'static str, bool)> = vec![
-            ("Match history", "", "history", true),
-            ("Hero guide", "hero pick", "hero_guide", false),
             ("Opponents list", "boards on hover", "opponents", false),
             ("Reset session", "", "reset_session", false),
             ("Search the minion list", "", "search", false),
@@ -543,15 +633,6 @@ impl Column {
             self.menu.append(&row);
         }
         self.menu.append(&sep());
-        let layout = item("Layout mode", "move & resize", false);
-        let weak = Rc::downgrade(self);
-        on_click(&layout, move || {
-            crate::ui::layer::set_edit_mode(!crate::ui::layer::edit_mode());
-            if let Some(p) = weak.upgrade() {
-                p.toggle_menu();
-            }
-        });
-        self.menu.append(&layout);
         let panels = item("Show or hide panels", "›", false);
         let weak = Rc::downgrade(self);
         on_click(&panels, move || {
@@ -692,7 +773,16 @@ impl Column {
             .filter(|_| ul::on(key::ANOMALY, true))
             .and_then(|d| pool.and_then(|p| p.special_by_dbf(d)).map(|c| (c.name.clone(), c.text.clone())));
         let ratings = if ul::on(key::MMR_GRAPH, true) {
-            rating_series(s.current.as_ref().map(|r| r.rating), &history, s.games().clamp(4, 30))
+            let mut series = rating_series(s.current.as_ref().map(|r| r.rating), &history, s.games().clamp(4, 30));
+            // Games without a rating change: at least the session's start
+            // to now.
+            if series.len() < 2
+                && let (Some(a), Some(b)) = (s.start.as_ref().map(|r| r.rating), s.current.as_ref().map(|r| r.rating))
+                && a != b
+            {
+                series = vec![a, b];
+            }
+            series
         } else {
             Vec::new()
         };

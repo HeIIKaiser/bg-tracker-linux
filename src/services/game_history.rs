@@ -135,10 +135,21 @@ pub fn finish(place: Option<i32>, hero_card_id: Option<&str>, duos: bool) {
         recap: tracker.map(|t| t.into_recap()),
         imported: false,
     };
+    let mut game = game;
+    // A rating change read just before the game was stored.
+    if let Some((change, rating, at)) = PENDING_CHANGE.lock().ok().and_then(|mut p| p.take())
+        && at.elapsed() < std::time::Duration::from_secs(10 * 60)
+    {
+        game.rating_change = Some(change);
+        game.rating = rating;
+    }
     REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     info!("History: game stored ({} minions, place {:?})", game.board.len(), place);
     store(vec![game]);
 }
+
+/// A rating change seen before its game was stored: (change, rating, when).
+static PENDING_CHANGE: std::sync::Mutex<Option<(i64, Option<u32>, std::time::Instant)>> = std::sync::Mutex::new(None);
 
 /// Adds games (any order) and saves; keeps the newest [`KEEP`].
 pub fn store(games: Vec<PastGame>) {
@@ -165,9 +176,9 @@ pub fn set_rating_change(change: i64) {
 /// Like [`set_rating_change`], also noting the rating it came to.
 pub fn set_rating_change_to(change: i64, rating: Option<u32>) {
     let json = with_history(|h| {
-        let g = h.first_mut()?;
+        let g = h.iter_mut().find(|g| !g.imported)?;
         let recent = chrono::DateTime::parse_from_rfc3339(&g.ended)
-            .is_ok_and(|t| chrono::Local::now().signed_duration_since(t) < chrono::Duration::minutes(30));
+            .is_ok_and(|t| chrono::Local::now().signed_duration_since(t) < chrono::Duration::minutes(10));
         if g.rating_change.is_some() || !recent {
             return None;
         }
@@ -175,6 +186,14 @@ pub fn set_rating_change_to(change: i64, rating: Option<u32>) {
         g.rating = rating.or(g.rating);
         serde_json::to_string_pretty(h).ok()
     });
+    if json.is_none() {
+        // The game shows the new rating on its end screen, which can be
+        // read before the game itself is stored: keep it for that game.
+        if let Ok(mut p) = PENDING_CHANGE.lock() {
+            *p = Some((change, rating, std::time::Instant::now()));
+        }
+        return;
+    }
     if let (Some(p), Some(j)) = (path(), json) {
         let _ = std::fs::write(p, j);
     }

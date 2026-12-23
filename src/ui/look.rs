@@ -48,6 +48,10 @@ pub mod key {
     pub const TRIBE_ROWS: &str = "tribe_rows";
     /// Minion list tribe buttons: "text", "icons" or "images".
     pub const LIST_TRIBES: &str = "list_tribes";
+    /// Background of the name/rating tags by the portraits, 0–100 (%).
+    pub const TAG_OPACITY: &str = "tag_opacity";
+    /// Background of the tier badges by the portraits, 0–100 (%).
+    pub const BADGE_OPACITY: &str = "badge_opacity";
 }
 
 /// The new look is on.
@@ -68,6 +72,21 @@ pub fn list_tribes() -> Option<ul::TribeIcons> {
         "images" => Some(ul::TribeIcons::Art),
         _ => None,
     }
+}
+
+/// An opacity setting as 0.0–1.0.
+pub fn opacity(name: &str, default: u32) -> f64 {
+    f64::from(ul::choice(name, &default.to_string()).parse::<u32>().unwrap_or(default).min(100)) / 100.0
+}
+
+/// Name/rating tag background (default solid).
+pub fn tag_opacity() -> f64 {
+    opacity(key::TAG_OPACITY, 100)
+}
+
+/// Tier badge background (default none).
+pub fn badge_opacity() -> f64 {
+    opacity(key::BADGE_OPACITY, 0)
 }
 
 pub fn keyword_icons() -> bool {
@@ -232,20 +251,30 @@ thread_local! {
 /// Loads (or reloads, for a new accent) the Obsidian style sheet.
 fn ensure_css() {
     let Some(display) = gdk::Display::default() else { return };
-    let accent = accent();
+    let (ta, ba) = (tag_opacity(), badge_opacity());
+    let accent = format!("{}|{ta}|{ba}", accent());
     PROVIDER.with(|p| {
         let mut p = p.borrow_mut();
-        if p.as_ref().is_some_and(|(_, a)| a == accent) {
+        if p.as_ref().is_some_and(|(_, a)| *a == accent) {
             return;
         }
-        let css = format!("@define-color accent {accent};\n{CSS}");
+        // See-through backgrounds by the portraits (a compositing desktop
+        // blends them; the badges at 0 are cut to their drawing instead).
+        let extra = format!(
+            "window.bgt-obsidian.bgt-pmmr-window {{ background-color: {}; }}\n\
+             window.bgt-obsidian .bgt-pmmr {{ background-color: rgba(14, 16, 22, {ta}); }}\n\
+             window.bgt-obsidian.bgt-ptribe-window {{ background-color: {}; }}\n",
+            if ta < 1.0 { "transparent" } else { "#0e1016" },
+            if ba < 1.0 { "transparent" } else { "#0e1016" },
+        );
+        let css = format!("@define-color accent {};\n{CSS}\n{extra}", self::accent());
         let provider = p.take().map(|(pr, _)| pr).unwrap_or_else(|| {
             let pr = gtk4::CssProvider::new();
             gtk4::style_context_add_provider_for_display(&display, &pr, gtk4::STYLE_PROVIDER_PRIORITY_USER);
             pr
         });
         provider.load_from_string(&css);
-        *p = Some((provider, accent.to_string()));
+        *p = Some((provider, accent.clone()));
     });
 }
 

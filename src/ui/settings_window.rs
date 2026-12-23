@@ -461,6 +461,25 @@ fn portraits_page() -> GtkBox {
         Some("New look: a gold diamond with how many of their trinkets the fights have shown."),
         &onoff(ul::on(crate::ui::look::key::TRINKET_BADGES, true), |on| ul::set_on(crate::ui::look::key::TRINKET_BADGES, on)),
     ));
+    section(&p, "Backgrounds (new look)");
+    let steps = ["0", "25", "50", "75", "100"];
+    let pick = |name: &'static str, default: &str| {
+        let now = steps.iter().position(|v| *v == ul::choice(name, default)).unwrap_or(0);
+        seg(&["0%", "25%", "50%", "75%", "100%"], now, move |i| {
+            ul::set_choice(name, steps[i]);
+            crate::ui::look::apply();
+        })
+    };
+    p.append(&row(
+        "Behind names and ratings",
+        Some("How solid the box behind each name and rating is. Below 100% the game shows through (needs desktop compositing, which GNOME has)."),
+        &pick(crate::ui::look::key::TAG_OPACITY, "100"),
+    ));
+    p.append(&row(
+        "Behind tier shields and tribes",
+        Some("0%: no box, just the shield and tribe over the game."),
+        &pick(crate::ui::look::key::BADGE_OPACITY, "0"),
+    ));
     section(&p, "Lobby");
     p.append(&row(
         "Lobby tribes row",

@@ -155,9 +155,19 @@ impl PortraitTribes {
             let data: Rc<RefCell<Badge>> = Rc::default();
             let d = Rc::clone(&data);
             area.set_draw_func(move |_, cr, _w, _h| {
-                let (r, g, b0) = if crate::ui::look::obsidian() { crate::ui::look::BG } else { (12.0 / 255.0, 10.0 / 255.0, 16.0 / 255.0) };
-                cr.set_source_rgb(r, g, b0);
-                let _ = cr.paint();
+                if crate::ui::look::obsidian() {
+                    // The background at its chosen opacity (see-through
+                    // needs a compositing desktop; at 0 the window is cut
+                    // to the shield and tribe instead).
+                    let (r, g, b0) = crate::ui::look::BG;
+                    cr.set_operator(gtk4::cairo::Operator::Source);
+                    cr.set_source_rgba(r, g, b0, crate::ui::look::badge_opacity());
+                    let _ = cr.paint();
+                    cr.set_operator(gtk4::cairo::Operator::Over);
+                } else {
+                    cr.set_source_rgb(12.0 / 255.0, 10.0 / 255.0, 16.0 / 255.0);
+                    let _ = cr.paint();
+                }
                 draw_badge(cr, &d.borrow(), style());
             });
             window.set_child(Some(&area));
@@ -291,6 +301,7 @@ impl PortraitTribes {
             b.as_ref().map(|b| (b.tier, b.tribe.map(|(t, n)| (format!("{t:?}"), n)), b.trinkets)).hash(&mut h);
         }
         crate::ui::look::obsidian().hash(&mut h);
+        ((crate::ui::look::badge_opacity() * 100.0) as i64).hash(&mut h);
         swords_place.hash(&mut h);
         self.art_rev.get().hash(&mut h);
         // Right of the name/rating tags when they show, so the rank stays
@@ -316,7 +327,7 @@ impl PortraitTribes {
             game_anchor::refit(&slot.window);
             // New look: no box, just the shield and tribe over the game.
             let b2 = badge.clone();
-            let shape: Option<crate::ui::layer::ShapeDraw> = crate::ui::look::obsidian()
+            let shape: Option<crate::ui::layer::ShapeDraw> = (crate::ui::look::obsidian() && crate::ui::look::badge_opacity() <= 0.0)
                 .then(|| Rc::new(move |cr: &gtk4::cairo::Context| draw_badge(cr, &b2, style)) as crate::ui::layer::ShapeDraw);
             crate::ui::layer::set_shape_from(&slot.window, BADGE_W + 14, shape);
         }

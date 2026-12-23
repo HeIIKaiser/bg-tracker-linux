@@ -384,6 +384,7 @@ impl ControlBarWindow {
 
     /// Set the active guide programmatically.
     pub fn set_active_guide(&self, guide: ActiveGuide) {
+        HERO_GUIDE_ON.store(guide == ActiveGuide::HeroGuide, std::sync::atomic::Ordering::Relaxed);
         if self.active_guide.get() != guide {
             self.active_guide.set(guide);
             match guide {
@@ -569,4 +570,12 @@ impl ControlBarWindow {
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
+}
+
+/// The hero guide is open (for the new look's button).
+static HERO_GUIDE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the hero guide is open.
+pub fn guide_active() -> bool {
+    HERO_GUIDE_ON.load(std::sync::atomic::Ordering::Relaxed)
 }
