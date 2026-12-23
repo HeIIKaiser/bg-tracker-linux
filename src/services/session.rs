@@ -136,8 +136,8 @@ pub fn counters_for(state: &GameState) -> Vec<Counter> {
     out.extend(stat_pair("Elementals", 0, read(&ents, &ELEM_ATK), read(&ents, &ELEM_HP)));
     out.extend(stat_pair("Pirates", 0, read(&ents, &PIRATE_ATK), read(&ents, &PIRATE_HP)));
     out.extend(stat_pair("Volumizer", 0, read(&ents, &VOLUMIZER_ATK), read(&ents, &VOLUMIZER_HP)));
-    // The player enchantment counts all summoned Automatons, including the
-    // one whose bonus is being displayed.
+    // Show the bonus from all Automatons already summoned, as applied to
+    // another regular Automaton.
     if let Some(count) = state.entities().iter()
         .filter(|e| e.card_id() == Some("BG_TTN_401pe")
             && e.get_tag(GameTag::Attached) == Some(me.entity_id)
@@ -146,9 +146,8 @@ pub fn counters_for(state: &GameState) -> Vec<Counter> {
         .max()
         .filter(|count| *count > 0)
     {
-        let others = count - 1;
         let (attack, health) = automaton_per_summon();
-        out.push(Counter { label: "Ancestral Automaton", value: format!("+{}/+{}", others * attack, others * health), kind: CounterKind::Buff });
+        out.push(Counter { label: "Ancestral Automaton", value: format!("+{}/+{}", count * attack, count * health), kind: CounterKind::Buff });
     }
     let gold = read(&ents, &GOLD_NEXT) - read(&ents, &GOLD_OVERDRAWN);
     if gold != 0 {

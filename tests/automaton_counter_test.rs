@@ -5,7 +5,7 @@ use battlegrounds_tracker::services::log_parser::LogParser;
 use battlegrounds_tracker::services::session::counters_for;
 
 #[test]
-fn automaton_bonus_tracks_other_summons() {
+fn automaton_bonus_tracks_all_summons() {
     let mut controller = GameController::new(false);
     controller.state_mut().add_player(BgPlayer {
         entity_id: 21, player_number: 5, is_local: true, ..Default::default()
@@ -22,7 +22,7 @@ fn automaton_bonus_tracks_other_summons() {
             controller.process_event::<fn(&str) -> Option<String>>(event, None);
         }
     }
-    for (count, expected) in [(1, "+0/+0"), (2, "+4/+2"), (3, "+8/+4"), (5, "+16/+8")] {
+    for (count, expected) in [(1, "+4/+2"), (2, "+8/+4"), (3, "+12/+6"), (5, "+20/+10")] {
         let line = format!("D 02:25:23.4923896 GameState.DebugPrintPower() - TAG_CHANGE Entity=[entityName=Ancestral Automaton id=100 zone=PLAY zonePos=0 cardId=BG_TTN_401pe player=5] tag=TAG_SCRIPT_DATA_NUM_1 value={count}");
         if let Some(event) = parser.parse_line(&line) {
             controller.process_event::<fn(&str) -> Option<String>>(event, None);
