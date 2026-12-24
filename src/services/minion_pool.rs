@@ -747,15 +747,50 @@ pub fn set_memory_tribes(mut tribes: Vec<Tribe>) {
     LIVE_REV.fetch_add(1, Ordering::Relaxed);
 }
 
+/// When the last game ended (the log knows the result before the last
+/// fight has played out on screen).
+static ENDED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// The game screen is still up: in a game, or a game just ended and the
+/// player hasn't left it yet (its last fight and end screen). Panels stay
+/// as they were until then, so nothing gives the result away early.
+pub fn on_game_screen() -> bool {
+    if live().in_game {
+        return true;
+    }
+    let Some(at) = ENDED_AT.lock().ok().and_then(|e| *e) else { return false };
+    if crate::services::mmr::MENU_VISIBLE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let v = crate::services::hs_memory::view();
+    match v.scene.filter(|_| v.ok) {
+        // Memory reading tells when the game screen is left.
+        Some(scene) => scene == crate::services::hs_memory::SCENE_GAMEPLAY && at.elapsed() < std::time::Duration::from_secs(600),
+        // Without it, long enough for the last fight to play out.
+        None => at.elapsed() < std::time::Duration::from_secs(45),
+    }
+}
+
+/// The game is over but still on screen (see `on_game_screen`).
+pub fn result_hidden() -> bool {
+    !live().in_game && on_game_screen()
+}
+
 /// A new game: forget the old lobby.
 pub fn new_game() {
     if let Ok(mut t) = TRACK.lock() {
         *t = Some(Tracking::default());
     }
+    if let Ok(mut e) = ENDED_AT.lock() {
+        *e = None;
+    }
     LIVE_REV.fetch_add(1, Ordering::Relaxed);
 }
 
 pub fn game_ended() {
+    if let Ok(mut e) = ENDED_AT.lock() {
+        *e = Some(std::time::Instant::now());
+    }
     if let Ok(mut t) = TRACK.lock() {
         if let Some(t) = t.as_mut() {
             t.live.in_game = false;

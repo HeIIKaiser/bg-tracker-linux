@@ -254,7 +254,7 @@ impl PortraitTribes {
         let style = user_layout::tribe_icons();
         let live = minion_pool::live();
         let game = GAME_GEOMETRY.lock().ok().and_then(|g| *g);
-        let show = live.in_game && !MENU_VISIBLE.load(Ordering::Relaxed);
+        let show = minion_pool::on_game_screen() && !MENU_VISIBLE.load(Ordering::Relaxed);
         let badges_on = style != TribeIcons::Off && user_layout::on(user_layout::opt::PORTRAIT_TRIBES, true);
         let last_on = user_layout::on(user_layout::opt::LAST_OPPONENT, true);
         // The column shows the lobby's tribes in the new look.

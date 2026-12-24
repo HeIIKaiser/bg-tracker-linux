@@ -119,7 +119,7 @@ impl PortraitMmr {
         let ratings: Vec<PlayerRating> = PLAYER_RATINGS.lock().map(|r| r.clone()).unwrap_or_default();
         // Duos lays the leaderboard out in teams; the Lobby MMR box lists
         // everyone there instead.
-        let show = live.in_game
+        let show = minion_pool::on_game_screen()
             && !live.duos
             && !MENU_VISIBLE.load(Ordering::Relaxed)
             && !ratings.is_empty()

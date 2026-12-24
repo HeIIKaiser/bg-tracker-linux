@@ -2,6 +2,14 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.12.1 (2026-12-24)
+
+- **No spoilers at the end of a game.** The tracker knows the result before the last
+  fight has played out. The panels now stay up, unchanged, until you leave the game
+  screen: the column and session don't show your placement or MMR change, and the
+  names, ratings, tier shields and minion list don't disappear early. Without memory
+  reading, they stay for 45 seconds after the result.
+
 ## v0.12.0 (2026-12-23)
 
 ### A new look, Obsidian (optional, off for now)

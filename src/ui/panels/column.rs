@@ -789,12 +789,17 @@ impl Column {
     fn tick(&self) {
         let game = GAME_GEOMETRY.lock().ok().and_then(|g| *g);
         let live = minion_pool::live();
-        let in_bg = live.in_game || MENU_VISIBLE.load(Ordering::Relaxed);
+        let in_bg = minion_pool::on_game_screen() || MENU_VISIBLE.load(Ordering::Relaxed);
         if in_bg {
             self.last_bg.set(Some(Instant::now()));
         }
         let recently = self.last_bg.get().is_some_and(|t| t.elapsed() < Duration::from_secs(15));
         let show = look::column() && (in_bg || recently || crate::ui::layer::edit_mode());
+        // The game is over but its last fight is still playing: keep the
+        // column as it was, so the session doesn't show the result yet.
+        if show && minion_pool::result_hidden() && self.window.is_visible() {
+            return;
+        }
         let Some(game) = game.filter(|_| show) else {
             if self.window.is_visible() {
                 self.window.set_visible(false);

@@ -292,7 +292,7 @@ impl MinionTiersPanel {
         let game = GAME_GEOMETRY.lock().ok().and_then(|g| *g);
         let in_menu = crate::services::mmr::MENU_VISIBLE.load(Ordering::Relaxed);
         let live = minion_pool::live();
-        let show = live.in_game && !in_menu && minion_pool::pool().is_some() && !forced_off();
+        let show = minion_pool::on_game_screen() && !in_menu && minion_pool::pool().is_some() && !forced_off();
         let why = format!(
             "in game {}, menu {}, card pool {}, switched off {}, game window {}",
             live.in_game,

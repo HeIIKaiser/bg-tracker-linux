@@ -192,12 +192,16 @@ impl SessionRecap {
         // Up for as long as you're in Battlegrounds: in a game and in its
         // menu (lobby, queue), with a short grace for the screens in between
         // (the end of a game, loading into the next).
-        let in_bg = in_game || MENU_VISIBLE.load(Ordering::Relaxed);
+        let in_bg = in_game || crate::services::minion_pool::on_game_screen() || MENU_VISIBLE.load(Ordering::Relaxed);
         if in_bg {
             self.last_bg.set(Some(std::time::Instant::now()));
         }
         let recently = self.last_bg.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(15));
         let show = on && (in_bg || recently);
+        // Game over, last fight still on screen: don't show the result yet.
+        if show && crate::services::minion_pool::result_hidden() && self.window.is_visible() {
+            return;
+        }
         let Some(game) = game.filter(|_| show) else {
             if self.window.is_visible() {
                 self.window.set_visible(false);
