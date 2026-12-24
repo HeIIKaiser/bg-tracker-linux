@@ -767,7 +767,7 @@ pub fn on_game_screen() -> bool {
         // Memory reading tells when the game screen is left.
         Some(scene) => scene == crate::services::hs_memory::SCENE_GAMEPLAY && at.elapsed() < std::time::Duration::from_secs(600),
         // Without it, long enough for the last fight to play out.
-        None => at.elapsed() < std::time::Duration::from_secs(45),
+        None => at.elapsed() < std::time::Duration::from_secs(60),
     }
 }
 
@@ -787,10 +787,18 @@ pub fn new_game() {
     LIVE_REV.fetch_add(1, Ordering::Relaxed);
 }
 
-pub fn game_ended() {
-    if let Ok(mut e) = ENDED_AT.lock() {
+/// The game is over (first sign of it: the log's result, or the end being
+/// shown); the hold on the panels counts from the first.
+fn note_game_over() {
+    if let Ok(mut e) = ENDED_AT.lock()
+        && e.is_none()
+    {
         *e = Some(std::time::Instant::now());
     }
+}
+
+pub fn game_ended() {
+    note_game_over();
     if let Ok(mut t) = TRACK.lock() {
         if let Some(t) = t.as_mut() {
             t.live.in_game = false;
@@ -965,6 +973,11 @@ pub fn observe_state(state: &GameState) {
             .unwrap_or_default(),
         me: me.map(|p| p.player_number),
     };
+    // The log has the result (game over) before the last fight has played
+    // out on screen: from here the panels hold still (see on_game_screen).
+    if t.live.in_game && !live.in_game {
+        note_game_over();
+    }
     // Tier progression: a new game starts over, then every player's tier.
     if live.in_game && !t.live.in_game {
         crate::services::tier_history::reset();
@@ -1133,6 +1146,40 @@ mod special_tests {
     use super::*;
 
     /// The cached card data has every kind of special card.
+    /// Replays a log (DEBUG_LOG) and prints how the end-of-game hold behaves.
+    #[test]
+    #[ignore]
+    fn debug_game_over_hold() {
+        use std::io::BufRead;
+        let path = std::env::var("DEBUG_LOG").expect("DEBUG_LOG");
+        let mut db = CardDatabase::new();
+        assert!(matches!(db.load_cached(), Ok(true)), "needs the cached card list");
+        init(&db);
+        let mut parser = crate::services::log_parser::LogParser::new();
+        let mut controller = crate::controller::GameController::new(false);
+        let mut phase = None;
+        let none: Option<&fn(&str) -> Option<String>> = None;
+        for (n, line) in std::io::BufReader::new(std::fs::File::open(path).unwrap()).lines().map_while(Result::ok).enumerate() {
+            let Some(event) = parser.parse_line(&line) else { continue };
+            for c in controller.process_event(event, none) {
+                if matches!(c, crate::controller::StateChange::GameStarted) {
+                    new_game();
+                }
+                if let crate::controller::StateChange::GameEnded { placement, .. } = c {
+                    // The app shows the end later (once the fight has played
+                    // out), so game_ended() isn't called here.
+                    println!("line {}: GameEnded place {placement:?}; hold {} hidden {}", n + 1, on_game_screen(), result_hidden());
+                }
+            }
+            let p = controller.state().phase();
+            if Some(p) != phase {
+                phase = Some(p);
+                observe_state_now(controller.state());
+                println!("line {}: phase {p:?} in_game {} hold {} hidden {}", n + 1, live().in_game, on_game_screen(), result_hidden());
+            }
+        }
+    }
+
     #[test]
     fn specials_from_cached_cards() {
         // Needs the downloaded card list (not there on CI).

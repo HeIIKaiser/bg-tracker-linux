@@ -2,6 +2,13 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.12.2 (2026-12-24)
+
+- Fix: the panels still disappeared during the last fight. The hold from v0.12.1
+  started only once the end was shown, but the panels already hid when the log had
+  the result; it now starts with the result. Without memory reading the panels stay
+  for 60 seconds.
+
 ## v0.12.1 (2026-12-24)
 
 - **No spoilers at the end of a game.** The tracker knows the result before the last
