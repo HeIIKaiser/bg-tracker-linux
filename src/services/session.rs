@@ -60,6 +60,8 @@ const PIRATE_ATK: Tag = tag("4567", &["BACON_PIRATE_BUFFATKVALUE"]);
 const PIRATE_HP: Tag = tag("4568", &["BACON_PIRATE_BUFFHEALTHVALUE"]);
 const VOLUMIZER_ATK: Tag = tag("4468", &["BACON_VOLUMIZER_ATTACK_BUFF"]);
 const VOLUMIZER_HP: Tag = tag("4469", &["BACON_VOLUMIZER_HEALTH_BUFF"]);
+const DEITY_ATK: Tag = tag("4914", &["BACON_OLD_GOD_ATTACK"]);
+const DEITY_HP: Tag = tag("4915", &["BACON_OLD_GOD_HEALTH"]);
 const GOLD_NEXT: Tag = tag("4286", &["BACON_PLAYER_EXTRA_GOLD_NEXT_TURN"]);
 const GOLD_OVERDRAWN: Tag = tag("4287", &["BACON_PLAYER_OVERDRAWN_GOLD_NEXT_TURN"]);
 const FREE_REFRESH: Tag = tag("4536", &["BACON_FREE_REFRESH_COUNT"]);
@@ -136,6 +138,29 @@ pub fn counters_for(state: &GameState) -> Vec<Counter> {
     out.extend(stat_pair("Elementals", 0, read(&ents, &ELEM_ATK), read(&ents, &ELEM_HP)));
     out.extend(stat_pair("Pirates", 0, read(&ents, &PIRATE_ATK), read(&ents, &PIRATE_HP)));
     out.extend(stat_pair("Volumizer", 0, read(&ents, &VOLUMIZER_ATK), read(&ents, &VOLUMIZER_HP)));
+    // These player enchantments carry the game-wide tribe bonuses.
+    let mut undead_attack = 0;
+    let mut beast_stats = (0, 0);
+    for enchant in state.entities().iter().filter(|e| e.zone() == Some(1)
+        && e.get_tag(GameTag::Attached) == Some(me.entity_id))
+    {
+        match enchant.card_id() {
+            Some("BG25_011pe") => undead_attack = undead_attack.max(enchant.get_tag(GameTag::ScriptDataNum1).unwrap_or(0)),
+            Some("BGS_018pe" | "BG34_Giant_362pe") => {
+                beast_stats.0 += enchant.get_tag(GameTag::ScriptDataNum1).unwrap_or(0);
+                beast_stats.1 += enchant.get_tag(GameTag::ScriptDataNum2).unwrap_or(0);
+            }
+            _ => {}
+        }
+    }
+    if undead_attack != 0 {
+        out.push(Counter { label: "Undead attack", value: format!("+{undead_attack}"), kind: CounterKind::Buff });
+    }
+    out.extend(stat_pair("Beasts", 0, beast_stats.0, beast_stats.1));
+    let (atk, hp) = (read(&ents, &DEITY_ATK), read(&ents, &DEITY_HP));
+    if atk > 0 && hp > 0 {
+        out.extend(stat_pair("Deity", 0, atk - 1, hp - 1));
+    }
     // Show the bonus from all Automatons already summoned, as applied to
     // another regular Automaton.
     if let Some(count) = state.entities().iter()
@@ -223,6 +248,9 @@ pub const ALL_COUNTERS: &[(&str, CounterKind)] = &[
     ("Elementals", CounterKind::Buff),
     ("Pirates", CounterKind::Buff),
     ("Volumizer", CounterKind::Buff),
+    ("Undead attack", CounterKind::Buff),
+    ("Beasts", CounterKind::Buff),
+    ("Deity", CounterKind::Buff),
     ("Ancestral Automaton", CounterKind::Buff),
     ("Gold next turn", CounterKind::Buff),
     ("Free refreshes", CounterKind::Buff),
@@ -634,6 +662,16 @@ mod tests {
             ],
             &[],
         );
+        st.entities_mut().get_or_create(2).set_tag(GameTag::Unknown("BACON_OLD_GOD_ATTACK".into()), 3);
+        st.entities_mut().get_or_create(2).set_tag(GameTag::Unknown("BACON_OLD_GOD_HEALTH".into()), 2);
+        for (id, card) in [(44, "BG25_011pe"), (45, "BG34_Giant_362pe")] {
+            let e = st.entities_mut().get_or_create(id);
+            e.set_card_id(card);
+            e.set_tag(GameTag::Attached, 2);
+            e.set_tag(GameTag::Zone, 1);
+            e.set_tag(GameTag::ScriptDataNum1, 2);
+            e.set_tag(GameTag::ScriptDataNum2, 2);
+        }
         let fodder = st.entities_mut().get_or_create(43);
         fodder.set_card_id("BG35_150pe");
         fodder.set_tag(GameTag::Attached, 2);
