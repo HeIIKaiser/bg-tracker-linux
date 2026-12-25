@@ -203,6 +203,58 @@ pub fn import(again: bool) -> usize {
     added
 }
 
+/// Timewarped cards in one Power.log (normal ids).
+pub fn timewarp_in_log(path: &Path) -> HashSet<String> {
+    let mut found = HashSet::new();
+    let Some(pool) = crate::services::minion_pool::pool() else { return found };
+    let Ok(file) = std::fs::File::open(path) else { return found };
+    for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+        let Some(i) = line.find("CardID=") else { continue };
+        let id: String = line[i + 7..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        if id.starts_with("BG")
+            && pool.special(&id).is_some_and(|s| s.kind == crate::services::minion_pool::SpecialKind::Timewarped)
+        {
+            found.insert(crate::services::timewarp_seen::base_id(&id).to_string());
+        }
+    }
+    found
+}
+
+/// Notes the Timewarped cards in older logs not read yet for them.
+fn scan_timewarp() {
+    let Some(root) = logs_root() else { return };
+    let list = root_file("timewarp-scanned.txt");
+    let done: HashSet<String> = list
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|s| s.lines().map(str::to_string).collect())
+        .unwrap_or_default();
+    let folders = session_folders(&root);
+    let newest = folders.last().map(|(n, _, _)| n.clone());
+    for (name, log, start) in &folders {
+        if done.contains(name) || Some(name) == newest.as_ref() {
+            continue;
+        }
+        let ids = timewarp_in_log(log);
+        crate::services::timewarp_seen::note(ids.iter().map(String::as_str), start.date());
+        info!("Timewarped cards in {name}: {}", ids.len());
+        if let Some(p) = &list {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+                let _ = writeln!(f, "{name}");
+            }
+        }
+    }
+}
+
+/// A file in ~/bglnx-tracker.
+fn root_file(name: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    let dir = PathBuf::from(home).join("bglnx-tracker");
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join(name))
+}
+
 /// Imports in the background (once per folder; quietly).
 pub fn start() {
     let _ = std::thread::Builder::new()
@@ -212,6 +264,14 @@ pub fn start() {
             std::thread::sleep(std::time::Duration::from_secs(20));
             let n = import(false);
             info!("History import: {n} games added");
+            // The card list may still be loading.
+            for _ in 0..60 {
+                if crate::services::minion_pool::pool().is_some() {
+                    scan_timewarp();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
         });
 }
 

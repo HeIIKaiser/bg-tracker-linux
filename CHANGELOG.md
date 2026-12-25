@@ -4,6 +4,15 @@ The tracker updates itself; these are the changes in each version.
 
 ## v0.12.3 (2026-12-25)
 
+- **Minion list width is a setting** (Settings → Minion list → Size), and the new
+  look's list starts wider than before. The card pictures on each row grow and shrink
+  with it, so names keep their room; long names shorten instead of stretching the list.
+  Thanks trueneu (#21).
+- **Timewarped tab shows the current pool first.** The card list has every Timewarped
+  card ever made; the tracker now remembers which ones show up in your games (older
+  logs included) and lists those first, with the rest behind "Not seen in your games
+  lately". Timewarped cards under the tier lists are only the ones seen lately. Rows
+  drop the "Timewarped" in front of each name; the hourglass already says it.
 - Fix: a won game could be saved as 2nd. When the game reported the win, the
   leaderboard sometimes hadn't moved you to 1st yet; a win now always counts as 1st.
 

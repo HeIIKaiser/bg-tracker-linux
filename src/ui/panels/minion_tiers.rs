@@ -38,12 +38,24 @@ use crate::ui::panels::game_anchor::{self, GameAnchor};
 const ANCHOR: GameAnchor = GameAnchor::TopRight { right: 8.0, y: 56.0 };
 /// Panel width in 1080p-ish logical pixels.
 const WIDTH: i32 = 350;
-/// The new look's narrower list (buttons in aligned rows).
-const COMPACT_WIDTH: i32 = 248;
+/// The new look's default width (buttons in aligned rows).
+const COMPACT_WIDTH: i32 = 300;
+/// How narrow and wide the list can be set (Settings → Minion list).
+pub const MIN_WIDTH: i32 = 250;
+pub const MAX_WIDTH: i32 = 520;
 
-/// The list's width for the current look.
-fn list_width() -> i32 {
-    if crate::ui::look::obsidian() { COMPACT_WIDTH } else { WIDTH }
+/// The list's width: the setting, or the look's default.
+pub fn list_width() -> i32 {
+    let default = if crate::ui::look::obsidian() { COMPACT_WIDTH } else { WIDTH };
+    crate::ui::user_layout::choice(crate::ui::look::key::LIST_WIDTH, "")
+        .parse::<i32>()
+        .map_or(default, |w| w.clamp(MIN_WIDTH, MAX_WIDTH))
+}
+
+/// The card art strip on each row grows and shrinks with the list, so
+/// names keep their room.
+fn art_width() -> i32 {
+    ((f64::from(list_width()) * 0.3).round() as i32).clamp(60, ART_W)
 }
 /// Art strip on each row.
 const ART_W: i32 = 110;
@@ -75,6 +87,10 @@ pub struct MinionTiersPanel {
     rev: Cell<u64>,
     comps_loaded: Cell<bool>,
     placed_for: Cell<Option<(i32, i32, u32, u32)>>,
+    /// The width the list was last built for (setting).
+    built_width: Cell<i32>,
+    /// Timewarped tab: also list the cards not seen in games lately.
+    timewarp_rest: Cell<bool>,
     card_art: Arc<CardArtService>,
     comps: Arc<RwLock<CompositionGuidesViewModel>>,
     /// Header key last built, to skip rebuilding the bar.
@@ -258,6 +274,8 @@ impl MinionTiersPanel {
             rev: Cell::new(0),
             comps_loaded: Cell::new(false),
             placed_for: Cell::new(None),
+            built_width: Cell::new(0),
+            timewarp_rest: Cell::new(false),
             card_art,
             comps,
             header_key: RefCell::new(String::new()),
@@ -318,9 +336,14 @@ impl MinionTiersPanel {
         let comps_loaded = self.comps.read().map(|c| c.is_loaded()).unwrap_or(false);
         let rev = LIVE_REV.load(Ordering::Relaxed);
         let key = Some((game.x, game.y, game.width, game.height));
-        if rev == self.rev.get() && key == self.placed_for.get() && comps_loaded == self.comps_loaded.get() {
+        if rev == self.rev.get()
+            && key == self.placed_for.get()
+            && comps_loaded == self.comps_loaded.get()
+            && list_width() == self.built_width.get()
+        {
             return;
         }
+        self.built_width.set(list_width());
         let moved = key != self.placed_for.get();
         self.rev.set(rev);
         self.comps_loaded.set(comps_loaded);
@@ -807,9 +830,12 @@ impl MinionTiersPanel {
                 let tier_spells: Vec<&PoolCard> = spells().filter(|c| c.tier == t).collect();
                 self.group("Tavern spells", None, &tier_spells, live);
                 if crate::ui::user_layout::on(crate::ui::look::key::TIMEWARPED_IN_TIERS, true) {
+                    // Only the ones seen in games lately, once there are any.
+                    let seen = crate::services::timewarp_seen::recent();
                     let tw: Vec<&Special> = pool
                         .specials_of(SpecialKind::Timewarped)
                         .filter(|c| c.tier == t && special_in_lobby(c, lobby))
+                        .filter(|c| seen.is_empty() || seen.contains(&c.card_id))
                         .collect();
                     self.special_group("Timewarped", &tw);
                 }
@@ -847,12 +873,49 @@ impl MinionTiersPanel {
                 self.special_group("All Dark Gifts", &all);
             }
             View::Timewarped => {
+                // The card list has every Timewarped card ever made; lead with
+                // the ones seen in your games lately (the current pool).
+                let seen = crate::services::timewarp_seen::recent();
+                let all: Vec<&Special> =
+                    pool.specials_of(SpecialKind::Timewarped).filter(|c| special_in_lobby(c, lobby)).collect();
+                let (lately, rest): (Vec<&Special>, Vec<&Special>) =
+                    all.iter().partition(|c| seen.is_empty() || seen.contains(&c.card_id));
+                self.info.set_text(if seen.is_empty() {
+                    "Every Timewarped card. Once you've played, the ones seen in your games come first."
+                } else {
+                    "Seen in your games in the last 30 days (the current pool); the rest below."
+                });
                 for t in 1..=7 {
-                    let cards: Vec<&Special> = pool
-                        .specials_of(SpecialKind::Timewarped)
-                        .filter(|c| c.tier == t && special_in_lobby(c, lobby))
-                        .collect();
+                    let cards: Vec<&Special> = lately.iter().copied().filter(|c| c.tier == t).collect();
                     self.special_group(&format!("Tier {t}"), &cards);
+                }
+                if !rest.is_empty() {
+                    let open = self.timewarp_rest.get();
+                    let b = Label::new(Some(&format!(
+                        "{} Not seen in your games lately  {}",
+                        if open { "▾" } else { "▸" },
+                        rest.len()
+                    )));
+                    b.add_css_class("bgt-mt-group");
+                    b.add_css_class("toggle");
+                    b.set_xalign(0.0);
+                    b.set_tooltip_text(Some("Older Timewarped cards, probably out of the pool for now"));
+                    let click = GestureClick::new();
+                    let weak = Rc::downgrade(self);
+                    click.connect_released(move |_, _, _, _| {
+                        if let Some(p) = weak.upgrade() {
+                            p.timewarp_rest.set(!p.timewarp_rest.get());
+                            p.open(p.view.get());
+                        }
+                    });
+                    b.add_controller(click);
+                    self.list.append(&b);
+                    if open {
+                        for t in 1..=7 {
+                            let cards: Vec<&Special> = rest.iter().copied().filter(|c| c.tier == t).collect();
+                            self.special_group(&format!("Tier {t} · not seen lately"), &cards);
+                        }
+                    }
                 }
             }
             View::Search => self.search_list(live),
@@ -956,17 +1019,22 @@ impl MinionTiersPanel {
             _ => {}
         }
         row.append(&tier);
-        let name = Label::new(Some(&c.name));
-        name.add_css_class("bgt-mt-name");
-        name.set_xalign(0.0);
-        name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        row.append(&name);
+        // The hourglass marks Timewarped cards, so their names drop the
+        // "Timewarped " in front and keep room for the rest.
+        let shown = match c.kind {
+            SpecialKind::Timewarped => c.name.strip_prefix("Timewarped ").unwrap_or(&c.name),
+            _ => &c.name,
+        };
         if c.kind == SpecialKind::Timewarped {
             row.append(&hourglass());
         }
-        let spacer = GtkBox::new(Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        row.append(&spacer);
+        let name = Label::new(Some(shown));
+        name.add_css_class("bgt-mt-name");
+        name.set_xalign(0.0);
+        name.set_hexpand(true);
+        name.set_max_width_chars(1);
+        name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        row.append(&name);
         if c.kind == SpecialKind::Timewarped && !c.is_spell {
             let stats = Label::new(Some(&format!("{}/{}", c.attack, c.health)));
             stats.add_css_class("bgt-mt-stats");
@@ -1337,6 +1405,8 @@ impl MinionTiersPanel {
         name.add_css_class("bgt-mt-name");
         name.set_xalign(0.0);
         name.set_hexpand(true);
+        // Long names shorten instead of widening the list past its setting.
+        name.set_max_width_chars(1);
         name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         row.append(&name);
         if !c.is_spell {
@@ -1465,7 +1535,7 @@ impl MinionTiersPanel {
     /// A strip of card art that fades into the row on the left.
     fn art(&self, card_id: &str) -> DrawingArea {
         let area = DrawingArea::new();
-        area.set_content_width(ART_W);
+        area.set_content_width(art_width());
         area.set_content_height(ROW_H - 4);
         let pix: Rc<RefCell<Option<gdk_pixbuf::Pixbuf>>> = Rc::new(RefCell::new(None));
         {

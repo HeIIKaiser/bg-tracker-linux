@@ -711,6 +711,8 @@ struct Tracking {
     dirty: bool,
     /// The lobby's tribes as read from the game's memory (exact).
     memory_tribes: Option<Vec<Tribe>>,
+    /// Timewarped cards already noted this game.
+    timewarp_noted: HashSet<String>,
 }
 
 static TRACK: Mutex<Option<Tracking>> = Mutex::new(None);
@@ -1003,6 +1005,20 @@ pub fn observe_state(state: &GameState) {
                 crate::services::tier_history::observe_triples(pid, n, tier);
             }
         }
+    }
+    // Timewarped cards in play: remembered, so the Timewarped list can
+    // lead with the ones that are actually in the pool these days.
+    let fresh: Vec<String> = state
+        .entities()
+        .iter()
+        .filter_map(|e| e.card_id())
+        .filter(|id| !t.timewarp_noted.contains(*id))
+        .filter(|id| pool.special(id).is_some_and(|s| s.kind == SpecialKind::Timewarped))
+        .map(str::to_string)
+        .collect();
+    if !fresh.is_empty() {
+        crate::services::timewarp_seen::note(fresh.iter().map(String::as_str), chrono::Local::now().date_naive());
+        t.timewarp_noted.extend(fresh);
     }
     let changed = live.in_game != t.live.in_game
         || live.tribes != t.live.tribes

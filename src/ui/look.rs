@@ -48,6 +48,8 @@ pub mod key {
     pub const TRIBE_ROWS: &str = "tribe_rows";
     /// Minion list tribe buttons: "text", "icons" or "images".
     pub const LIST_TRIBES: &str = "list_tribes";
+    /// Minion list width in logical pixels (empty: the look's default).
+    pub const LIST_WIDTH: &str = "list_width";
     /// Order of the top-right buttons (comma list of ids).
     pub const CORNER_ORDER: &str = "corner_order";
     /// Top-right buttons switched off (comma list of ids).

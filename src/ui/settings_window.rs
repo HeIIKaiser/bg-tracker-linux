@@ -644,6 +644,33 @@ fn minions_page() -> GtkBox {
     desc.set_xalign(0.0);
     desc.set_wrap(true);
     p.append(&desc);
+    section(&p, "Size");
+    {
+        use crate::ui::panels::minion_tiers::{MAX_WIDTH, MIN_WIDTH, list_width};
+        let scale = gtk4::Scale::with_range(Orientation::Horizontal, f64::from(MIN_WIDTH), f64::from(MAX_WIDTH), 10.0);
+        scale.set_value(f64::from(list_width()));
+        scale.set_draw_value(true);
+        scale.set_digits(0);
+        scale.set_size_request(220, -1);
+        scale.connect_value_changed(|s| {
+            let v = (s.value() / 10.0).round() as i32 * 10;
+            ul::set_choice(crate::ui::look::key::LIST_WIDTH, &v.to_string());
+        });
+        let line = GtkBox::new(Orientation::Horizontal, 8);
+        line.append(&scale);
+        let sc = scale.clone();
+        line.append(&action("Default", move || {
+            ul::set_choice(crate::ui::look::key::LIST_WIDTH, "");
+            sc.set_value(f64::from(list_width()));
+            // Setting the slider saved its value: back to the default.
+            ul::set_choice(crate::ui::look::key::LIST_WIDTH, "");
+        }));
+        p.append(&row(
+            "List width",
+            Some("Wider gives the card names more room; the card pictures grow and shrink with it. The default suits the look you use."),
+            &line,
+        ));
+    }
     section(&p, "Buttons");
     let tribes_now = match ul::choice(crate::ui::look::key::LIST_TRIBES, "text").as_str() {
         "icons" => 1,
@@ -679,7 +706,7 @@ fn minions_page() -> GtkBox {
     ));
     p.append(&row(
         "Timewarped cards in the tier lists",
-        Some("Also list each tier's Timewarped minions and spells (marked with an hourglass) under its regular cards."),
+        Some("Also list each tier's Timewarped minions and spells (marked with an hourglass) under its regular cards: the ones seen in your games lately."),
         &onoff(ul::on(crate::ui::look::key::TIMEWARPED_IN_TIERS, true), |on| ul::set_on(crate::ui::look::key::TIMEWARPED_IN_TIERS, on)),
     ));
     section(&p, "Pinned cards (test)");
