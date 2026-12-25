@@ -2,6 +2,11 @@
 
 The tracker updates itself; these are the changes in each version.
 
+## v0.12.3 (2026-12-25)
+
+- Fix: a won game could be saved as 2nd. When the game reported the win, the
+  leaderboard sometimes hadn't moved you to 1st yet; a win now always counts as 1st.
+
 ## v0.12.2 (2026-12-24)
 
 - Fix: the panels still disappeared during the last fight. The hold from v0.12.1

@@ -1048,12 +1048,14 @@ impl GameController {
 
         // Get the local player's placement
         let placement = self.state.local_player().map(|p| {
-            if p.leaderboard_place > 0 {
+            if value == 4 {
+                // WON: 1st, even while the leaderboard still shows you 2nd
+                // (it catches up after the result).
+                1
+            } else if p.leaderboard_place > 0 {
                 // The leaderboard catches up after the result: a loss with
                 // you still on top is the final, so 2nd.
                 if value == 5 { p.leaderboard_place.max(2) } else { p.leaderboard_place }
-            } else if value == 4 {
-                1 // WON = 1st place
             } else {
                 8 // Default to 8th if unknown
             }
@@ -2274,6 +2276,29 @@ mod tests {
         // tracker started after it doesn't treat it as still running.
         assert!(changes.is_empty());
         assert_eq!(controller.state().phase(), BgPhase::GameOver);
+    }
+
+    /// Winning the final: the leaderboard can still have you 2nd when the
+    /// result arrives, but a win is 1st.
+    #[test]
+    fn test_playstate_won_while_second_is_first() {
+        let mut controller = GameController::new(false);
+        controller.state_mut().set_phase(BgPhase::Combat);
+        controller.state_mut().set_bg_turn(13);
+        controller.state_mut().add_player(BgPlayer {
+            entity_id: 2,
+            player_number: 1,
+            is_local: true,
+            name: "LocalPlayer".to_string(),
+            leaderboard_place: 2,
+            ..Default::default()
+        });
+        controller.state_mut().set_local_player_id(2);
+        let changes = controller.process_event::<fn(&str) -> Option<String>>(
+            LogEvent::Entity(EntityEvent::TagChange { entity_id: 2, tag: GameTag::PlayState, value: 4 }),
+            None,
+        );
+        assert!(changes.iter().any(|c| matches!(c, StateChange::GameEnded { placement: Some(1), .. })));
     }
 
     /// Losing the final: the leaderboard still has you on top when the
